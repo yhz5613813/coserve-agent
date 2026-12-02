@@ -1,5 +1,5 @@
 ﻿; CoServe AI offline installer (Inno Setup 7). One setup exe carries the desktop app and every runtime; installing needs no network.
-; Build: ISCC.exe /DAppVersion=<version> /DPayload=<dir> coserve-ai.iss, where <dir> holds app\, runtime\python\, runtime\calculix\, runtime\thermal\ and vc_redist.x64.exe.
+; Build with build-installer.ps1, which computes component stamps after staging the payload.
 ; The wizard is a single page in the CoServe AI installer layout: brand, install button, optional install location, progress, launch.
 #ifndef AppVersion
   #error Pass /DAppVersion=<version>
@@ -18,6 +18,8 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher=Coserve
 ; Python, CUDA and gmsh need a short ASCII path without spaces, so the default avoids Program Files and the user profile.
 DefaultDirName={sd}\CoServeAI
+; An upgrade installs into the existing folder (C:\CoserveCAD for installs made under the old name), where app\data holds its sessions, keys and settings.
+UsePreviousAppDir=yes
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -57,20 +59,28 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 Name: "{app}"; Permissions: users-modify
 
 [InstallDelete]
-; Upgrades replace the program trees wholesale; app\data is kept.
+; Upgrades replace the program trees wholesale. User state is never listed here: app\data (sessions, API keys, settings,
+; runtime choices) and app\coserve-projects (the project-folder choice) survive, and the payload carries neither.
 Type: filesandordirs; Name: "{app}\app\resources"
 Type: filesandordirs; Name: "{app}\app\locales"
-Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\runtime\python"; Check: ReplaceRuntime('python')
+Type: filesandordirs; Name: "{app}\runtime\calculix"; Check: ReplaceRuntime('calculix')
+Type: filesandordirs; Name: "{app}\runtime\mingit"; Check: ReplaceRuntime('mingit')
+Type: filesandordirs; Name: "{app}\runtime\thermal"; Check: ReplaceRuntime('thermal')
+; Shortcuts created by installers released as "Coserve CAD".
+Type: files; Name: "{autoprograms}\Coserve CAD.lnk"
+Type: files; Name: "{autodesktop}\Coserve CAD.lnk"
 
 [Files]
 Source: "brand-2x.png"; Flags: dontcopy
 Source: "button-install.png"; Flags: dontcopy
 Source: "button-finish.png"; Flags: dontcopy
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\runtime\python\*"; DestDir: "{app}\runtime\python"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\runtime\calculix\*"; DestDir: "{app}\runtime\calculix"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\runtime\thermal\*"; DestDir: "{app}\runtime\thermal"; Components: thermal; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: VCRuntimeMissing
+Source: "{#Payload}\runtime\python\*"; DestDir: "{app}\runtime\python"; Components: main; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('python')
+Source: "{#Payload}\runtime\calculix\*"; DestDir: "{app}\runtime\calculix"; Components: main; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('calculix')
+Source: "{#Payload}\runtime\mingit\*"; DestDir: "{app}\runtime\mingit"; Components: main; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('mingit')
+Source: "{#Payload}\runtime\thermal\*"; DestDir: "{app}\runtime\thermal"; Components: thermal; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('thermal')
+Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: solidbreak deleteafterinstall; Check: VCRuntimeMissing
 
 [Registry]
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\FileSystem"; ValueType: dword; ValueName: "LongPathsEnabled"; ValueData: 1
@@ -94,6 +104,12 @@ const
   MutedColor = $6B665F;
   ErrorColor = $2626DC;
 
+type
+  TRuntimeComponent = record
+    Name, NewStamp: String;
+    Keep: Boolean;
+  end;
+
 var
   SetupFailure: String;
   Brand: TBitmapImage;
@@ -104,11 +120,54 @@ var
   Progress: TNewProgressBar;
   LaunchCheck: TNewCheckBox;
   HomePage: TWizardPage;
-  NextLeft: Integer;
+  NextLeft, CancelLeft: Integer;
+  PreviousVersion: String;
+  Runtimes: array[0..3] of TRuntimeComponent;
+
+// The version this AppId last installed into `Dir`, or '' on a first install or when that folder no longer holds the app.
+function InstalledVersion(Dir: String): String;
+begin
+  if not RegQueryStringValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2A9E-3B7D-4E2A-9C41-8D5B0E7A1F32}_is1', 'DisplayVersion', Result)
+    or not (FileExists(AddBackslash(Dir) + 'app\{#AppExe}') or FileExists(AddBackslash(Dir) + 'app\Coserve CAD.exe')) then
+    Result := '';
+end;
 
 function InstallSucceeded: Boolean;
 begin
   Result := SetupFailure = '';
+end;
+
+function RuntimeStampPath(Name: String): String;
+begin
+  Result := ExpandConstant('{app}\runtime\') + Name + '\.coserve-runtime.sha256';
+end;
+
+function ReplaceRuntime(Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 0 to 3 do
+    if Runtimes[I].Name = Name then begin
+      Result := not Runtimes[I].Keep;
+      Exit;
+    end;
+end;
+
+procedure PlanRuntime(I: Integer; Name, Expected: String; Selected, Upgrading: Boolean);
+var
+  Stamp: AnsiString;
+begin
+  Runtimes[I].Name := Name;
+  Runtimes[I].NewStamp := '';
+  Runtimes[I].Keep := Selected and Upgrading and LoadStringFromFile(RuntimeStampPath(Name), Stamp) and (Stamp = Expected);
+  if not Selected then Log('Runtime remove: ' + Name)
+  else if Runtimes[I].Keep then
+    Log('Runtime skip: ' + Name)
+  else begin
+    Runtimes[I].NewStamp := Expected;
+    Log('Runtime install: ' + Name);
+  end;
 end;
 
 // Python, gmsh and CUDA reject non-ASCII paths on some Windows code pages.
@@ -206,15 +265,19 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  VersionMessage: String;
 begin
   // The stock wizard chrome stays alive for page flow but is replaced by the controls below.
   WizardForm.OuterNotebook.Visible := False;
   WizardForm.Bevel.Visible := False;
-  // Inno advances pages (silent installs, InstallClick) only through a visible Next button, so it is moved off-screen instead of hidden.
+  // Inno advances pages (silent installs, InstallClick) only through a visible Next button, and the title bar's close
+  // button works only through a visible Cancel button, so both are moved off-screen instead of hidden.
   NextLeft := WizardForm.NextButton.Left;
   WizardForm.NextButton.Left := -ScaleX(1000);
+  CancelLeft := WizardForm.CancelButton.Left;
+  WizardForm.CancelButton.Left := -ScaleX(1000);
   WizardForm.BackButton.Visible := False;
-  WizardForm.CancelButton.Visible := False;
   WizardForm.ClientWidth := ScaleX(PageWidth);
   WizardForm.ClientHeight := ScaleY(PageHeight);
   WizardForm.Caption := '安装 {#AppName}';
@@ -228,10 +291,24 @@ begin
   Brand.PngImage.LoadFromFile(ExpandConstant('{tmp}\brand-2x.png'));
   Place(Brand, 0, 120, PageWidth, 196);
 
-  ChangeLink := MakeText('安装到 ' + WizardForm.DirEdit.Text + '　更改', 372, 9, MutedColor);
-  ChangeLink.Cursor := crHand;
-  ChangeLink.OnClick := @ShowDirInput;
-  Place(ChangeLink, 48, 380, PageWidth - 96, 24);
+  PreviousVersion := InstalledVersion(WizardForm.DirEdit.Text);
+  if PreviousVersion <> '' then begin
+    // Upgrading in place keeps app\data; a different folder would start without the user's sessions and keys, so it is not offered.
+    if PreviousVersion = '{#AppVersion}' then begin
+      WizardForm.Caption := '重新安装 {#AppName}';
+      VersionMessage := '重新安装 ' + WizardForm.DirEdit.Text + ' 中的 {#AppName} {#AppVersion}';
+    end else begin
+      WizardForm.Caption := '升级 {#AppName}';
+      VersionMessage := '将 ' + WizardForm.DirEdit.Text + ' 中的 ' + PreviousVersion + ' 升级到 {#AppVersion}';
+    end;
+    ChangeLink := MakeText(VersionMessage + #13#10 + '对话会话、API 密钥、设置和项目文件夹会保留', 360, 9, MutedColor);
+    Place(ChangeLink, 48, 364, PageWidth - 96, 48);
+  end else begin
+    ChangeLink := MakeText('安装到 ' + WizardForm.DirEdit.Text + '　更改', 372, 9, MutedColor);
+    ChangeLink.Cursor := crHand;
+    ChangeLink.OnClick := @ShowDirInput;
+    Place(ChangeLink, 48, 380, PageWidth - 96, 24);
+  end;
 
   DirInput := TNewEdit.Create(WizardForm);
   DirInput.Parent := WizardForm;
@@ -284,7 +361,7 @@ procedure StockWizard(Visible: Boolean);
 begin
   WizardForm.OuterNotebook.Visible := Visible;
   if Visible then WizardForm.NextButton.Left := NextLeft else WizardForm.NextButton.Left := -ScaleX(1000);
-  WizardForm.CancelButton.Visible := Visible;
+  if Visible then WizardForm.CancelButton.Left := CancelLeft else WizardForm.CancelButton.Left := -ScaleX(1000);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -303,7 +380,12 @@ begin
     FinishButton.Visible := True;
     if InstallSucceeded then begin
       LaunchCheck.Visible := True;
-      SetStatus('安装完成。首次启动选择“使用 API Key”，填写 API Key 与 Base URL（内网模型网关地址，例如 http://10.0.0.8:8000）。', MutedColor);
+      if PreviousVersion = '{#AppVersion}' then
+        SetStatus('重新安装完成，原有对话会话、API 密钥和设置已保留。', MutedColor)
+      else if PreviousVersion <> '' then
+        SetStatus('升级完成，原有对话会话、API 密钥和设置已保留。', MutedColor)
+      else
+        SetStatus('安装完成。首次启动选择“使用 API Key”，按管理员提供的信息填写 API Key 与 API 地址（例如 https://api.deepseek.com/v1）。', MutedColor);
     end else
       SetStatus(SetupFailure, ErrorColor);
     WizardForm.ActiveControl := FinishButton;
@@ -334,9 +416,14 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Code: Integer;
+  Code, I: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
+  // Publish stamps only after all component files have been installed.
+  for I := 0 to 3 do
+    if Runtimes[I].NewStamp <> '' then
+      if not SaveStringToFile(RuntimeStampPath(Runtimes[I].Name), AnsiString(Runtimes[I].NewStamp), False) then
+        RaiseException('无法写入运行时组件指纹：' + Runtimes[I].Name);
   // 1638: a newer runtime is already present; 3010: installed, reboot pending.
   if FileExists(ExpandConstant('{tmp}\vc_redist.x64.exe')) then begin
     StatusText.Caption := '正在安装 Microsoft VC++ 运行库…';
@@ -349,8 +436,16 @@ end;
 
 // Silent installs never click the install button, so /DIR= is checked here.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Upgrading: Boolean;
 begin
   Result := DirError(RemoveBackslashUnlessRoot(WizardDirValue));
+  if Result <> '' then Exit;
+  Upgrading := InstalledVersion(WizardDirValue) <> '';
+  PlanRuntime(0, 'python', '{#pythonStamp}', True, Upgrading);
+  PlanRuntime(1, 'calculix', '{#calculixStamp}', True, Upgrading);
+  PlanRuntime(2, 'mingit', '{#mingitStamp}', True, Upgrading);
+  PlanRuntime(3, 'thermal', '{#thermalStamp}', WizardIsComponentSelected('thermal'), Upgrading);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
