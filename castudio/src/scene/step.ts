@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { cylinderObjectId, cylinderObjectName, decodeStepLabel } from './cylinder-selection';
 
 export type StepQuality = 'draft' | 'standard' | 'fine';
 export type StepFace = { first: number; last: number; color?: number[] | null };
@@ -53,7 +52,9 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
         geometry.addGroup(face.first * 3, (face.last - face.first + 1) * 3, slot); start = (face.last + 1) * 3;
       }
       if (start < indices.length) geometry.addGroup(start, indices.length - start, 0);
-      const mesh = new THREE.Mesh(geometry, mats); mesh.name = part.name || `STEP 部件 ${meshIndex + 1}`;
+      // OCCT writes its own version string as the product name of an unnamed shape; it names no part.
+      const named = part.name && !/^Open CASCADE STEP translator\b/.test(part.name) ? part.name : '';
+      const mesh = new THREE.Mesh(geometry, mats); mesh.name = named || `STEP 部件 ${meshIndex + 1}`;
       mesh.userData.step = { sourceHash, importer: 'occt-import-js@0.0.23', meshIndex, faces, units: 'mm', quality } satisfies StepEvidence;
       meshTemplates.push(mesh);
     }
@@ -67,9 +68,7 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
         if (!Number.isSafeInteger(index) || !meshTemplates[index]) throw new Error('STEP 装配引用了不存在的零件');
         // OCCT's importer already bakes placements into vertex coordinates; do not apply them twice.
         const mesh = meshTemplates[index].clone();
-        // A named assembly occurrence owns its identity; OCCT may call every underlying mesh SOLID.
-        const objectId = node.meshes.length === 1 ? cylinderObjectId(nodeName) : undefined;
-        if (objectId) { mesh.userData.cylinderObjectId = objectId; mesh.name = cylinderObjectName(nodeName); }
+        if (node.meshes.length === 1 && nodeName) mesh.name = nodeName;
         mesh.userData.assembly_group = node.meshes.length > 1 ? label : groupPath || nodeName || 'STEP 部件';
         group.add(mesh); used.add(index);
       }
@@ -85,7 +84,7 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
 export async function importStep(buffer: ArrayBuffer, options: ImportOptions = {}): Promise<THREE.Group> {
   if (options.signal?.aborted) throw new DOMException('已取消 STEP 预览', 'AbortError');
   return new Promise((resolve, reject) => {
-    const worker = new Worker('/step-preview-worker.js');
+    const worker = new Worker('step-preview-worker.js');
     let settled = false;
     const end = (error?: Error, group?: THREE.Group) => {
       if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', abort); worker.terminate();
@@ -103,4 +102,11 @@ export async function importStep(buffer: ArrayBuffer, options: ImportOptions = {
     };
     try { worker.postMessage({ buffer, quality: options.quality ?? 'standard' }, [buffer]); } catch (error) { end(error as Error); }
   });
+}
+
+/** Some OCCT builds return UTF-8 labels as Latin-1. Leave real Unicode and invalid UTF-8 untouched. */
+export function decodeStepLabel(value: string): string {
+  if (!/[\u0080-\u00ff]/.test(value) || /[^\u0000-\u00ff]/.test(value)) return value;
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(value, char => char.charCodeAt(0))); }
+  catch { return value; }
 }

@@ -11,4 +11,4 @@ https://github.com/PhySpace/SimpleCADAPI
 Commit 9e749ed706aa3e40cbf78b2dcfff5717737a0c2f
 Apache-2.0; full license and attribution retained in ../castudio-runtime (LICENSE / THIRD_PARTY.txt).
 The editor and runtime are embedded as a managed CAStudio module.
-CAStudio additions: worker lifecycle, project routes, cylinder notebook, semantic boundary and exact CAD equivalence bridge, shell solver integration, cadflow engine retargeting (shared GraphSession per run, cell cache disabled in Stage 1).
+CAStudio additions: worker lifecycle, project routes, and cadflow engine retargeting (shared GraphSession per run, cell cache disabled in Stage 1).

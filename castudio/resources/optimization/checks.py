@@ -69,7 +69,7 @@ def geometry(file, units):
 def validate_source(file):
     import ast
     tree = ast.parse(Path(file).read_text(encoding='utf-8-sig'))
-    allowed = {'gmsh', 'math', 'json', 'pathlib', 'numpy', 'itertools', 'collections'}
+    allowed = {'gmsh', 'math', 'json', 'pathlib', 'numpy', 'itertools', 'collections', '__future__'}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or '']

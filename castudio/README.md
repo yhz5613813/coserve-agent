@@ -6,22 +6,19 @@
 
 ## DSH 桌面集成
 
-桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.agents/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后不加载 Pi 聊天或模型设置。DeepSeek 凭据和会话由 DSH 管理；原有独立启动模式及历史文件保留。
+桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.agents/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后使用桌面对话。DeepSeek 凭据和会话由 DSH 管理。
 
-本地 AI CAD 与结构仿真工作台。通过对话、参数化源码和三维视图构建模型，在同一项目中完成 CAD 发布、结构分析、结果查看与 Word 报告导出。
+本地 AI CAD 与结构仿真工作台。通过对话、参数化源码和三维视图构建模型，在同一项目中完成 CAD 发布、结构分析、结果查看。
 
 ## 主要功能
 
-- **统一工作台**：浅色界面，模型、参数化建模、结构分析和热分析独立工作区；可收起的设计助手与文件面板。
-- **AI 对话与执行**：工具调用、流式日志、取消任务；连续命令默认折叠为一组，展开后查看详细输入和输出。
+- **统一工作台**：浅色界面，模型、参数化建模、结构分析和热分析独立工作区；文件面板。
 - **参数化建模**：Python notebook、步骤缓存、参数调整、实体/面/边/顶点选择、源码关联，以及 STEP 和场景包发布。
-- **三维检查**：STEP/STP、STL、OBJ、GLB/GLTF 与结构化场景包；模型树、显隐、剖切、拆分、参考模型对比和截图。
-- **圆柱对象编辑**：蒙皮、两端框、12 根纵筋和 5 道环筋可单独选择与改参；保留稳定对象 ID，支持三维视图联动、版本冲突检查与过期发布提示。
+- **三维检查**：STEP/STP、STL、OBJ、GLB/GLTF 与结构化场景包；模型树、显隐、剖切、拆分、参考模型对比和截图。STEP 装配树显示实例名，未命名的实例显示产品名。
 - **几何选择**：STEP 来源面整体高亮；同目录同名 STL/STEP 优先预览 STEP。STL 仅含显示网格时提供三角面选择，不自动恢复 CAD 特征。
 - **CAD 实体检查**：直接读取 STEP/STP，计算材料并集体积、表面积、质心与包围盒；按自定义密度估算质量，并比较两个版本实际增加或减少的材料，支持差异实体预览与检查 JSON 导出。
 - **项目管理**：文件编辑、构建记录、参数校验、项目快照、差异比较、恢复、几何批注及网格检查。
-- **圆柱结构分析**：线性静力、特征值屈曲、几何非线性弹性分析、网格收敛研究和高应力诊断；显示 Mises 应力、位移、变形倍率及实际达到的载荷比例。
-- **报告**：Word 报告包含模型参数、材料假设、载荷、计算结果、收敛状态及适用的 Blender CAD 渲染图；可下载报告、场数据和求解输入文件。
+- **结构分析**：选择 STEP 实体的固定面和受力面，设置材料，查看应力与位移。多个实体独立求解时，各实体默认使用工作台设置的材料；API 可按实体编号覆盖。
 
 ## 快速启动
 
@@ -35,38 +32,8 @@ npm start
 
 打开 <http://127.0.0.1:4317>。开发模式使用 `npm run dev`；Windows 也可运行 `start.ps1`。
 
-在「模型设置」中连接模型服务。支持 API Key、兼容接口或可用的账号登录通道；实际模型权限以服务响应为准。配置项见 [.env.example](.env.example)。本地服务默认仅监听回环地址。
 
 **参数化编辑器与结构分析的安装步骤见 [运行环境配置](docs/runtime.md)。** Python 依赖、编辑器前端和 CalculiX 不会随 `npm ci` 自动安装；参数化 CAD 环境也可由 `scripts/setup-cad-env.mjs` 一键安装（可选，约 1.1 GB，需联网）。
-
-## 加筋圆柱示例
-
-在模型工作区打开「圆柱对象」，创建默认圆柱。在对象列表或三维视图中选择蒙皮、端框、纵筋或环筋，修改该对象的尺寸与位置，保存后重建 CAD。构建成功后可打开独立对象预览，再使用发布的计算实体运行结构分析、查看云图并下载 Word 报告。
-
-对象编辑会同步更新 CAD 与壳网格参数，各构件分别使用其当前截面。每次发布保留独立目录；保存新参数后，旧发布会标记为过期，必须重新构建才能从对象面板启动分析。原有 Python notebook 建模入口仍可使用。
-
-| 项目 | 示例设置 |
-| --- | --- |
-| 外径 / 总高 | 1000 / 500 mm，总高含两端翻边 |
-| 蒙皮 | 2.5 mm |
-| 端框翻边 | 向内径向宽 50 mm，两端各厚 12 mm |
-| 螺栓孔 | 每端 18 × Ø15 mm，分布圆 Ø970 mm |
-| 加筋 | 内侧 12 根纵筋、5 道环筋，截面 8 × 12 mm |
-| 材料 | 假设线弹性铝合金，E = 70000 MPa，ν = 0.33，一体连接 |
-| 边界与载荷 | 一端固定，另一端轴压 2451662.5 N（250 公吨力），筒体外压 0.2 MPa |
-| 网格验证 | 默认 32 / 24 / 18 mm；仅在相同载荷水平比较 |
-
-![圆柱 CAD 渲染](resources/structural-sim/structural_sim/presentation/cad-full.png)
-
-图片为 CAD 展示渲染，仿真云图由实际求解结果生成。
-
-### 分析范围
-
-当前工作台结构流程使用经过校验的圆柱壳理想化，支持固定 20 个构件的尺寸与位置变化。CAD 发布与计算启动都会按同一对象参数独立重建实体，复核源文件、双向实体差异和三组载荷边界，然后生成当前几何的网格。任意导入模型、增删构件或其他拓扑不自动适用于这条圆柱分析流程。
-
-几何非线性分析沿用弹性材料，不包含塑性、初始缺陷、接触或螺栓预紧。报告生成成功不等于达到完整载荷或网格收敛：界面和报告保留实际载荷比例、求解状态及网格变化。超过材料适用范围的弹性应力不能作为强度合格结论。
-
-对象预览保留 20 个可选择构件，计算实体采用一体连接。新建圆柱对象的 ID 可跨重建保持；普通导入的融合实体不自动恢复对象。STEP 面编号仍只对应当前文件，变更模型后应重新核实面批注。
 
 ## 日常工作流
 
@@ -90,7 +57,7 @@ DSH 的新实体设计可使用显式 Gmsh/OpenCASCADE 构建：向项目 `POST 
 
 编辑接口：`GET /api/thermal/schema` 返回 schema 与材料预设；项目 `POST .../thermal/inspections` 以 `{source,units}` 启动独立进程检查，`GET .../inspections/:inspection` 查询，`POST .../cancel` 取消，`GET .../surface` 读取真实热表面分组。`POST .../resolve` 接收 `{surfaceHash,selection}`，`POST .../validate` 接收 `{config}`。编辑器元数据作为 case 的独立 `editor` 保存，禁止混入严格求解配置。运行可携带 `inspectionId`、`surfaceHash`、`expectedHash`，源 SHA 或热表面变化后必须重新确认选区。
 
-DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source,units,config,expectedHash}`，然后轮询至完成并读取真实结果。旧 Pi 智能体持有编辑锁时才使用 `/thermal/queue`，提交后结束编辑回合以释放锁。面板自动选中新任务。`GET /api/projects/:id/thermal/:run` 返回可选 `preview`，其帧通过 `GET /api/projects/:id/thermal/:run/preview/:frame` 读取，稳定的 `.../:run/geometry` 地址提供对应表面。历史完成记录沿用原有结果接口。
+DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source,units,config,expectedHash}`，然后轮询至完成并读取真实结果。面板自动选中新任务。`GET /api/projects/:id/thermal/:run` 返回可选 `preview`，其帧通过 `GET /api/projects/:id/thermal/:run/preview/:frame` 读取，稳定的 `.../:run/geometry` 地址提供对应表面。历史完成记录沿用原有结果接口。
 
 1. 创建项目，导入模型或通过设计助手生成源码。
 2. 在三维视图检查部件；在参数化工作区调整参数和建模步骤。
@@ -100,7 +67,7 @@ DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source
 
 源码构建在项目快照副本中执行，可查看日志、取消并发布成功产物。该执行目录不是操作系统沙箱。项目数据保存在 `.studio/`，可通过 `STUDIO_DATA_DIR` 更改；凭据、运行记录、缓存和本机分析结果不随源码仓库提交。
 
-热分析使用独立运行环境，相关操作说明位于 `resources/thermal-sim/`；圆柱示例验证的是结构分析流程。
+热分析使用独立运行环境，相关操作说明位于 `resources/thermal-sim/`。
 
 ## 视口桥接（AI 代理接口）
 
@@ -126,13 +93,13 @@ npm test
 npm run build
 ~~~
 
-Python 几何、结果解析和网格研究回归，以及内嵌编辑器的构建命令，见 [运行环境配置](docs/runtime.md)。对象改参的实际验证见 [圆柱对象验证记录](docs/objects-validation.md)。模型服务集成测试使用本地协议夹具，不需要真实账号；不代表线上模型权限验证。
+Python 几何、结果解析和网格研究回归，以及内嵌编辑器的构建命令，见 [运行环境配置](docs/runtime.md)。
 
 | 目录 | 内容 |
 | --- | --- |
 | `src/` | 工作台、对话、三维视图和分析界面 |
 | `server/` | 项目 API、执行任务、参数化服务和结果读取 |
-| `resources/parametric/` | 圆柱模板、CAD 发布与语义边界校验 |
+| `resources/parametric/` | 圆柱模板、CAD 发布 |
 | `resources/structural-sim/` | 结构求解、结果解析、报告及回归测试 |
 | `resources/cadflow-wheel/` | 官方 CadFlow 0.2.0 Windows wheel（原生 `cadflow_core.dll` + OCCT 7.9.3） |
 | `resources/castudio-runtime/` | 参数化运行时与内嵌编辑器（改编自 SimpleCADAPI） |

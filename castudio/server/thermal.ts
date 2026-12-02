@@ -2,8 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import {setTimeout as delay} from 'node:timers/promises';
-import { Store, HttpError, jsonRead, jsonWrite, safePath } from './storage.js';
+import { Store, HttpError, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
 import { History } from './history.js';
 import { Events } from './events.js';
 import { runProcess } from './process.js';
@@ -11,6 +10,8 @@ import {readThermalPreview,thermalPreviewBytes} from './thermal-preview.js';
 import {ThermalResource} from './thermal-resource.js';
 import type { ThermalConfig, ThermalRun, ThermalManifest, ThermalProbe } from '../shared/thermal.js';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+export const THERMAL_NOT_INSTALLED = '热仿真组件未安装';
+export const thermalRuntimeFile = (store: Store) => path.join(store.root, 'thermal-runtime.json');
 
 // Host adapter only. All geometry, meshing, material validation and FEM live in
 // the separately installed thermal-sim distribution and its versioned CLI.
@@ -18,14 +19,20 @@ export class Thermal {
   private active = new Map<string, { run: ThermalRun; abort: AbortController; done: Promise<void> }>();
   private pending = 0;
   constructor(private store: Store, private history: History, private events: Events,private resource=new ThermalResource()) {}
-  async config() {
-    const config = await jsonRead<{executable:string; device?:string}>(path.join(this.store.root, 'thermal-runtime.json'), { executable: process.env.STUDIO_THERMAL_PYTHON || (process.platform === 'win32' ? 'python' : 'python3') });
+  /** The configured runtime (thermal-runtime.json, else STUDIO_THERMAL_PYTHON), or null when the thermal component is not installed. Unknown record fields (the desktop's `auto`) pass through. */
+  async runtime() {
+    const config = await jsonRead<{executable:string; device?:string}|null>(thermalRuntimeFile(this.store), null) ?? (process.env.STUDIO_THERMAL_PYTHON ? { executable: process.env.STUDIO_THERMAL_PYTHON } : null);
+    if (!config) return null;
     const device = config.device ?? 'cpu';
     if (device !== 'cpu' && device !== 'cuda') throw new HttpError(400, '热仿真设备必须为 cpu 或 cuda');
     return {...config, device};
   }
+  async config() { const config = await this.runtime(); if (!config) throw new HttpError(422, THERMAL_NOT_INSTALLED); return config; }
+  /** `GET /api/thermal/runtime`: the runtime with `configured:true`, or `configured:false` and an empty executable. */
+  async status() { const config = await this.runtime(); return config ? { ...config, configured: true } : { executable: '', device: 'cpu', configured: false, error: THERMAL_NOT_INSTALLED }; }
   async probe(value?: unknown): Promise<ThermalProbe> {
-    const config = await this.config();
+    // An explicit executable may be probed (and saved) before any runtime is installed.
+    const config = value === undefined ? await this.config() : await this.runtime() ?? { executable: undefined, device: 'cpu' };
     const executable = value ?? config.executable;
     if (typeof executable !== 'string' || executable.length > 2048 || /[\0\r\n]/.test(executable) || (!path.isAbsolute(executable) && !['python','python3'].includes(executable))) throw new HttpError(400, '请填写 Python 解释器绝对路径');
     let log = '';
@@ -38,7 +45,7 @@ export class Thermal {
       return { ok: true, executable, version: body.version, message: body.compute.device === 'cuda' ? `热仿真 GPU 可用：${body.compute.name}` : '热仿真包与 CPU 依赖可用' };
     } catch (e) { return { ok: false, executable, message: (e as Error).message.slice(-3000) }; }
   }
-  async saveRuntime(value: unknown) { const probe = await this.probe(value); if (!probe.ok) throw new HttpError(422, probe.message); await jsonWrite(path.join(this.store.root, 'thermal-runtime.json'), { ...await this.config(), executable: probe.executable }); return probe; }
+  async saveRuntime(value: unknown) { const probe = await this.probe(value); if (!probe.ok) throw new HttpError(422, probe.message); await jsonWrite(thermalRuntimeFile(this.store), { ...await this.runtime(), executable: probe.executable }); return probe; }
   private directory(project: string, run?: string) {
     if (run !== undefined && !/^[a-f0-9-]{36}$/.test(run)) throw new HttpError(400, '无效仿真编号');
     return path.join(this.store.projectRoot(project), 'thermal', run || '');
@@ -64,13 +71,12 @@ export class Thermal {
     try { const file=await safePath(this.store.workspace(project),run.source); run.stale=hash(await fs.readFile(file))!==run.sourceHash; } catch { run.stale=true; }
     return run;
   }
-  async recover() { for(const project of await this.store.projects()) for(const run of await this.list(project.id)) if(['running','queued'].includes(run.state)) { run.state='interrupted';run.error='服务中断，请重新运行';run.finishedAt=new Date().toISOString(); await this.persist(project.id,run); } }
-  /** Queue waits for an editing owner; direct submission acquires the project immediately. */
-  async start(project: string, input: { source?: unknown; units?: unknown; config?: unknown; expectedHash?: unknown; surfaceHash?:unknown }, queue=false) {
+  async recover() { for(const project of await this.store.records()) for(const run of await this.list(project.id)) if(['running','queued'].includes(run.state)) { run.state='interrupted';run.error='服务中断，请重新运行';run.finishedAt=new Date().toISOString(); await this.persist(project.id,run); } }
+  async start(project: string, input: { source?: unknown; units?: unknown; config?: unknown; expectedHash?: unknown; surfaceHash?:unknown }) {
     if(this.active.size + this.pending >= 1) throw new HttpError(409,'已有热仿真正在运行，请等待或取消');
     const releaseCPU=this.resource.acquire();let release:(()=>void)|undefined;let dispatched=false;this.pending++;
     try {
-      release=queue?undefined:this.store.acquire(project);
+      const releaseProject=this.store.acquire(project,'运行热仿真');release=releaseProject;
       await this.store.project(project);
       if(typeof input.source!=='string' || !/\.(step|stp|stl)$/i.test(input.source)) throw new HttpError(400,'请选择项目中的 STEP/STL 实体');
       if(!['mm','cm','m'].includes(String(input.units))) throw new HttpError(400,'请选择模型单位');
@@ -81,32 +87,23 @@ export class Thermal {
       if(input.expectedHash && input.expectedHash!==sourceHash) throw new HttpError(409,'模型已变化，请重新选择');
       if(input.surfaceHash!==undefined&&(typeof input.surfaceHash!=='string'||!/^[a-f0-9]{64}$/.test(input.surfaceHash)))throw new HttpError(400,'热表面摘要无效');
       const {executable,device}=await this.config();
-      const run: ThermalRun={id:randomUUID(),source:input.source,sourceHash,units:input.units as ThermalRun['units'],config:structuredClone(input.config) as ThermalConfig,executable,createdAt:new Date().toISOString(),state:queue?'queued':'running',log:'',files:[],
-        progress:queue?{phase:'queued',progress:0,detail:'等待设计编辑结束后开始计算'}:undefined,surfaceHash:input.surfaceHash as string|undefined};
+      const run: ThermalRun={id:randomUUID(),source:input.source,sourceHash,units:input.units as ThermalRun['units'],config:structuredClone(input.config) as ThermalConfig,executable,createdAt:new Date().toISOString(),state:'running',log:'',files:[],
+        surfaceHash:input.surfaceHash as string|undefined};
       const work=this.work(project,run.id);await fs.mkdir(work,{recursive:true});
       const source=path.join(work,'source'+path.extname(input.source));await fs.writeFile(source,bytes);
       await jsonWrite(path.join(work,'request.json'),{schema_version:1,geometry:{path:source,units:run.units,sha256:sourceHash,...(run.surfaceHash?{surface_sha256:run.surfaceHash}:{})},simulation:run.config,device});
       await this.persist(project,run);
       const abort=new AbortController();
-      const done=Promise.resolve().then(()=>this.execute(project,run,abort.signal,release)).finally(()=>{this.active.delete(project);releaseCPU();});
+      const done=Promise.resolve().then(()=>this.execute(project,run,abort.signal,releaseProject)).finally(()=>{this.active.delete(project);releaseCPU();});
       this.active.set(project,{run,abort,done});dispatched=true;
       void done.catch(e=>console.error('保存仿真记录失败',e));return structuredClone(run);
     } finally { this.pending--; if(!dispatched){release?.();releaseCPU();} }
   }
-  private async execute(project: string, run: ThermalRun, signal: AbortSignal,initialRelease:(()=>void)|undefined) {
-    let release=initialRelease;
+  private async execute(project: string, run: ThermalRun, signal: AbortSignal,release:()=>void) {
     try {
-      while(!release){
-        signal.throwIfAborted();
-        try{release=this.store.acquire(project);}
-        catch(error){
-          if(!(error instanceof HttpError)||error.status!==409)throw error;
-          await delay(200,undefined,{signal});
-        }
-      }
       await this.history.recover(project);
       const source=await safePath(this.store.workspace(project),run.source);
-      if(hash(await fs.readFile(source))!==run.sourceHash)throw new Error('排队后模型已变化，请重新选择模型并运行');
+      if(hash(await fs.readFile(source))!==run.sourceHash)throw new Error('模型已变化，请重新选择模型并运行');
       signal.throwIfAborted();
       run.revision=(await this.history.snapshot(project,`热仿真 ${run.source} 前`)).id;
       run.state='running';run.progress={phase:'running',progress:0,detail:'正在启动热求解器'};await this.persist(project,run);
@@ -125,7 +122,8 @@ export class Thermal {
         run.files.push({path:path.relative(output,file).split(path.sep).join('/'),size:stat.size,hash:hash(await fs.readFile(file))});
       }};await scan(output);run.result=manifest;run.state='succeeded';
     } catch(e){run.state=signal.aborted?'cancelled':'failed';run.error=(e as Error).message;run.files=[];delete run.result;}
-    finally{run.finishedAt=new Date().toISOString();try{await this.persist(project,run);}finally{release?.();}}
+    // Part statuses (GET parts) derive from the latest run, so the root's part list refreshes.
+    finally{run.finishedAt=new Date().toISOString();try{await this.persist(project,run);}finally{release();this.events.emit(rootOf(project),'parts_changed',{});}}
   }
   async cancel(project:string,id:string){await this.read(project,id);const active=this.active.get(project);if(active?.run.id===id){active.abort.abort();await active.done;}return this.read(project,id);}
   async file(project:string,id:string,relative:string){

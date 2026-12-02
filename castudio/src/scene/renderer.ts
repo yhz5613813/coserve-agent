@@ -8,11 +8,10 @@ import type { ReviewAnchor } from '../../shared/types';
 import { resolveReview, type PreviewIdentity } from './review-selection';
 import { metricInput } from './metric-input';
 import { measureInWorker } from './measure';
-import { MotorMotion, type MotorState } from './motor-motion';
 import type { ViewportState } from '../../shared/viewport';
 
-export type MeshInfo = { id: string; cylinderObjectId?: string; name: string; triangles: number; visible: boolean; group?: string; faceCount?: number; units?: 'mm' };
-export type Selection = { meshId: string; cylinderObjectId?: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
+export type MeshInfo = { id: string; name: string; triangles: number; visible: boolean; group?: string; faceCount?: number; units?: 'mm' };
+export type Selection = { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
 export type ViewOptions = { edges: boolean; grid: boolean; ortho: boolean; section: number; explode: number; mode: 'component' | 'face' };
 export class CadRenderer {
   renderer: THREE.WebGLRenderer;
@@ -33,11 +32,6 @@ export class CadRenderer {
   private disposed = false;
   private identity?: PreviewIdentity;
   private needsRender = true;
-  motor?: MotorMotion;
-  private recordingCanvas?: HTMLCanvasElement;
-  private recorder?: MediaRecorder;
-  private recordCancelled = false;
-  private motorLights = new Map<THREE.Light,number>();
   private options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
   /** Apply host presentation without reloading geometry or changing the camera. */
   setAppearance(background: string, dark: boolean) {
@@ -45,7 +39,7 @@ export class CadRenderer {
     (this.grid.material as THREE.Material).opacity = dark ? 0.12 : 0.45;
     this.needsRender = true;
   }
-  constructor(private host: HTMLElement, private onPick: (s: Selection | null) => void, private onMotor: (state: MotorState | null) => void = () => {}) {
+  constructor(private host: HTMLElement, private onPick: (s: Selection | null) => void) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); this.renderer.setClearColor('#f1f2ef');
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.05;
@@ -55,7 +49,6 @@ export class CadRenderer {
     this.camera.position.set(140, -180, 140);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement); this.controls.enableDamping = true;
     this.controls.addEventListener('change', () => { this.needsRender = true; });
-    this.controls.addEventListener('start', () => { if(this.motor&&!this.motor.recording)this.motor.autoCamera=false; });
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const environment = new RoomEnvironment(); const env = pmrem.fromScene(environment); this.scene.environment = env.texture;
     environment.dispose(); pmrem.dispose();
@@ -68,16 +61,12 @@ export class CadRenderer {
     this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(host); this.resize();
     this.renderer.domElement.addEventListener('pointerdown', this.pointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.pointerUp);
-    const loop = (now=performance.now()) => {
+    const loop = () => {
       if (this.disposed) return;
-      if(this.motor?.tick(now))this.needsRender=true;
-      if(this.motor&&this.needsRender)this.motor.frame(this.camera,this.controls.target,this.recordingCanvas?16/9:Math.max(this.host.clientWidth,1)/Math.max(this.host.clientHeight,1));
       this.controls.update();
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
-        if(this.recordingCanvas&&this.motor){const ctx=this.recordingCanvas.getContext('2d')!;ctx.drawImage(this.renderer.domElement,0,0,1600,900);}
       }
-      if(this.recorder?.state==='recording'&&this.motor&&!this.motor.playing)this.recorder.stop();
       this.frameId = requestAnimationFrame(loop);
     }; loop();
   }
@@ -112,7 +101,7 @@ export class CadRenderer {
     const box = new THREE.Box3().setFromObject(mesh), size = box.getSize(new THREE.Vector3());
     const units = evidence?.units || (mesh.userData.packageMesh ? 'mm' : undefined);
     const review: Omit<ReviewAnchor, 'file'> | undefined = this.identity ? { ...this.identity, meshKey: mesh.userData.reviewKey, name: mesh.name, kind: cadFace ? 'step-face' : triangle !== undefined ? 'triangle' : 'component', faceIndex: cadFace?.index, triangleIndex: triangle, nodeId: mesh.userData.packageMesh?.nodeId, definitionId: mesh.userData.packageMesh?.definitionId, bounds: size.toArray(), units } : undefined;
-    this.onPick({ meshId: mesh.uuid, cylinderObjectId: mesh.userData.cylinderObjectId, name: mesh.name, triangle, point: point?.toArray(), bounds: size.toArray(), triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, cadFace, faceCount: evidence?.faces.length, units, sourceHash: evidence?.sourceHash, packageMesh: mesh.userData.packageMesh, review });
+    this.onPick({ meshId: mesh.uuid, name: mesh.name, triangle, point: point?.toArray(), bounds: size.toArray(), triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, cadFace, faceCount: evidence?.faces.length, units, sourceHash: evidence?.sourceHash, packageMesh: mesh.userData.packageMesh, review });
   }
   locateReview(anchor: ReviewAnchor) {
     try { const { mesh, triangle } = resolveReview(this.meshes, this.identity, anchor); mesh.visible = true; this.select(mesh.uuid, triangle); return { meshId: mesh.uuid }; }
@@ -148,16 +137,12 @@ export class CadRenderer {
     this.grid.position.z = this.bounds.min.z - size.length() * 0.018;
     this.grid.scale.setScalar(Math.max(size.x, size.y, size.z) / 90);
     this.setOptions(this.options); this.fit();
-    this.motor=MotorMotion.create(group,this.onMotor);this.needsRender=true;
-    if(this.motor){
-      this.renderer.toneMappingExposure=.85;this.scene.environmentIntensity=.65;this.renderer.setClearColor('#18222d');
-      this.scene.children.forEach(n=>{if(n instanceof THREE.Light){this.motorLights.set(n,n.intensity);n.intensity*=n instanceof THREE.HemisphereLight?.25:.6;}});
-    }
+    this.needsRender = true;
     return this.meshes.map(mesh => {
       let parent: THREE.Object3D | null = mesh; let group: string | undefined;
       while (parent && !group) { group = parent.userData.assembly_group; parent = parent.parent; }
       const evidence = mesh.userData.step as StepEvidence | undefined;
-      return { id: mesh.uuid, cylinderObjectId: mesh.userData.cylinderObjectId, name: mesh.name, triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, visible: mesh.visible, group, faceCount: evidence?.faces.length, units: evidence?.units };
+      return { id: mesh.uuid, name: mesh.name, triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, visible: mesh.visible, group, faceCount: evidence?.faces.length, units: evidence?.units };
     });
   }
   setOptions(options: ViewOptions) {
@@ -188,42 +173,34 @@ export class CadRenderer {
     this.camera.updateProjectionMatrix(); this.controls.target.copy(center); this.controls.update();
   }
   snapshot() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
+  /** Mesh export of the visible parts in studio coordinates (Z-up, mm) at their unexploded placement; GLB is rotated back to glTF Y-up. Edges, section and highlights are not exported. */
+  async exportModel(format: 'glb' | 'stl' | 'obj'): Promise<Blob> {
+    const root = new THREE.Group(), placement = new THREE.Matrix4();
+    for (const mesh of this.meshes) {
+      let shown = true; for (let o: THREE.Object3D | null = mesh; o; o = o.parent) shown = shown && o.visible;
+      if (!shown) continue;
+      mesh.parent?.updateWorldMatrix(true, false);
+      placement.compose(this.originals.get(mesh.uuid) ?? mesh.position, mesh.quaternion, mesh.scale).premultiply(mesh.parent?.matrixWorld ?? new THREE.Matrix4());
+      const part = new THREE.Mesh(mesh.geometry, mesh.material); part.name = mesh.name; placement.decompose(part.position, part.quaternion, part.scale); root.add(part);
+    }
+    if (!root.children.length) throw new Error('没有可见的网格可导出');
+    if (format === 'glb') {
+      const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js'); root.rotation.x = -Math.PI / 2; root.updateMatrixWorld(true);
+      return new Blob([await new GLTFExporter().parseAsync(root, { binary: true }) as ArrayBuffer], { type: 'model/gltf-binary' });
+    }
+    root.updateMatrixWorld(true);
+    if (format === 'stl') {
+      const { STLExporter } = await import('three/addons/exporters/STLExporter.js'), view = new STLExporter().parse(root, { binary: true });
+      return new Blob([view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer], { type: 'model/stl' });
+    }
+    const { OBJExporter } = await import('three/addons/exporters/OBJExporter.js');
+    return new Blob([new OBJExporter().parse(root)], { type: 'text/plain' });
+  }
   cameraState(): NonNullable<ViewportState['camera']> {
     return { position: [this.camera.position.x, this.camera.position.y, this.camera.position.z], target: [this.controls.target.x, this.controls.target.y, this.controls.target.z], projection: this.camera instanceof THREE.OrthographicCamera ? 'orthographic' : 'perspective' };
   }
-  motorPlay() {this.select(null);this.motor?.play();this.needsRender=true;}
-  motorPause() {this.motor?.pause();this.needsRender=true;}
-  motorRestart() {this.select(null);this.motor?.restart();this.needsRender=true;}
-  motorSeek(t:number) {this.motor?.pause();this.motor?.seek(t);this.needsRender=true;}
-  async recordMotor(): Promise<Blob> {
-    if(!this.motor||this.recorder)throw new Error('请先载入电机演示模型，或等待当前录制结束');
-    if(typeof MediaRecorder==='undefined')throw new Error('当前浏览器不支持视口视频录制');
-    const mime=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
-    if(!mime)throw new Error('当前浏览器没有可用的 WebM 编码器');
-    const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=900;
-    this.recordingCanvas=canvas;this.recordCancelled=false;
-    const ratio=this.renderer.getPixelRatio();this.renderer.setPixelRatio(1);this.renderer.setSize(1600,900,false);
-    this.controls.enabled=false;this.motor.recording=true;this.motor.restart();this.needsRender=true;
-    const stream=canvas.captureStream(30), chunks:Blob[]=[];
-    try {
-      const recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:10_000_000});this.recorder=recorder;
-      return await new Promise<Blob>((resolve,reject)=>{
-        recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
-        recorder.onerror=()=>reject(new Error('视频编码失败，请重试'));
-        recorder.onstop=()=>{if(this.recordCancelled)reject(new Error('模型切换，录制已取消'));else resolve(new Blob(chunks,{type:'video/webm'}));};
-        recorder.start(1000);
-      });
-    } finally {
-      if(this.recorder?.state==='recording')this.recorder.stop();
-      stream.getTracks().forEach(t=>t.stop());this.recorder=undefined;this.recordingCanvas=undefined;
-      if(this.motor){this.motor.recording=false;this.motor.pause();}
-      this.controls.enabled=true;
-      if(!this.disposed){this.renderer.setPixelRatio(ratio);this.resize();}
-    }
-  }
   private resize() {
     this.needsRender = true;
-    if(this.recordingCanvas)return;
     const width = Math.max(this.host.clientWidth, 1), height = Math.max(this.host.clientHeight, 1); this.renderer.setSize(width, height);
     if (this.camera instanceof THREE.PerspectiveCamera) this.camera.aspect = width / height;
     else { const half = (this.camera.top - this.camera.bottom) / 2; this.camera.left = -half * width / height; this.camera.right = half * width / height; }
@@ -231,9 +208,6 @@ export class CadRenderer {
   }
   clearModel() { this.disposeModel(); this.onPick(null); this.bounds.makeEmpty(); this.renderer.clippingPlanes = []; this.needsRender = true; }
   private disposeModel() {
-    if(this.recorder?.state==='recording'){this.recordCancelled=true;this.recorder.stop();}
-    this.motor?.dispose();this.motor=undefined;this.onMotor(null);
-    this.motorLights.forEach((intensity,light)=>{light.intensity=intensity;});this.motorLights.clear();this.renderer.toneMappingExposure=1.05;this.scene.environmentIntensity=1;this.renderer.setClearColor('#f1f2ef');
     this.clearHighlight();
     this.model.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) { o.geometry.dispose(); (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose()); } });
     this.model.clear(); this.meshes = []; this.edges = []; this.originals.clear(); this.measurementFrames.clear(); this.identity = undefined;
