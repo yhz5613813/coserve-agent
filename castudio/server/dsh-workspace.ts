@@ -1,3 +1,4 @@
+import { Plugins } from './plugins.js';
 import type { Express } from 'express';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -16,7 +17,7 @@ const agentsBlock = 'This is a CoServe AI CAD project. Before CAD, parametric ed
 const cadflowPlatformNote = `\n${platformNoteMarker}\n> **Platform note (CoServe AI):** This skill's PyPI install steps target upstream CadFlow on Linux/macOS and do not apply on Windows. CAStudio ships an official \`cadflow\` wheel — the native \`cadflow_core\` C++ backend plus OCCT 7.9.3 — already installed in the parametric environment, so you never install it yourself. Write CadFlow Python through the parametric cell API described in the \`castudio\` skill: native \`cad.Model()\` features and the recorded-graph \`make_*_r*\` operators are both available inside cells.\n`;
 
 /** Prepare CAD project instructions for DSH's existing filesystem and skill tools. */
-export async function prepareDshWorkspace(store: Store, id: string) {
+export async function prepareDshWorkspace(store: Store, id: string, plugins = new Plugins(store.root)) {
   const project = await store.project(id);
   const workspacePath = store.workspace(id);
   const skillRoot = path.join(workspacePath, '.agents', 'skills');
@@ -29,14 +30,7 @@ export async function prepareDshWorkspace(store: Store, id: string) {
       await fs.cp(path.join(resources, name), destination, { recursive: true, filter: source => !source.split(path.sep).some(part => ['__pycache__', 'data', '.venv'].includes(part)) });
     }
   }
-  // The original skill assumes Pi holds an editing lock throughout each turn.
-  // Adapt that exact bundled instruction for DSH without changing either harness.
-  const structuralSkill = path.join(skillRoot, 'structural-sim', 'SKILL.md');
-  const structuralText = await fs.readFile(structuralSkill, 'utf8');
-  const nativeStructuralText = structuralText.replaceAll("'/structural/queue'", "'/structural'")
-    .replace('The current agent turn holds the project editing lock. Queueing returns promptly; **finish the turn after reporting the queued job ID** so execution can acquire that lock. Do not wait in this same turn for the queued job or call the immediate `/structural` POST. A later turn can GET `/structural` or `/structural/<id>`. Source changes after queueing reject the job. Queueing alone is not successful analysis.', 'DSH does not hold the legacy Pi editing lock. POST `/structural` starts the calculation through the existing project service. Poll GET `/structural` or `/structural/<id>` until a terminal state; starting a job alone is not successful analysis. Do not change source geometry while its calculation is running.')
-    .replace('submit the existing queue route', 'submit the existing `/structural` route');
-  if (nativeStructuralText !== structuralText) await fs.writeFile(structuralSkill, nativeStructuralText);
+  await fs.copyFile(path.join(resources, 'structural-sim', 'SKILL.md'), path.join(skillRoot, 'structural-sim', 'SKILL.md'));
   // The upstream cadflow skill's PyPI install cannot run on Windows; annotate
   // only the project copy (resources stay untouched), marker-guarded so repeat
   // prepares and already-copied projects get exactly one note.
@@ -96,7 +90,7 @@ Report separately: whether CAD construction and GPU solves completed; whether fe
 
 Use the explicit Gmsh build engine below for edits to an existing Gmsh Python source, when the user explicitly asks for Gmsh, or for the complete design → simulation → redesign loop above (its optimizer only redesigns Gmsh builds); other new geometry goes to a parametric notebook (next section). This path uses the installed Gmsh/OpenCASCADE geometry library from Thermal Python and supports automatic publication. It does not require the CadFlow notebook. Keep an existing CadFlow notebook on its own parametric path unless the user explicitly requests conversion. Do not change Windows application control or install substitute DLLs. State which geometry engine was used. If the requested geometry is unsupported, report that limitation rather than replacing it with a simpler shape.
 
-1. Write a Python source inside this project's workspace using \`import gmsh\`, \`gmsh.initialize(interruptible=False)\`, \`gmsh.model.occ\` solid operations, \`synchronize()\`, and \`finalize()\` in a finally block. Use millimetres consistently for CAD; thermal dimensions use metres. Create real geometry from the requested dimensions, including holes and other features. Export a STEP with \`gmsh.write('model.step')\` only after \`gmsh.model.occ.synchronize()\`; without it gmsh writes a STEP with no geometry, and the build fails. STEP itself is supported by the viewer.
+1. Write a Python source inside this project's workspace using \`import gmsh\`, \`gmsh.initialize(interruptible=False)\`, \`gmsh.model.occ\` solid operations, \`synchronize()\`, and \`finalize()\` in a finally block. Use millimetres consistently for CAD; thermal dimensions use metres. Create real geometry from the requested dimensions, including holes and other features. Keep this design source self-contained so the thermal optimizer can redesign it: import only \`gmsh\`, \`math\`, \`json\`, \`pathlib\`, \`numpy\`, \`itertools\` and \`collections\`, never read files or command-line input, and put HTTP submission and STEP re-verification in separate scripts. Export a STEP with \`gmsh.write('model.step')\` only after \`gmsh.model.occ.synchronize()\`; without it gmsh writes a STEP with no geometry, and the build fails. STEP itself is supported by the viewer.
 2. Validate the actual solid count, bounding box and volume using \`getEntities(3)\`, \`getBoundingBox\`, and \`occ.getMass\`. Clear and reopen the exported STEP using \`occ.importShapes\` and recheck the measurements. Save \`geometry-check.json\` with engine, units, dimensions, measured values and checks; fail the build if they disagree. No placeholder geometry or results.
 3. Submit \`POST ${api}/builds\` with \`{source:'design.py',expectedSource:<exact saved text>,engine: 'gmsh'}\`. If a parameter sidecar exists, obtain its hash from \`GET ${api}/parameters?source=design.py\` and pass expectedParameters. This freezes the sources and uses the configured Thermal Python; the default omitted engine still uses the plain CAD interpreter.
 4. Poll \`GET ${api}/builds/<id>\` to a terminal state and inspect log/artifacts. After success, \`POST ${api}/builds/<id>/publish\` with an empty object. This verifies the artifact hashes and returns \`{path:'builds/<id>'}\`. The thermal source is that returned path plus the exported STEP filename. Do not use the source workspace's stale or unpublished STEP. Publication here needs no manual click; the notebook's separate editor-publish guard remains intact.
@@ -110,13 +104,13 @@ On Windows the shell may be cmd.exe. Use a saved Python script and the absolute 
 Changes to a CadFlow notebook part's geometry, dimensions, colour or material go through the project's parametric editor, which executes cadflow notebook cells.
 
 New geometry defaults to a parametric notebook so the user can adjust it in the workbench's 参数 tab; this includes converting a scripted or imported model when the user asks. Without a program, install \`{"template":"blank"}\`, or \`cylinder\` / \`plate\` when the part is that shape. Put the main dimensions in a params cell as named UPPER_CASE parameters with \`# ui: slider(...)\` comments, like the existing params cell.
-In \`blank\`, rewrite the geometry cell but keep the final solid (one connected solid) in the variable \`body\` and the product's \`part_id\` \`"castudio-part"\`; publishing exports \`body\` as STEP, which thermal simulation accepts (structural needs the cylinder template).
+In \`blank\`, rewrite the geometry cell but keep the final solid (one connected solid) in the variable \`body\` and the product's \`part_id\` \`"castudio-part"\`; publishing exports \`body\` as STEP, for thermal or solid structural simulation.
 
 Work in this order:
 
 1. \`GET ${service}/api/parametric/runtime\` — when \`configured\` is \`false\` the optional parametric CAD environment is not installed: tell the user and give them the install command under "Installing the CAD environment" below; do not substitute another engine.
 2. \`GET ${api}/parametric\` — reports whether the parametric notebook exists (\`exists\`) and whether its worker is running (\`running\`, \`url\`).
-3. \`POST ${api}/parametric/template\` — only when \`exists\` is \`false\`; installs a parametric template, body \`{"template":"blank"}\` (parameters plus a box \`body\` to rewrite, STEP only), \`{"template":"cylinder"}\` (the default when the body is omitted; cylinder shell, can feed the structural solver) or \`{"template":"plate"}\` (rectangular plate with holes, STEP only) (201; 409 when it already exists).
+3. \`POST ${api}/parametric/template\` — only when \`exists\` is \`false\`; installs a parametric template, body \`{"template":"blank"}\` (parameters plus a box \`body\` to rewrite, STEP only), \`{"template":"cylinder"}\` (the default when the body is omitted; stiffened cylinder) or \`{"template":"plate"}\` (rectangular plate with holes, STEP only) (201; 409 when it already exists).
 4. \`POST ${api}/parametric/start\` — starts the cadflow editor worker; the first start can take a minute.
 5. \`GET ${api}/parametric/agent/cells\` — lists cells with id, name and status; read the current code before editing.
 6. \`POST ${api}/parametric/agent/cells/edit\` replaces a cell's code, \`/cells/insert\` adds one, and \`/cells/run\` executes; every response returns the refreshed cell list. A cell reporting \`status\` \`exception\` with \`errors\` failed — fix the code and re-run.
@@ -127,7 +121,7 @@ Cell code rules (verified against the running editor):
 - Cells take code-mode bodies: plain statements with no \`@app.cell\` decorator and no \`def\`. A trailing \`return (name,)\` marks the cell's outputs for downstream cells.
 - Cells run inside a shared recorded graph session, so build graph-owned values with the operator forms: \`cad.make_part_rpart(part_id=..., body=...)\`, \`cad.make_material_rmaterial('id', name=..., color=(r,g,b))\` with colour components in 0..1, and \`cad.assign_material_rpart(part, material)\`. A raw \`cad.Part(...)\` constructor is not graph-owned — convert it to \`cad.make_part_rpart(...)\` (keep the same \`part_id\`) before attaching a material.
 - The environment also ships the native CadFlow backend, so \`cad.Model()\` and the other native APIs documented in the bundled \`cadflow\` skill work inside cells. For the product's returned parts/materials keep using the recorded operator forms above — native \`Model\` shapes are not graph-owned and cannot carry scene materials.
-- The cylinder template already imports \`cadflow as cad\` and \`parametric_common\`; reuse the existing cell variable names (\`tagged\`, \`cylinder\`, ...) and keep the product's \`part_id\` (\`"castudio-stiffened-cylinder"\`).
+- The cylinder template already imports \`cadflow as cad\`; reuse the existing cell variable names (\`tagged\`, \`cylinder\`, ...) and keep the product's \`part_id\` (\`"castudio-stiffened-cylinder"\`).
 
 Example — make the part bright blue by editing the last cell that builds \`cylinder\` (replace \`cad.Part(\` with \`cad.make_part_rpart(\` first so the part is graph-owned):
 
@@ -163,7 +157,7 @@ Viewport selections inserted in the conversation are preview context. Only cadFa
 ## Other project services
 
 - Plain builds with omitted engine use the Python configured at \`GET /api/runtime\`; explicit \`engine: 'gmsh'\` uses the absolute executable from \`GET /api/thermal/runtime\`. Both use the same source snapshots, artifact verification and publish API.
-- Structural simulation: read \`.agents/skills/structural-sim/SKILL.md\` and inspect \`GET ${api}/structural\`. DSH holds no legacy Pi project lock — use the ordinary calculation endpoint, not \`/structural/queue\`.
+- Structural simulation: read \`.agents/skills/structural-sim/SKILL.md\` and inspect \`GET ${api}/structural\`. Inspect the STEP faces before submitting a solid_static case.
 - Thermal simulation: read \`.agents/skills/thermal-sim/SKILL.md\`; its runtime is configured at \`GET /api/thermal/runtime\`.
 - Model files, build history, measurements and reviews use the project API under \`${api}\`.
 
@@ -190,22 +184,23 @@ Keep generated files in this project. Export STEP plus GLB or STL for preview. N
     const updated = `${existing.slice(0, at)}${marker}\n${agentsBlock}${tail}`;
     if (updated !== existing) await fs.writeFile(instructions, updated);
   }
+  await plugins.syncWorkspace(workspacePath);
   return { ...project, workspacePath };
 }
 
 /** Re-prepares every project whose workspace already has the castudio skill, so its example service URL names the current port. Returns the ids refreshed. */
-export async function refreshDshGuides(store: Store): Promise<string[]> {
+export async function refreshDshGuides(store: Store, plugins = new Plugins(store.root)): Promise<string[]> {
   const refreshed: string[] = [];
   for (const project of await store.records()) {
     const guide = path.join(store.workspace(project.id), '.agents', 'skills', 'castudio', 'SKILL.md');
     if (!await fs.access(guide).then(() => true, () => false)) continue;
-    await prepareDshWorkspace(store, project.id); refreshed.push(project.id);
+    await prepareDshWorkspace(store, project.id, plugins); refreshed.push(project.id);
   }
   return refreshed;
 }
 
 /** Loopback-only routes used by the native DSH CAD tab; these never start Pi. */
-export function dshWorkspaceRoutes(app: Express, store: Store): void {
+export function dshWorkspaceRoutes(app: Express, store: Store, plugins: Plugins): void {
   app.get('/api/dsh/projects', async (_req, res) => res.json((await store.projects()).map(project => ({ ...project, workspacePath: store.workspace(project.id) }))));
-  app.post('/api/dsh/projects/:id/prepare', async (req, res) => res.json(await prepareDshWorkspace(store, String(req.params.id))));
+  app.post('/api/dsh/projects/:id/prepare', async (req, res) => res.json(await prepareDshWorkspace(store, String(req.params.id), plugins)));
 }

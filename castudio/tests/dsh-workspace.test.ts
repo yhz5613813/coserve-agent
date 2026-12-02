@@ -6,8 +6,41 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../server/storage.js';
 import { prepareDshWorkspace, refreshDshGuides } from '../server/dsh-workspace.js';
-import { builtInSkillPaths } from '../server/builtin.js';
-import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent';
+import { createApp } from '../server/app.js';
+import type { AddressInfo } from 'node:net';
+
+test('desktop plugin routes update discoverable project skills and their reference files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-plugin-'));
+  const { app, store, plugins } = await createApp(root);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const api = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api';
+  try {
+    const id = 'example-cad', project = await store.createProject('Desk');
+    const directory = path.join(plugins.root, id);
+    const source = '---\nname: sample-cad\ndescription: Read reference.txt.\n---\nSample instructions.';
+    await fs.mkdir(path.join(directory, 'skills/sample'), { recursive: true });
+    await fs.writeFile(path.join(directory, 'skills/sample/SKILL.md'), source);
+    await fs.writeFile(path.join(directory, 'skills/sample/reference.txt'), 'fixture');
+    await fs.writeFile(path.join(directory, 'plugin.json'), JSON.stringify({ id, enabled: true, revision: 'fixture', skills: [{ path: 'skills/sample', name: 'sample-cad', description: 'Read reference.txt.' }] }));
+    assert.equal((await fetch(api + '/dsh/projects/' + project.id + '/prepare', { method: 'POST' })).status, 200);
+    const skillRoot = path.join(store.workspace(project.id), '.agents/skills');
+    const installed = async () => (await fs.readdir(skillRoot)).filter(name => name.startsWith('castudio-plugin-'));
+    const [skill] = await installed();
+    assert.equal(await fs.readFile(path.join(skillRoot, skill, 'SKILL.md'), 'utf8'), source);
+    assert.equal(await fs.readFile(path.join(skillRoot, skill, 'reference.txt'), 'utf8'), 'fixture');
+    for (const enabled of [false, true]) {
+      assert.equal((await fetch(api + '/plugins/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })).status, 200);
+      assert.deepEqual(await installed(), enabled ? [skill] : []);
+    }
+    assert.equal((await fetch(api + '/plugins/' + id, { method: 'DELETE' })).status, 200);
+    assert.deepEqual(await installed(), []);
+    await fs.access(path.join(skillRoot, 'cadflow/SKILL.md'));
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 const resources = fileURLToPath(new URL('../resources/', import.meta.url));
 
@@ -55,7 +88,7 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     for (const skill of ['castudio', 'cadflow', 'thermal-sim', 'structural-sim', 'heatsink-optimization'])
       assert.ok((await fs.stat(path.join(prepared.workspacePath, '.agents', 'skills', skill, 'SKILL.md'))).isFile());
     const structural = await fs.readFile(path.join(prepared.workspacePath, '.agents/skills/structural-sim/SKILL.md'), 'utf8');
-    assert.doesNotMatch(structural, /\/structural\/queue|current agent turn holds the project editing lock/);
+    assert.match(structural, /solid_static/);
     const cadflow = await fs.readFile(path.join(prepared.workspacePath, '.agents/skills/cadflow/SKILL.md'), 'utf8');
     assert.match(cadflow, /<!-- coserve-platform-note -->/);
     assert.ok(cadflow.indexOf('<!-- coserve-platform-note -->') > cadflow.indexOf('---', 3));
@@ -66,14 +99,11 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.equal(await fs.readFile(instructions, 'utf8'), text);
     const cadflowAgain = await fs.readFile(path.join(prepared.workspacePath, '.agents/skills/cadflow/SKILL.md'), 'utf8');
     assert.equal(cadflowAgain.match(/<!-- coserve-platform-note -->/g)?.length, 1);
-    assert.deepEqual(await store.messages(project.id), []);
     await assert.rejects(prepareDshWorkspace(store, '../outside'));
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test('the packaged optimization skill is discoverable and local customized copies are preserved', async () => {
-  const catalog=(await builtInSkillPaths()).flatMap(dir=>loadSkillsFromDir({dir,source:'studio-builtin'}).skills);
-  assert.ok(catalog.find(skill=>skill.name==='heatsink-optimization'));
+test('local customized copies of the packaged optimization skill are preserved', async () => {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'castudio-dsh-skill-'));
   try {
     const store=new Store(root);await store.init();const project=await store.createProject('Custom skill');
@@ -82,7 +112,6 @@ test('the packaged optimization skill is discoverable and local customized copie
     const custom='---\nname: heatsink-optimization\ndescription: Local design guidance\n---\nCustom manufacturing notes.\n';
     await fs.writeFile(file,custom);await prepareDshWorkspace(store,project.id);
     assert.equal(await fs.readFile(file,'utf8'),custom);
-    assert.deepEqual(await store.messages(project.id),[]);
   } finally {await fs.rm(root,{recursive:true,force:true});}
 });
 

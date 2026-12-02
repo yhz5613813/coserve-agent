@@ -2,9 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Plugin } from '../shared/types.js';
-import { HttpError, inside, jsonRead, jsonWrite } from './storage.js';
+import { HttpError, inside, safePath, jsonRead, jsonWrite } from './storage.js';
 import { CADFLOW_PLUGIN_ID } from './builtin.js';
 
 const exec = promisify(execFile);
@@ -74,12 +74,20 @@ export class Plugins {
           await fs.cp(from, to, { recursive: true, force: false, errorOnExist: true, filter: async file => !(await fs.lstat(file)).isSymbolicLink() && path.basename(file) !== '.git' });
         }
         const license = path.join(stage, 'LICENSE');
-        if (await fs.stat(license).then(s => s.isFile()).catch(() => false)) await fs.copyFile(license, path.join(destination, 'LICENSE'));
+        const licenseStat = await fs.lstat(license).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (licenseStat?.isSymbolicLink()) throw new HttpError(400, '插件 LICENSE 不能是符号链接');
+        if (licenseStat?.isFile()) await fs.copyFile(license, path.join(destination, 'LICENSE'));
         await jsonWrite(path.join(destination, 'plugin.json'), plugin);
       } catch (error) {
         await fs.rm(destination, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); throw error;
       }
       return plugin;
+    } catch (error) {
+      const cause = error as NodeJS.ErrnoException;
+      if (cause.code === 'ENOENT' && cause.syscall === 'spawn git') throw new HttpError(503, '插件安装需要 Git，请先安装 Git 后重试');
+      throw error;
     } finally {
       this.installing = false;
       if (inside(this.root, stage) && path.basename(stage).startsWith('.install-')) await fs.rm(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
@@ -98,6 +106,49 @@ export class Plugins {
     const target = path.resolve(this.root, plugin.id);
     if (!inside(this.root, target) || target === path.resolve(this.root)) throw new HttpError(400, '无效插件路径');
     await fs.rm(target, { recursive: true, force: true });
+  }
+  // DSH discovers immediate child directories of .agents/skills. Keep references
+  // beside each SKILL.md and leave project-authored and bundled skills alone.
+  private workspaceUpdates = Promise.resolve();
+  syncWorkspace(workspace: string) {
+    const update = this.workspaceUpdates.then(() => this.publishSkills(workspace));
+    this.workspaceUpdates = update.catch(() => {});
+    return update;
+  }
+  private async publishSkills(workspace: string) {
+    const root = await safePath(workspace, '.agents/skills');
+    const marker = '.castudio-plugin';
+    const wanted = new Set<string>();
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    for (const plugin of await this.list()) {
+      if (!plugin.enabled) continue;
+      const pluginRoot = await safePath(this.root, plugin.id);
+      for (const skill of plugin.skills) {
+        const key = createHash('sha256').update(JSON.stringify([plugin.id, plugin.revision, skill.path])).digest('hex');
+        const name = 'castudio-plugin-' + key;
+        wanted.add(name);
+        const destination = path.join(root, name);
+        if (entries.some(entry => entry.name === name)) {
+          if (await fs.readFile(await safePath(root, path.join(name, marker)), 'utf8') !== name) throw new Error('扩展目录与已有项目文件冲突');
+          continue;
+        }
+        const source = skill.path ? await safePath(pluginRoot, skill.path) : pluginRoot;
+        const stage = await fs.mkdtemp(path.join(path.dirname(root), '.plugin-'));
+        try {
+          await fs.cp(source, stage, { recursive: true, filter: async file => !(await fs.lstat(file)).isSymbolicLink() });
+          await fs.writeFile(path.join(stage, marker), name);
+          await fs.rename(stage, destination);
+        } finally {
+          await fs.rm(stage, { recursive: true, force: true });
+        }
+      }
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^castudio-plugin-[a-f0-9]{64}$/.test(entry.name) || wanted.has(entry.name)) continue;
+      const directory = path.join(root, entry.name);
+      const owner = await fs.readFile(path.join(directory, marker), 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (owner === entry.name) await fs.rm(directory, { recursive: true });
+    }
   }
   async skillPaths() {
     return (await this.list()).filter(p => p.enabled).flatMap(p => p.skills.map(s => path.join(this.root, p.id, s.path)));

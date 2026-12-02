@@ -12,6 +12,7 @@ import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-prod
 import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -54,7 +55,7 @@ import { OperationJournal } from './operation-journal.ts'
 import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow, type WelcomeHostOperations } from './welcome-window.ts'
 import { readWelcomeProgress, writeWelcomeProgress } from './welcome-progress.ts'
-import { defaultProjectsFolder, PROJECTS_FOLDER_FILE, saveProjectsFolder } from './projects-folder.ts'
+import { defaultProjectsFolder, fullControlGrant, PROJECTS_FOLDER_FILE, saveProjectsFolder } from './projects-folder.ts'
 import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from './welcome-backend.ts'
 import { DesktopUpdateJournal } from './update-journal.ts'
@@ -77,6 +78,16 @@ import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
+
+// A failed grant leaves the sandbox's own ACL repair prompt as recovery, so it warns instead of rejecting the folder.
+function grantProjectsFolder(folder: string): void {
+  try {
+    const sid = /S-1-[\d-]+/.exec(execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, encoding: 'utf8' }))?.[0]
+    if (sid === undefined) throw new Error('whoami printed no SID')
+    execFileSync('icacls', fullControlGrant(folder, sid), { windowsHide: true, stdio: 'ignore' })
+  }
+  catch (error) { console.warn(`desktop castudio: cannot grant full control on ${folder}: ${(error as Error).message}`) }
+}
 
 // The portable package keeps durable app and project state beside its executable.
 const portable = existsSync(join(dirname(process.execPath), 'coserve-portable'))
@@ -101,7 +112,12 @@ if (portable) {
   if (existsSync(projects) && !isAbsolute(folder)) console.warn(`desktop castudio: ignoring ${projects}: ${JSON.stringify(folder)} is not an absolute path`)
   const creatable = (dir: string) => {
     // CAStudio keeps its records in `.coserve`; creating it also proves an existing folder is writable by this user.
-    try { mkdirSync(join(dir, '.coserve'), { recursive: true }); return true }
+    try {
+      const fresh = !existsSync(join(dir, '.coserve'))
+      mkdirSync(join(dir, '.coserve'), { recursive: true })
+      if (fresh) grantProjectsFolder(dir)
+      return true
+    }
     // A missing, optical or read-only drive cannot hold projects; the system drive is used instead.
     catch (error) { console.warn(`desktop castudio: cannot use ${dir}: ${(error as Error).message}`); return false }
   }
@@ -1458,7 +1474,7 @@ async function main(): Promise<void> {
     saveProjectsFolder: async (folder) => {
       try {
         const problem = await saveProjectsFolder(folder, {
-          execPath: process.execPath, environment: process.env,
+          execPath: process.execPath, environment: process.env, grant: grantProjectsFolder,
           // The spawned CAStudio reads STUDIO_PROJECTS_DIR only at start.
           restart: () => { if (caStudioMode === 'self-managed') void caStudioService.restart() },
         })

@@ -40,20 +40,40 @@ export function projectsFolderProblem(folder: string, execPath: string): Project
 }
 
 /**
+ * `icacls` arguments granting a user inheritable FullControl on a project folder.
+ * A Windows volume root grants Authenticated Users only Modify, which lacks WRITE_OWNER; the command sandbox needs
+ * WRITE_OWNER on every project folder to set its Low integrity label, so without this grant each new project under
+ * `D:\CoServe AI` fails with access denied. The user who created the folder owns it and may change its DACL unelevated.
+ * @param folder - project folder.
+ * @param sid - the user's SID, as `whoami /user` prints it.
+ * @returns arguments for `icacls`.
+ */
+export function fullControlGrant(folder: string, sid: string): string[] {
+  return [folder, '/grant', `*${sid}:(OI)(CI)F`, '/Q']
+}
+
+/**
  * Create, record, and apply a chosen folder; projects in the previous folder stay where they are.
  * @param folder - folder returned by the native picker.
  * @param options.execPath - portable executable; the record is written beside it.
  * @param options.environment - receives `STUDIO_PROJECTS_DIR` for later CAStudio starts.
+ * @param options.grant - gives the current user FullControl on the created folder.
  * @param options.restart - restarts the running CAStudio so it serves the new folder.
  * @returns the validation problem without side effects, or undefined once the folder applies; file-system failures reject.
  */
 export async function saveProjectsFolder(
   folder: string,
-  options: { readonly execPath: string; readonly environment: NodeJS.ProcessEnv; readonly restart: () => void },
+  options: {
+    readonly execPath: string
+    readonly environment: NodeJS.ProcessEnv
+    readonly grant: (folder: string) => void
+    readonly restart: () => void
+  },
 ): Promise<ProjectsFolderProblem | undefined> {
   const problem = projectsFolderProblem(folder, options.execPath)
   if (problem !== undefined) return problem
   await mkdir(folder, { recursive: true })
+  options.grant(folder)
   await writeFile(join(dirname(options.execPath), PROJECTS_FOLDER_FILE), folder, 'utf8')
   options.environment.STUDIO_PROJECTS_DIR = folder
   options.restart()

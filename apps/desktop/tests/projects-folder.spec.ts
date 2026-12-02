@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defaultProjectsFolder, projectsFolderProblem, saveProjectsFolder } from '../src/projects-folder.ts'
+import { defaultProjectsFolder, fullControlGrant, projectsFolderProblem, saveProjectsFolder } from '../src/projects-folder.ts'
 
 const execPath = 'D:\\Tools\\Coserve\\app\\Coserve.exe'
 const roots: string[] = []
@@ -41,11 +41,17 @@ describe('portable CAD project folder', () => {
     const folder = join(root, 'cad')
     const environment: NodeJS.ProcessEnv = { STUDIO_PROJECTS_DIR: 'D:\\CoServe AI' }
     const restart = vi.fn()
-    expect(await saveProjectsFolder(folder, { execPath: portableExec, environment, restart })).toBeUndefined()
+    const grant = vi.fn()
+    expect(await saveProjectsFolder(folder, { execPath: portableExec, environment, grant, restart })).toBeUndefined()
     expect(existsSync(folder)).toBe(true)
+    expect(grant).toHaveBeenCalledWith(folder)
     expect(readFileSync(join(root, 'install', 'app', 'coserve-projects'), 'utf8')).toBe(folder)
     expect(environment.STUDIO_PROJECTS_DIR).toBe(folder)
     expect(restart).toHaveBeenCalledOnce()
+  })
+
+  it('grants the user inheritable full control so the sandbox can label project folders', () => {
+    expect(fullControlGrant('D:\\CoServe AI', 'S-1-5-21-1-2-3-1001')).toEqual(['D:\\CoServe AI', '/grant', '*S-1-5-21-1-2-3-1001:(OI)(CI)F', '/Q'])
   })
 
   it('keeps the previous folder without side effects for an invalid choice', async () => {
@@ -54,7 +60,9 @@ describe('portable CAD project folder', () => {
     const portableExec = join(root, 'install', 'app', 'Coserve.exe')
     const environment: NodeJS.ProcessEnv = { STUDIO_PROJECTS_DIR: 'D:\\CoServe AI' }
     const restart = vi.fn()
-    expect(await saveProjectsFolder(join(root, 'install', 'projects'), { execPath: portableExec, environment, restart })).toBe('install-directory')
+    const grant = vi.fn()
+    expect(await saveProjectsFolder(join(root, 'install', 'projects'), { execPath: portableExec, environment, grant, restart })).toBe('install-directory')
+    expect(grant).not.toHaveBeenCalled()
     expect(existsSync(join(root, 'install'))).toBe(false)
     expect(environment.STUDIO_PROJECTS_DIR).toBe('D:\\CoServe AI')
     expect(restart).not.toHaveBeenCalled()

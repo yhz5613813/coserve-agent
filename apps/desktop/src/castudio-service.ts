@@ -207,14 +207,14 @@ export function nvidiaGpuPresent(windir: string): boolean {
 
 /**
  * Point CAStudio at the offline runtime the Windows installer unpacks beside the app
- * (`<install>\runtime\{python,calculix,thermal}`). Records this function writes carry `"auto": true` and are rewritten
+ * (`<install>\runtime\{python,calculix,thermal,mingit}`). Records this function writes carry `"auto": true` and are rewritten
  * from the current bundle on every start, or deleted when their bundled component is absent. A record without `auto`
  * is the user's and is kept while the executable it names exists; otherwise it is replaced like an auto record.
  * @param runtime - runtime root; absent or incomplete roots leave CAStudio on its own defaults.
  * @param dataDirectory - CAStudio data root holding the `*-runtime.json` records.
  * @param serviceDirectory - staged CAStudio service, which carries the structural package sources.
  * @param platform - host platform; only Windows ships the bundled runtime.
- * @param parent - environment the child inherits; its PATH follows the thermal CUDA libraries.
+ * @param parent - environment the child inherits after the bundled Git and CUDA directories on PATH.
  * @param gpuPresent - GPU check choosing the thermal device; defaults to `nvidia-smi -L`.
  * @returns environment overrides for the CAStudio child.
  */
@@ -261,8 +261,14 @@ export function configureBundledRuntime(runtime: string | undefined, dataDirecto
       CUDA_PATH: cuda,
       THERMAL_CUDA_BACKEND: 'native_cudss',
     })
+  }
+  const git = join(runtime, 'mingit', 'cmd')
+  const dirs = []
+  if (existsSync(join(git, 'git.exe'))) dirs.push(git)
+  if (thermalPresent) dirs.push(join(cuda, 'bin'))
+  if (dirs.length) {
     const pathKey = Object.keys(parent).find(name => name.toLowerCase() === 'path') ?? 'Path'
-    environment[pathKey] = [join(cuda, 'bin'), parent[pathKey] ?? ''].join(';')
+    environment[pathKey] = [...dirs, parent[pathKey]].filter(Boolean).join(';')
   }
   return environment
 }
