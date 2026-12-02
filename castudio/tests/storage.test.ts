@@ -6,6 +6,7 @@ import { Store, inside, jsonWrite, safePath, scanArtifacts } from '../server/sto
 import { discoverSkills, parseSource, Plugins } from '../server/plugins.js';
 import { zipSync, strToU8 } from 'fflate';
 import { unpackPreview } from '../src/scene/loaders.js';
+
 import { builtInSkillPaths, CADFLOW_PLUGIN_ID } from '../server/builtin.js';
 
 test('CadFlow is bundled and cannot be installed, disabled or removed as an extension', async () => {
@@ -74,20 +75,22 @@ test('project file boundaries reject traversal and links while allowing new nest
     assert.deepEqual(await scanArtifacts(cwd), []);
   } finally { await cleanup(); }
 });
-test('concurrent message writes are serialized and sessions survive reopening', async () => {
-  const { root, cleanup } = await fixture();
-  try {
-    const store = new Store(root); await store.init(); const p = await store.createProject('Persistent');
-    await Promise.all(Array.from({ length: 15 }, (_, i) => store.addMessage(p.id, { id: String(i), role: 'assistant', text: `message ${i}`, timestamp: i })));
-    assert.equal((await new Store(root).messages(p.id)).length, 15);
-    await store.addMessage(p.id, { id: '1', role: 'assistant', text: 'updated', timestamp: 20 });
-    assert.equal((await store.messages(p.id)).length, 15); assert.equal((await store.messages(p.id))[1].text, 'updated');
-  } finally { await cleanup(); }
-});
 test('plugin sources are GitHub-only and optional refs cannot become git flags', () => {
   assert.deepEqual(parseSource('https://github.com/zion-zion-zion/CadFlow-Skill'), { url: 'https://github.com/zion-zion-zion/CadFlow-Skill.git', id: 'zion-zion-zion-cadflow-skill', ref: undefined });
   assert.equal(parseSource('owner/repo.git#main').ref, 'main');
   for (const source of ['file:///etc', 'https://evil.test/a/b', 'owner/repo#--upload-pack=x', 'owner/../a', 'owner/repo;rm -rf /']) assert.throws(() => parseSource(source));
+});
+test('installing a plugin without Git reports the installation prerequisite', async () => {
+  const { root, cleanup } = await fixture();
+  const envPath = process.env.PATH;
+  try {
+    process.env.PATH = root;
+    await assert.rejects(new Plugins(root).install('example/cad'), { status: 503, message: '插件安装需要 Git，请先安装 Git 后重试' });
+  } finally {
+    if (envPath === undefined) delete process.env.PATH;
+    else process.env.PATH = envPath;
+    await cleanup();
+  }
 });
 test('only installed and enabled skills are exposed, preserving their reference directories', async () => {
   const { root, cleanup } = await fixture();
@@ -142,15 +145,13 @@ test('scanned files carry a role category and a short detail that tells same-nam
       'thermal-case.json': ['simulation', ''], 'workflow-result.json': ['system', ''], 'geometry-check.json': ['system', ''],
       [`imports/${imp}/part.step`]: ['import', '导入 a1b2c3d4'], [`imports/${imp}/notes.md`]: ['import', '导入 a1b2c3d4'],
       'parametric/cylinder.py': ['source', 'parametric'], 'parametric/published.json': ['system', 'parametric'],
-      [`parametric/exports/${rid}/cylinder.step`]: ['cad', 'parametric/exports/3f2a1b4c'], [`parametric/exports/${rid}/cylinder.bindings.json`]: ['system', 'parametric/exports/3f2a1b4c'],
+      [`parametric/exports/${rid}/cylinder.step`]: ['cad', 'parametric/exports/3f2a1b4c'], [`parametric/exports/${rid}/cylinder.build.json`]: ['system', 'parametric/exports/3f2a1b4c'],
       [`parametric/exports/${rid}/source/cylinder.py`]: ['system', 'parametric/exports/3f2a1b4c/source'],
-      'cylinder-objects/model.json': ['source', 'cylinder-objects'], 'cylinder-objects/state.json': ['system', 'cylinder-objects'],
-      [`cylinder-objects/exports/${rid}/assembly.step`]: ['cad', 'cylinder-objects/exports/3f2a1b4c'], [`cylinder-objects/exports/${rid}/input-model.json`]: ['system', 'cylinder-objects/exports/3f2a1b4c'],
       [`builds/${run}/model.step`]: ['cad', 'builds/0badcafe'], [`builds/${run}/studio-build-manifest.json`]: ['system', 'builds/0badcafe'], [`builds/${run}/log.txt`]: ['system', 'builds/0badcafe'],
       [`simulations/${run}/result.zip`]: ['simulation', 'simulations/0badcafe'], [`simulations/${run}/field.png`]: ['simulation', 'simulations/0badcafe'], [`simulations/${run}/studio-simulation.json`]: ['system', 'simulations/0badcafe'],
       [`structural/${run}/source.step`]: ['simulation', 'structural/0badcafe'], [`structural/${run}/request.json`]: ['simulation', 'structural/0badcafe'], 'cases/shell.inp': ['simulation', 'cases'],
       [`studio/cad-inspections/${run}/report.json`]: ['system', 'studio/cad-inspections/0badcafe'], 'studio/annotations.json': ['system', 'studio'], 'artifacts/viewport/viewport-1.png': ['system', 'artifacts/viewport'],
-      'artifacts/report.pdf': ['report', 'artifacts'], 'artifacts/table.csv': ['report', 'artifacts'], [`recordings/${run}/induction-motor-studio.webm`]: ['report', 'recordings/0badcafe'], 'artifacts/part.glb': ['cad', 'artifacts'], 'data/table.xyz': ['other', 'data'],
+      'artifacts/report.pdf': ['report', 'artifacts'], 'artifacts/table.csv': ['report', 'artifacts'], [`recordings/${run}/capture.webm`]: ['report', 'recordings/0badcafe'], 'artifacts/part.glb': ['cad', 'artifacts'], 'data/table.xyz': ['other', 'data'],
     };
     for (const file of Object.keys(expected)) { await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true }); await fs.writeFile(path.join(cwd, file), 'x'); }
     const files = await scanArtifacts(cwd);

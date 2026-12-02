@@ -8,20 +8,6 @@ import {createHash} from 'node:crypto';
 import {Store,jsonWrite} from '../server/storage.js';
 import {History} from '../server/history.js';
 import {parametricRoutes} from '../server/parametric.js';
-import {validateBindings} from '../server/semantic-bindings.js';
-
-test('semantic bindings reject stale CAD, missing groups and swapped pressure surfaces',()=>{
- const value={schema_version:1,source_sha256:'abc',equivalence:{approved:true},bindings:{
-  'interface.fixed_support':{shell_set:'bottom',face_count:1,area_mm2:1},
-  'interface.axial_load':{shell_set:'top',face_count:1,area_mm2:1},
-  'interface.external_pressure':{shell_set:'skin',face_count:1,area_mm2:1}}};
- assert.equal(validateBindings(value,'abc'),value);
- assert.throws(()=>validateBindings(value,'changed'),/改变/);
- const swapped=structuredClone(value);swapped.bindings['interface.external_pressure'].shell_set='top';
- assert.throws(()=>validateBindings(swapped,'abc'),/映射/);
- assert.throws(()=>validateBindings({...value,bindings:{}},'abc'),/完整/);
- assert.throws(()=>validateBindings({...value,equivalence:{approved:false}},'abc'),/改变/);
-});
 
 test('parametric templates preserve existing source and project boundaries; runtime errors remain actionable',async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'castudio-parametric-'));const store=new Store(dir);await store.init();
@@ -99,8 +85,8 @@ if(op==='serve'){
   fs.mkdirSync(output,{recursive:true});fs.writeFileSync(path.join(output,'args.json'),JSON.stringify({notebook,output,template,paramsFrom,rest,cwd:process.cwd(),code:fs.readFileSync(notebook,'utf8')}));
   while(!fs.existsSync(path.join(output,'../../release')))await new Promise(ok=>setTimeout(ok,50));
   const step=Buffer.from('STEP '+template);fs.writeFileSync(path.join(output,template+'.step'),step);fs.writeFileSync(path.join(output,template+'.scadpkg'),'pkg');
-  const record={source_sha256:crypto.createHash('sha256').update(step).digest('hex'),...(template==='cylinder'?{bindings:{},equivalence:{approved:true}}:{template})};
-  fs.writeFileSync(path.join(output,template==='cylinder'?'cylinder.bindings.json':template+'.build.json'),JSON.stringify(record));
+  const record={source_sha256:crypto.createHash('sha256').update(step).digest('hex'),template};
+  fs.writeFileSync(path.join(output,template+'.build.json'),JSON.stringify(record));
 }
 `;
 
@@ -113,7 +99,6 @@ test('the blank template installs a notebook whose `body` the generic bridge pat
   const code=await fs.readFile(path.join(root,'blank.py'),'utf8');
   assert.match(code,/^\s+body = cad\.make_box_rsolid\(LENGTH, WIDTH, HEIGHT/m,'bridge.py exports the notebook variable `body`');
   assert.match(code,/part_id="castudio-part"/);assert.match(code,/# ui: slider\(/);
-  assert.equal(await exists(path.join(root,'parametric_common.py')),false);
   const bridge=await fs.readFile(path.join(import.meta.dirname,'../resources/parametric/bridge.py'),'utf8');
   assert.match(bridge,/choices=\['cylinder','plate','blank'\]/,'the bridge CLI accepts the template name');
  });
@@ -141,11 +126,9 @@ for(const template of ['cylinder','plate','blank']){
    const args=JSON.parse(await fs.readFile(path.join(root,'exports',job.id,'args.json'),'utf8'));
    assert.equal(args.notebook,path.join(root,'exports',job.id,'source',entry));assert.equal(args.paramsFrom,path.join(root,entry));assert.equal(args.template,template);
    assert.equal(args.code,original,'the build reads the frozen copy, not later edits');
-   assert.equal(args.rest.length,template==='cylinder'?2:0);if(template==='cylinder')assert.equal(args.rest[0],'--reference');
    assert.equal(state.job.sourceHash,createHash('sha256').update(original).digest('hex'));
    const published=state.published;assert.equal(published.template,template);assert.equal(published.source,`parametric/exports/${job.id}/${template}.step`);
    assert.equal(published.preview,`parametric/exports/${job.id}/${template}.scadpkg`);assert.equal(published.sourceChangedDuringBuild,true);
-   assert.equal('bindings' in published.manifest,template==='cylinder');
    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'serve-args.json'),'utf8')).slice(-1),[entry],'the editor is started on the recorded entry');
   });
  });

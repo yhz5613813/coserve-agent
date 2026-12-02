@@ -18,22 +18,10 @@ test('preserves assembly previews and standalone meshes',()=>{
   assert.equal(choosePreview([]),undefined);
 });
 
-test('published assembly wins over a newer analysis snapshot and failed object export', () => {
-  const snapshot = file('structural/new-analysis/source.step');
-  const failed = file('cylinder-objects/exports/failed-build/assembly.step');
-  const failedFused = file('cylinder-objects/exports/failed-build/cylinder.step');
-  const published = file('cylinder-objects/exports/successful-build/assembly.step');
-  const publishedFused = file('cylinder-objects/exports/successful-build/cylinder.step');
-  snapshot.modified = 50; failed.modified = failedFused.modified = 40;
-  published.modified = publishedFused.modified = 20;
-  assert.equal(choosePreview([snapshot, failed, failedFused, publishedFused, published], published.path), published);
-});
-
-test('analysis snapshots never become the default model, including after preferred lookup fails', () => {
+test('analysis snapshots never become the default model', () => {
   const snapshot = file('structural/new-analysis/source.step');
   const imported = file('imports/part.step');
   assert.equal(choosePreview([snapshot, imported]), imported);
-  assert.equal(choosePreview([snapshot, imported], 'missing/assembly.step'), imported);
   assert.equal(choosePreview([snapshot]), undefined);
 });
 
@@ -43,14 +31,4 @@ test('CAD inspection snapshots and material differences do not replace the edita
   const design = file('imports/design.step');
   assert.equal(choosePreview([difference, snapshot, design]), design);
   assert.equal(choosePreview([difference, snapshot]), undefined);
-});
-
-test('projects without cylinder objects retain their previous default and same-export CAD fallback', () => {
-  const assembly = file('assembly.scadpkg');
-  const step = file('exports/new/design.step');
-  const stl = file('exports/new/design.stl');
-  assert.equal(choosePreview([assembly, stl, step], undefined), assembly);
-  assert.equal(choosePreview([stl, step], undefined), step);
-  const matchingName = file('imports/assembly.step');
-  assert.equal(choosePreview([matchingName, assembly], 'different/assembly.step'), matchingName, 'match exact paths, not basenames');
 });

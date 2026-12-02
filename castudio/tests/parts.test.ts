@@ -83,14 +83,14 @@ test('deleting an empty part removes its folder; deleting an empty root removes 
 
 async function appFixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-parts-app-'));
-  const { app, store, events, harness } = await createApp(root);
+  const { app, store, events } = await createApp(root);
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects`;
   const emitted: string[] = [], emit = events.emit.bind(events);
   events.emit = (project, type, data) => { emitted.push(`${project}:${type}`); emit(project, type, data); };
   const send = (url: string, method: string, body?: unknown) => fetch(`${base}/${url}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
-  return { store, harness, send, emitted, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); } };
+  return { store, send, emitted, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); } };
 }
 
 test('the part list reports updatedAt, published and the latest structural and thermal run of each part', async () => {
@@ -156,13 +156,6 @@ test('deleting a part moves only its folder and record to trash, where it can be
     assert.equal(refusedDefault.status, 400);
     assert.equal((await f.send(`${a.id}/parts/gear`, 'DELETE')).status, 400);
     assert.equal((await f.send(`${root.id}/parts/nope`, 'DELETE')).status, 404);
-    // Busy agent on the part or on the root blocks deletion.
-    const busy = f.harness.isBusy.bind(f.harness);
-    f.harness.isBusy = id => id === a.id;
-    assert.equal((await f.send(`${root.id}/parts/shaft`, 'DELETE')).status, 409);
-    f.harness.isBusy = id => id === root.id;
-    assert.equal((await f.send(`${root.id}/parts/shaft`, 'DELETE')).status, 409);
-    f.harness.isBusy = busy;
     const release = f.store.acquire(a.id);
     assert.equal((await f.send(`${root.id}/parts/shaft`, 'DELETE')).status, 409);
     release();

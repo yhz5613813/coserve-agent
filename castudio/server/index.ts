@@ -25,8 +25,8 @@ let disposing = false;
 const shutdown = () => {
   if (disposing) return; disposing = true;
   if (!studio) process.exit(0);
-  const { optimizations, builds, thermal, thermalEditor, structural, parametric, cylinderObjects, cadInspections } = studio;
-  void optimizations.dispose().then(() => Promise.allSettled([builds.dispose(), thermal.dispose(), thermalEditor.dispose(), structural.dispose(), parametric.dispose(), cylinderObjects.dispose(), cadInspections.dispose()])).finally(() => process.exit(0));
+  const { optimizations, builds, thermal, thermalEditor, structural, parametric, cadInspections } = studio;
+  void optimizations.dispose().then(() => Promise.allSettled([builds.dispose(), thermal.dispose(), thermalEditor.dispose(), structural.dispose(), parametric.dispose(), cadInspections.dispose()])).finally(() => process.exit(0));
 };
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, shutdown);
 // The desktop holds our stdin open; its end means the desktop is gone.
@@ -43,4 +43,4 @@ if (process.argv.includes('--dev')) {
 }
 studio = created;
 // Guides written by an earlier launch name its port as their example URL.
-void refreshDshGuides(created.store).catch(error => console.error(`CAStudio: refreshing project guides failed: ${(error as Error).message}`));
+void refreshDshGuides(created.store, created.plugins).catch(error => console.error(`CAStudio: refreshing project guides failed: ${(error as Error).message}`));

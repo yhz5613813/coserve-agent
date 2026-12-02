@@ -14,7 +14,7 @@ test('model origin follows the layouts the services write', () => {
   assert.equal(modelOrigin('builds/run-2/model.step', paths), 'other', 'a build folder without its manifest is not a saved build');
   assert.equal(modelOrigin('imports/abc/part.step', paths), 'imported');
   assert.equal(modelOrigin('imports/abc/converted/part.step', paths), 'imported');
-  assert.equal(modelOrigin('cylinder-objects/exports/rid/assembly.step', paths), 'other');
+  assert.equal(modelOrigin('external/assembly.step', paths), 'other');
   assert.equal(modelOrigin('model.step', paths), 'other');
 });
 

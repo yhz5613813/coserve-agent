@@ -1,9 +1,9 @@
-export type ViewportMesh = { id: string; name: string; visible: boolean; triangles: number; group?: string; cylinderObjectId?: string };
+export type ViewportMesh = { id: string; name: string; visible: boolean; triangles: number; group?: string };
 export type ViewportState = {
   workspace: 'model' | 'parametric' | 'structural' | 'thermal';
   model: { path: string | null; demo: boolean; status: 'empty' | 'loading' | 'ready' | 'error'; error?: string };
   meshes: ViewportMesh[];
-  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown; cylinderObjectId?: string } | null;
+  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown } | null;
   options: { edges: boolean; grid: boolean; ortho: boolean; section: number; explode: number; mode: 'component' | 'face' };
   camera: { position: [number, number, number]; target: [number, number, number]; projection: 'perspective' | 'orthographic' } | null;
   /** The part this viewer shows; `model.path` is relative to that part's workspace. Absent from pages that predate parts. */
@@ -69,10 +69,9 @@ export function validateViewportState(body: unknown): ViewportState {
   if (!Array.isArray(body.meshes) || body.meshes.length > 500) throw new Error('视口网格列表无效');
   const meshes = body.meshes.map(raw => {
     if (!isObject(raw) || !meshId(raw.id) || !shortText(raw.name, 300) || typeof raw.visible !== 'boolean' || !finite(raw.triangles) || raw.triangles < 0
-      || (raw.group !== undefined && !shortText(raw.group, 300)) || (raw.cylinderObjectId !== undefined && !shortText(raw.cylinderObjectId, 128))) throw new Error('视口网格信息无效');
+      || (raw.group !== undefined && !shortText(raw.group, 300))) throw new Error('视口网格信息无效');
     const mesh: ViewportMesh = { id: raw.id, name: raw.name, visible: raw.visible, triangles: raw.triangles };
     if (raw.group !== undefined) mesh.group = raw.group;
-    if (raw.cylinderObjectId !== undefined) mesh.cylinderObjectId = raw.cylinderObjectId;
     return mesh;
   });
   let selection: ViewportState['selection'] = null;
@@ -82,12 +81,11 @@ export function validateViewportState(body: unknown): ViewportState {
       || !Array.isArray(raw.bounds) || raw.bounds.length < 3 || raw.bounds.length > 6 || !raw.bounds.every(finite)
       || (raw.triangle !== undefined && (!Number.isSafeInteger(raw.triangle) || (raw.triangle as number) < 0))
       || (raw.point !== undefined && !vec3(raw.point))
-      || (raw.cylinderObjectId !== undefined && !shortText(raw.cylinderObjectId, 128))) throw new Error('视口选择状态无效');
+     ) throw new Error('视口选择状态无效');
     selection = { meshId: raw.meshId, name: raw.name, bounds: raw.bounds as number[], triangles: raw.triangles };
     if (raw.triangle !== undefined) selection.triangle = raw.triangle as number;
     if (raw.point !== undefined) selection.point = raw.point;
     if ('cadFace' in raw) selection.cadFace = raw.cadFace;
-    if (raw.cylinderObjectId !== undefined) selection.cylinderObjectId = raw.cylinderObjectId;
   }
   const camera = body.camera;
   let view: ViewportState['camera'] = null;

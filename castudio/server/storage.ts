@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Artifact, ArtifactCategory, Message, Part, Project, Settings } from '../shared/types.js';
+import type { Artifact, ArtifactCategory, Part, Project } from '../shared/types.js';
 import { partSlugPattern } from '../shared/viewport.js';
 
 export class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
@@ -56,7 +56,7 @@ const excluded = new Set(['.git', '.pi', '.studio', '.venv', 'venv', 'node_modul
 const cadModels = /\.(step|stp|stl|glb|gltf|obj|scadpkg|CATPart|CATProduct)$/i;
 const bookkeeping = /^(AGENTS\.md|studio-[\w.-]+\.json|workflow-[\w.-]+\.json|geometry-check\.json|[\w.-]*manifest\.json|[\w.-]*\.bindings\.json|(job|published|state|run|program)\.json)$/i;
 const shortId = (part: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part) ? part.slice(0, 8) : part;
-/** Role of a workspace file, derived from the layouts written by imports, builds, parametric/cylinder-object publishes, simulations and studio services. */
+/** Role of a workspace file, derived from the layouts written by imports, builds, parametric publishes, simulations and studio services. */
 export function artifactCategory(relative: string): ArtifactCategory {
   if (relative === ASSEMBLY_FILE) return 'cad';
   const parts = relative.split('/'), name = parts[parts.length - 1], top = parts.length > 1 ? parts[0] : '';
@@ -69,7 +69,7 @@ export function artifactCategory(relative: string): ArtifactCategory {
   if (top === 'builds') return cadModels.test(name) ? 'cad' : 'system';
   if (top === 'simulations' || top === 'structural' || name === 'thermal-case.json' || /\.inp$/i.test(name)) return 'simulation';
   if (cadModels.test(name)) return 'cad';
-  if (/\.(py|ipynb)$/i.test(name) || relative === 'cylinder-objects/model.json') return 'source';
+  if (/\.(py|ipynb)$/i.test(name)) return 'source';
   if (/\.(pdf|docx|html?|csv|webm|mp4|md)$/i.test(name)) return 'report';
   return 'other';
 }
@@ -302,22 +302,4 @@ export class Store {
     } finally { release(); }
   }
   async touch(id: string) { const p = await this.project(id); p.updatedAt = new Date().toISOString(); await jsonWrite(path.join(this.projectRoot(id), 'project.json'), p); }
-  async messages(id: string): Promise<Message[]> { await this.project(id); return jsonRead(path.join(this.projectRoot(id), 'messages.json'), []); }
-  private messageWrites = new Map<string, Promise<unknown>>();
-  async addMessage(id: string, message: Message) {
-    const previous = this.messageWrites.get(id) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
-      const messages = await this.messages(id);
-      const index = messages.findIndex(m => m.id === message.id);
-      if (index >= 0) messages[index] = message; else messages.push(message);
-      await jsonWrite(path.join(this.projectRoot(id), 'messages.json'), messages.slice(-500));
-    });
-    this.messageWrites.set(id, next); await next;
-  }
-  async settings(): Promise<Settings> {
-    const settings = await jsonRead<Settings>(path.join(this.root, 'settings.json'), { provider: process.env.PI_PROVIDER || '', model: process.env.PI_MODEL || '', thinking: 'off' });
-    if (settings.model === 'gpt-6-astra' && ['off', 'minimal'].includes(settings.thinking)) settings.thinking = 'medium';
-    return settings;
-  }
-  async saveSettings(settings: Settings) { await jsonWrite(path.join(this.root, 'settings.json'), settings); }
 }

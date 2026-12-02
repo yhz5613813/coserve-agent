@@ -8,7 +8,7 @@ import type { ViewportState } from '../shared/viewport.js';
 const options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 const camera = { position: [10, -20, 30] as [number, number, number], target: [0, 0, 0] as [number, number, number], projection: 'perspective' as const };
 const meshes: MeshInfo[] = [
-  { id: 'mesh-a', name: '底座', visible: true, triangles: 100, cylinderObjectId: 'co-1' },
+  { id: 'mesh-a', name: '底座', visible: true, triangles: 100 },
   { id: 'mesh-b', name: '螺栓 01', visible: false, triangles: 50, group: '紧固件' },
 ];
 const input = (overrides: Partial<ViewportReportInput> = {}): ViewportReportInput => ({

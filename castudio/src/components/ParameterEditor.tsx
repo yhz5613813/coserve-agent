@@ -47,7 +47,7 @@ export function ParameterEditor({ projectId, source, disabled, run, changed, edi
       {state.document.constraints.length > 0 && <details><summary>参数约束（{state.document.constraints.length}）</summary>{state.document.constraints.map((c, i) => <small key={i}>{c.message}</small>)}</details>}
       {validation && <p role="alert" className="form-error">{validation}</p>}
       <small>参数保存在 {state.path}。保存后需重新构建，模型才会更新。</small>
-    </> : state && <small>这份源码没有参数表。可新建参数化板件，或让 Agent 为源码声明并读取参数文件。</small>}
+    </> : state && <small>这份源码没有参数表。可让 Agent 为源码声明并读取参数文件。</small>}
     {error && <p role="alert" className="form-error">{error}</p>}{notice && <p role="status" className="positive">{notice}</p>}
     <div className="build-actions">
       {state?.document && <button className="button" disabled={disabled || working || !dirty || !!validation} onClick={() => void save(false)}>保存参数</button>}

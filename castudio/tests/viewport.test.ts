@@ -62,7 +62,7 @@ function sse(response: Response) {
 
 async function fixture(viewport?: ViewportRouteOptions) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-viewport-'));
-  const { app, store, builds, thermal, structural, parametric, cylinderObjects, cadInspections } = await createApp(root, { viewport });
+  const { app, store, builds, thermal, structural, parametric, cadInspections } = await createApp(root, { viewport });
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -79,7 +79,7 @@ async function fixture(viewport?: ViewportRouteOptions) {
   const result = (commandId: string, value: unknown, id = project.id) => fetch(`${base}/api/projects/${id}/viewport/results/${commandId}`, json(value));
   const cleanup = async () => {
     for (const stream of streams) stream.close();
-    await Promise.allSettled([builds.dispose(), thermal.dispose(), structural.dispose(), parametric.dispose(), cylinderObjects.dispose(), cadInspections.dispose()]);
+    await Promise.allSettled([builds.dispose(), thermal.dispose(), structural.dispose(), parametric.dispose(), cadInspections.dispose()]);
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(root, { recursive: true, force: true });

@@ -5,7 +5,7 @@ import { choosePreview } from '../scene/preview-file';
  * Where the current model came from, judged from the layouts the server writes:
  * `notebook` — a parametric publish (parametric/exports/<rid>/, never its frozen source/ copy);
  * `script` — a saved build (builds/<run>/ with its studio-build-manifest.json; Python CAD, Gmsh and optimizer builds all land there);
- * `imported` — an upload under imports/; `other` — anything else (files written directly, cylinder objects, assemblies).
+ * `imported` — an upload under imports/; `other` — anything else (files written directly, assemblies).
  */
 export type ModelOrigin = 'notebook' | 'script' | 'imported' | 'other';
 export const originLabels: Record<ModelOrigin, string> = { notebook: '参数化程序', script: '脚本生成', imported: '导入', other: '其他来源' };

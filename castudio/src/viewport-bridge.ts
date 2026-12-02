@@ -27,7 +27,6 @@ export function buildViewportState(input: ViewportReportInput): ViewportState {
     ...(picked.triangle !== undefined ? { triangle: picked.triangle } : {}),
     ...(picked.point ? { point: picked.point } : {}),
     ...(picked.cadFace ? { cadFace: picked.cadFace } : {}),
-    ...(picked.cylinderObjectId ? { cylinderObjectId: picked.cylinderObjectId } : {}),
   } : null;
   return {
     workspace: input.workspace,
@@ -35,7 +34,6 @@ export function buildViewportState(input: ViewportReportInput): ViewportState {
     meshes: input.meshes.slice(0, 500).map(mesh => {
       const out: ViewportState['meshes'][number] = { id: mesh.id, name: mesh.name, visible: mesh.visible, triangles: mesh.triangles };
       if (mesh.group) out.group = mesh.group;
-      if (mesh.cylinderObjectId) out.cylinderObjectId = mesh.cylinderObjectId;
       return out;
     }),
     selection,

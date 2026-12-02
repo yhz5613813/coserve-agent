@@ -4,6 +4,7 @@ CAStudio includes components under their respective licenses. Existing copyright
 
 | Component | Retained notice |
 | --- | --- |
+| Git for Windows (MinGit 2.56.1.windows.2, x64) | Git is distributed under GPLv2. The Windows offline installer retains the distribution's `runtime/mingit/LICENSE.txt` and component notices. [Release and source archives](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2) · [Corresponding Git source](https://github.com/git-for-windows/git/tree/v2.56.1.windows.2) |
 | CadFlow resources and contracts | [resources/cadflow/LICENSE](resources/cadflow/LICENSE), [contract license](resources/contracts/cadflow/LICENSE) |
 | cadflow engine (official Windows wheel: native `cadflow_core` + OCCT 7.9.3) | [vendored README & provenance](resources/cadflow-wheel/README.md), [OCCT notice](resources/cadflow-wheel/NOTICE-OCCT.md), [OCCT LGPL-2.1](resources/cadflow-wheel/LICENSE_LGPL_21.txt), [OCCT exception](resources/cadflow-wheel/OCCT_LGPL_EXCEPTION.txt); CadFlow MIT license ships in the wheel's `dist-info/licenses/` |
 | castudio_runtime (editor/runtime, adapted from SimpleCADAPI) | [adapted-from notice](resources/castudio-runtime/THIRD_PARTY.txt), [license](resources/castudio-runtime/LICENSE), [integration record](resources/parametric/THIRD_PARTY.txt), [legacy contract license](resources/contracts/simplecadapi/LICENSE) |

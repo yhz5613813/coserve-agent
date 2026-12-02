@@ -69,7 +69,7 @@
 /* Fields: the one field style lives in theme.css (shared primitives); toolbar and compact fields use 26px / 12px. */
 .studio.embedded-workspace input::placeholder, .studio.embedded-workspace textarea::placeholder { color: var(--embed-subtle); }
 .studio.embedded-workspace :is(input[type=checkbox], input[type=radio]) { width: 14px; height: 14px; padding: 0; margin: 0; flex-shrink: 0; }
-.studio.embedded-workspace :is(.part-switcher, .source-bar, .viewport-toolbar, .step-preview-tools, .tree-search, .cylinder-object-input, .review-panel) :is(input:not([type=checkbox]), select) { height: 26px; padding: 0 6px; font-size: 12px; }
+.studio.embedded-workspace :is(.part-switcher, .source-bar, .viewport-toolbar, .step-preview-tools, .tree-search, .review-panel) :is(input:not([type=checkbox]), select) { height: 26px; padding: 0 6px; font-size: 12px; }
 .studio.embedded-workspace .source-bar { gap: 6px; padding: 4px 8px; }
 .studio.embedded-workspace .source-bar select { flex: 1; min-width: 0; }
 .embedded-workspace :is(.field, label) { font-size: 12px; color: var(--embed-muted); }
@@ -100,17 +100,16 @@
 .embedded-workspace :is(.tree-item, .tree-root, .tree-row, .model-group-heading > button) { color: var(--embed-text); }
 .embedded-workspace :is(.artifact-row, .tree-item, .file-tree-row):hover { background: var(--embed-hover); }
 .embedded-workspace :is(.artifact-row.active, .tree-item.selected, .tree-row.selected, .file-tree-row.active) { background: var(--embed-active); color: var(--embed-text); }
-.embedded-workspace :is(.files-dock, .properties-dock, .activity-dock, .source-dock) { background: var(--embed-bg); color: var(--embed-text); }
-.embedded-workspace :is(.properties-dock, .activity-dock) :is(span:not(.eyebrow), small, pre) { color: var(--embed-muted); font-size: 11px; }
-.embedded-workspace .activity-dock details { font-size: 12px; border-color: var(--embed-border); }
-.embedded-workspace :is(.activity-dock details, .modal pre, .ui-log, .build-log, .revision-code, .scene-feature-detail pre, .cad-inspection-log pre) { background: var(--embed-panel); color: var(--embed-muted); border: 1px solid var(--embed-border); border-radius: var(--embed-control-radius); }
+.embedded-workspace :is(.files-dock, .properties-dock, .source-dock) { background: var(--embed-bg); color: var(--embed-text); }
+.embedded-workspace :is(.properties-dock) :is(span:not(.eyebrow), small, pre) { color: var(--embed-muted); font-size: 11px; }
+.embedded-workspace :is(.modal pre, .ui-log, .build-log, .revision-code, .scene-feature-detail pre, .cad-inspection-log pre) { background: var(--embed-panel); color: var(--embed-muted); border: 1px solid var(--embed-border); border-radius: var(--embed-control-radius); }
 .embedded-workspace :is(pre, code) { font-size: 11px; line-height: 1.5; }
 .embedded-workspace .workspace-content { padding: 12px; background: var(--embed-bg); border-color: var(--embed-border); }
 .embedded-workspace .parametric-workspace { padding: 12px; }
 .embedded-workspace .no-source { padding: 12px; gap: 8px; }
 
 /* Engineering pages (parametric / structural / thermal) are built from the shared primitives in theme.css; the rules below cover tables, generic cards and secondary panels. */
-.embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel, .cylinder-object-sidebar, .assembly-sidebar) { color: var(--embed-text); font-size: 13px; line-height: 1.5; background: var(--embed-bg); border-color: var(--embed-border); }
+.embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel, .assembly-sidebar) { color: var(--embed-text); font-size: 13px; line-height: 1.5; background: var(--embed-bg); border-color: var(--embed-border); }
 .embedded-workspace :is(.modal, .review-panel, .scene-inspector, .cad-inspection-panel, .build-panel) :is(p, small, label, th, .hint, li):not(.form-error):not([role=alert]) { color: var(--embed-muted); line-height: 1.5; }
 .embedded-workspace :is(.modal, .review-panel, .scene-inspector, .cad-inspection-panel, .build-panel) p { margin: 6px 0; font-size: 12px; }
 .embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel, .modal) :is(td, dd) { color: var(--embed-text); }
@@ -118,7 +117,7 @@
 .embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel) th { color: var(--embed-muted); font-weight: 500; }
 .embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel, .build-panel, .cad-inspection-panel) :is(table, .cad-table-scroll table) { font-size: 12px; }
 .embedded-workspace :is(.parametric-panel, .structural-panel, .thermal-panel, .build-panel, .cad-inspection-panel) :is(th, td) { padding: 4px 6px; }
-.embedded-workspace :is(.review-compose, .build-panel section, .revision-models, .restore-review, .runtime-card, .environment-note, .plugin-feature, .installed-plugin, .provider-details, .chatgpt-login, .cad-properties, .cad-material-difference, .project-list > button) {
+.embedded-workspace :is(.review-compose, .build-panel section, .revision-models, .restore-review, .runtime-card, .environment-note, .cad-properties, .cad-material-difference, .project-list > button) {
   background: var(--embed-surface); color: var(--embed-text); border: 1px solid var(--embed-border); border-radius: var(--embed-radius); box-shadow: none;
 }
 .embedded-workspace :is(.review-compose, .build-panel section, .restore-review, .cad-properties, .cad-material-difference) { padding: 8px 12px; }
@@ -200,39 +199,17 @@
 .embedded-workspace .step-face-selector > div { gap: 6px; margin-top: 4px; }
 .embedded-workspace .step-face-selector input { width: 64px; }
 .embedded-workspace .step-face-evidence code { font-size: 11px; color: var(--embed-muted); }
-.embedded-workspace :is(.hint, .plugin-feature p, .installed-plugin p, .runtime-card p, .environment-note p) { font-size: 12px; line-height: 1.5; color: var(--embed-muted); margin: 6px 0; }
-.embedded-workspace :is(.installed-plugin span, .project-list small, .pill) { font-size: 11px; }
-.embedded-workspace .installed-plugin { gap: 8px; padding: 8px; }
+.embedded-workspace :is(.hint, .runtime-card p, .environment-note p) { font-size: 12px; line-height: 1.5; color: var(--embed-muted); margin: 6px 0; }
+.embedded-workspace :is(.project-list small, .pill) { font-size: 11px; }
 .embedded-workspace .project-list > button { padding: 6px 8px; }
 
-/* Cylinder object sidebar. */
-.embedded-workspace .cylinder-object-sidebar { border-left: 1px solid var(--embed-border); }
-.embedded-workspace .cylinder-objects-panel { background: var(--embed-bg); color: var(--embed-text); font-size: 12px; border-color: var(--embed-border); }
-.embedded-workspace .cylinder-objects-heading { padding: 8px 12px; border-color: var(--embed-border); }
-.embedded-workspace .cylinder-objects-heading strong { font-size: 13px; }
-.embedded-workspace .cylinder-objects-heading p { margin: 2px 0 0; font-size: 12px; }
-.embedded-workspace .cylinder-objects-scroll { padding: 0 12px 8px; }
-.embedded-workspace .cylinder-objects-panel :is(p, summary, label, small, .cylinder-object-field > span, .cylinder-object-input > span) { color: var(--embed-muted); }
-.embedded-workspace .cylinder-objects-panel :is(.cylinder-global, .cylinder-object-tree, .cylinder-objects-actions) { border-color: var(--embed-border); }
-.studio.embedded-workspace .cylinder-objects-panel .cylinder-object-input input { padding: 0 24px 0 6px; }
-.embedded-workspace .cylinder-objects-panel .cylinder-object-input input[aria-invalid=true] { border-color: var(--embed-danger); background: var(--embed-bg); }
-.embedded-workspace .cylinder-objects-panel .cylinder-objects-action-row > button, .embedded-workspace .cylinder-objects-panel .cylinder-objects-empty > button { height: 26px; padding: 0 8px; font-size: 12px; line-height: 1; white-space: nowrap; overflow: hidden; background: transparent; color: var(--embed-text); border: 1px solid var(--embed-border); border-radius: var(--embed-control-radius); }
-.embedded-workspace .cylinder-objects-panel .cylinder-objects-action-row.secondary > button { border-color: transparent; color: var(--embed-muted); font-size: 12px; padding: 0 8px; }
-.embedded-workspace .cylinder-objects-panel :is(.cylinder-objects-action-row > button, .cylinder-objects-empty > button):hover:not(:disabled), .embedded-workspace .cylinder-object-list button:hover { background: var(--embed-hover); color: var(--embed-text); }
-.embedded-workspace .cylinder-objects-panel :is(.cylinder-objects-action-row, .cylinder-objects-empty) > button.cylinder-primary { background: var(--embed-primary); color: var(--embed-primary-text); border-color: transparent; }
-.embedded-workspace .cylinder-objects-panel :is(.cylinder-objects-action-row, .cylinder-objects-empty) > button.cylinder-primary:hover:not(:disabled) { background: var(--embed-primary); color: var(--embed-primary-text); opacity: .88; }
-.embedded-workspace .cylinder-object-list button { padding: 4px 8px; font-size: 12px; color: var(--embed-text); border-radius: var(--embed-control-radius); }
-.embedded-workspace .cylinder-object-list button.selected { background: var(--embed-active); color: var(--embed-text); border-color: var(--embed-border); }
-.embedded-workspace :is(.cylinder-object-job, .cylinder-objects-actions) { background: var(--embed-surface); color: var(--embed-muted); }
-.embedded-workspace .cylinder-objects-alert { padding: 8px; background: var(--embed-panel); color: var(--embed-text); border: 1px solid var(--embed-border); font-size: 12px; line-height: 1.5; }
-.embedded-workspace .cylinder-objects-alert button { color: var(--embed-text); font-size: 12px; }
-.embedded-workspace .cylinder-object-error { background: var(--embed-panel); border-color: var(--embed-danger); }
-.embedded-workspace .cylinder-object-error > summary, .embedded-workspace .cylinder-object-error p, .embedded-workspace .cylinder-object-job .cylinder-object-job-error { color: var(--embed-danger) !important; font-size: 12px; }
-.embedded-workspace .cylinder-object-marker { border-color: var(--embed-muted); }
-.embedded-workspace .cylinder-object-list button.selected .cylinder-object-marker { border-color: var(--embed-text); }
+.installed-plugin { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--embed-border, #deded6); border-radius: 8px; }
+.installed-plugin .grow { flex: 1; }
+.installed-plugin p { margin: 4px 0; }
+.embedded-workspace .installed-plugin { gap: 8px; padding: 8px; }
 
 /* Type floor: nothing below 11px in the embedded surface. */
-.embedded-workspace :is(.cylinder-object-badge, .cylinder-global summary > span, .cylinder-object-tree summary > span, .cylinder-object-editor-heading > span, .cylinder-object-input > span, .cylinder-object-hint, .cylinder-objects-actions > p, .cylinder-object-job > summary > span:last-child, .cylinder-object-job p, .cylinder-object-job pre, .cylinder-object-list button, .cylinder-object-field > span:first-child, .tree-more, .tree-search input, .scene-filter, .scene-inspector small, .scene-inspector code, .review-note code) { font-size: 11px; }
+.embedded-workspace :is(.tree-more, .tree-search input, .scene-filter, .scene-inspector small, .scene-inspector code, .review-note code) { font-size: 11px; }
 
 @media (max-width: 520px) {
   /* Sidebar width: the version list sits above the comparison instead of beside it. */

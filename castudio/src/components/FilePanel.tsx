@@ -3,6 +3,7 @@ import { Box, Columns2, Download, FileCode2, FileText } from 'lucide-react';
 import type { Artifact, ArtifactCategory } from '../../shared/types';
 import { api, type CadConversion } from '../api';
 import { convertedStep, isCatiaOriginal } from './export-state';
+import { CATIA_NATIVE_CONVERSION_ENABLED } from '../../shared/catia';
 import './ExportMenu.css';
 
 export { uploadNotice, uploadOpenPath } from './export-state';
@@ -42,7 +43,7 @@ export function FilePanel({ projectId, files, activePath, openModel, openSource,
         {catia && <span className={`file-chip ${converted ? 'done' : ''}`}>{converted ? '已转换' : '需转换'}</span>}
         {catia && (converted
           ? <button className="text-button" onClick={() => openModel(converted)}>打开转换结果</button>
-          : <button className="text-button" disabled={!!converting} onClick={() => void retry(file)}>{converting === file.path ? '转换中…' : '重试转换'}</button>)}
+          : CATIA_NATIVE_CONVERSION_ENABLED && <button className="text-button" disabled={!!converting} onClick={() => void retry(file)}>{converting === file.path ? '转换中…' : '重试转换'}</button>)}
         <span className="file-size">{sizeLabel(file.size)}</span>
         {file.kind === 'model' && <button className="icon-button" aria-label={`将 ${file.name} 设为参考`} title="设为参考（与当前模型对比）" onClick={() => setReference(file)}><Columns2 size={14}/></button>}
         <a className="icon-button" aria-label={`下载 ${file.name}`} title={`下载 ${file.name}`} href={api.fileUrl(projectId, file.path)} download={file.name}><Download size={14}/></a>

@@ -1,5 +1,5 @@
 """CAStudio adapter. Upstream runtime/exporter remain unmodified APIs."""
-import argparse, hashlib, json, sys
+import argparse, hashlib, json
 from pathlib import Path
 
 
@@ -25,52 +25,7 @@ def read_step(path):
     return reader.OneShape()
 
 
-def equivalent(candidate, reference):
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BRepCheck import BRepCheck_Analyzer
-    a, b = read_step(candidate), read_step(reference)
-    if not BRepCheck_Analyzer(a).IsValid():
-        raise ValueError("Invalid exported CAD")
-    va, vb = volume(a), volume(b)
-    print(f"CAStudio: CAD volumes {va:.6f} / {vb:.6f} mm3",flush=True)
-    tolerance = max(abs(vb)*1e-8, 0.01)
-    diffs = []
-    if abs(va-vb) <= tolerance:
-        for index,(left, right) in enumerate([(a,b), (b,a)],1):
-            print(f"CAStudio: exact CAD difference {index}/2",flush=True)
-            cut = BRepAlgoAPI_Cut(left, right)
-            if not cut.IsDone():
-                raise ValueError("CAD equivalence boolean failed")
-            diffs.append(abs(volume(cut.Shape())))
-    return dict(approved=len(diffs)==2 and max(diffs)<=tolerance,
-                volume_mm3=va, reference_volume_mm3=vb,
-                difference_volumes_mm3=diffs, tolerance_mm3=tolerance,
-                reference_sha256=hashlib.sha256(Path(reference).read_bytes()).hexdigest(),
-                reference_step_data_sha256=hashlib.sha256(Path(reference).read_bytes().split(b'DATA;',1)[1]).hexdigest())
-
-
-def validate(candidate, reference, output):
-    import cadflow as cad
-    from OCP.TopAbs import TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    sys.path.insert(0,str(Path(__file__).parent/'templates'))
-    from parametric_common import boundaries, area
-    check=equivalent(candidate,reference)
-    if not check['approved']:
-        raise ValueError('Changed CAD is not equivalent to the validated cylinder shell profile')
-    shape=read_step(candidate);it=TopExp_Explorer(shape,TopAbs_SOLID);solids=[]
-    while it.More():
-        solids.append(TopoDS.Solid_s(it.Current()));it.Next()
-    if len(solids)!=1:raise ValueError('Cylinder must be one connected CAD solid')
-    groups=boundaries(cad.Solid(solids[0]),500,500)
-    mapping={'interface.fixed_support':'bottom','interface.axial_load':'top','interface.external_pressure':'skin'}
-    result=dict(schema_version=1,source_sha256=hashlib.sha256(Path(candidate).read_bytes()).hexdigest(),equivalence=check,
-        bindings={k:dict(shell_set=mapping[k],face_count=len(v),area_mm2=sum(area(f) for f in v)) for k,v in groups.items()})
-    dump(output,result)
-
-
-def build(notebook, output, template, params_from, reference):
+def build(notebook, output, template, params_from):
     import time
     started=time.monotonic()
     print('CAStudio: loading CAD runtime',flush=True)
@@ -96,42 +51,21 @@ def build(notebook, output, template, params_from, reference):
     (out/f"{template}.scadpkg").write_bytes(payload)
     import cadflow as cad
     v = run.values
-    if template != 'cylinder':
-        return build_solid(template, cad, v, run, out, notebook, overrides, started, run_seconds)
-    sys.path.insert(0, str(Path(notebook).parent))
-    from parametric_common import boundaries, area
-    print("CAStudio: writing STEP",flush=True)
-    cad.export_step(v["tagged"], str(out/"cylinder.step"))
-    print("CAStudio: writing STL",flush=True)
-    cad.export_stl(v["tagged"], str(out/"cylinder.stl"))
-    groups = boundaries(v["tagged"], v["DIAMETER"]/2, v["HEIGHT"])
-    bindings = {name: dict(face_count=len(faces), area_mm2=sum(area(f) for f in faces),
-                          shell_set={"interface.fixed_support":"bottom", "interface.axial_load":"top", "interface.external_pressure":"skin"}[name])
-                for name, faces in groups.items()}
-    print('CAStudio: validating semantic boundaries and CAD equivalence',flush=True)
-    validation = equivalent(out/"cylinder.step", reference)
-    record = dict(schema_version=1, engine="cadflow 0.2.0",
-        source_sha256=hashlib.sha256((out/"cylinder.step").read_bytes()).hexdigest(),
-        notebook_sha256=hashlib.sha256(Path(notebook).read_bytes()).hexdigest(),
-        parameters={k: x for k,x in v.items() if k.isupper() and isinstance(x,(int,float,bool))},
-        bindings=bindings, equivalence=validation,parameter_overrides=overrides,
-        cells=[dict(key=c.key, name=c.name, status=c.status) for c in run.cells],
-        timings={"notebook_seconds":run_seconds,"total_seconds":time.monotonic()-started})
-    dump(out/"cylinder.bindings.json", record)
-    print("CASTUDIO_RESULT="+json.dumps(record, ensure_ascii=True), flush=True)
+    build_solid(template, cad, v, run, out, notebook, overrides, started, run_seconds)
 
 
 def build_solid(template, cad, v, run, out, notebook, overrides, started, run_seconds):
-    """Templates without shell-model boundaries (plate, blank): the notebook's `body` is published as STEP, STL and a build record, after a validity and single-solid check."""
+    """The notebook solid is published as STEP, STL and a build record, after a validity and single-solid check."""
     import time
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.TopAbs import TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
     step = out/f"{template}.step"
     print("CAStudio: writing STEP",flush=True)
-    cad.export_step(v["body"], str(step))
+    body = v["tagged" if template == "cylinder" else "body"]
+    cad.export_step(body, str(step))
     print("CAStudio: writing STL",flush=True)
-    cad.export_stl(v["body"], str(out/f"{template}.stl"))
+    cad.export_stl(body, str(out/f"{template}.stl"))
     print(f'CAStudio: checking exported {template}',flush=True)
     shape = read_step(step)
     if not BRepCheck_Analyzer(shape).IsValid():
@@ -203,9 +137,7 @@ def serve(workspace, port, parent, entry):
 if __name__ == '__main__':
     p=argparse.ArgumentParser();sub=p.add_subparsers(dest='op',required=True)
     s=sub.add_parser('serve');s.add_argument('workspace');s.add_argument('port',type=int);s.add_argument('parent');s.add_argument('entry')
-    b=sub.add_parser('build');b.add_argument('notebook');b.add_argument('output');b.add_argument('template',choices=['cylinder','plate','blank']);b.add_argument('params_from');b.add_argument('--reference')
-    v=sub.add_parser('validate');v.add_argument('candidate');v.add_argument('reference');v.add_argument('output')
+    b=sub.add_parser('build');b.add_argument('notebook');b.add_argument('output');b.add_argument('template',choices=['cylinder','plate','blank']);b.add_argument('params_from')
     a=p.parse_args()
     if a.op=='serve': serve(a.workspace,a.port,a.parent,a.entry)
-    elif a.op=='build': build(a.notebook,a.output,a.template,a.params_from,a.reference)
-    else: validate(a.candidate,a.reference,a.output)
+    elif a.op=='build': build(a.notebook,a.output,a.template,a.params_from)

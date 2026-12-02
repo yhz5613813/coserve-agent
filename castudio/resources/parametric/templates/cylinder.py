@@ -12,7 +12,6 @@ app = marimo.App(width="medium")
 with app.setup:
     import math
     import cadflow as cad
-    from parametric_common import bind_boundaries
 
 
 @app.cell
@@ -106,16 +105,8 @@ def _(longitudinal, DIAMETER, HEIGHT, SKIN, FLANGE_THICKNESS, RIB_WIDTH, RIB_HEI
 @app.cell
 def _(rings, envelope):
     # ---- feature: 外径精确裁切 (intersect) ----
-    trimmed = cad.intersect_rsolid(rings, envelope)
-    return (trimmed,)
-
-
-@app.cell
-def _(trimmed, DIAMETER, HEIGHT, FLANGE_WIDTH, HOLE_COUNT, HOLE_DIAMETER):
-    # ---- feature: 仿真语义边界 (tag) ----
-    tagged = bind_boundaries(trimmed, DIAMETER/2, HEIGHT, FLANGE_WIDTH, HOLE_COUNT, HOLE_DIAMETER/2)
+    tagged = cad.intersect_rsolid(rings, envelope)
     return (tagged,)
-
 
 @app.cell
 def _(tagged):

@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { promises as fs } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import type { Express } from 'express';
-import { Store, HttpError, jsonRead, jsonWrite, safePath } from './storage.js';
+import { Store, HttpError, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
+import { namedPartStep } from './step-names.js';
 import { History } from './history.js';
 import { runProcess } from './process.js';
 
@@ -20,10 +21,9 @@ async function pythonSources(root:string,relative=''):Promise<string[]>{
   return result.sort();
 }
 type Worker = { port:number; abort:AbortController; done:Promise<unknown>; log:string; ended:boolean; ready:boolean };
-// `record` is the build record the bridge writes next to the STEP; only the cylinder carries shell-model boundaries.
 // Every other template is built by bridge.py's generic solid path: the notebook's `body` becomes `<template>.step` with `<template>.build.json`.
 const templates:Record<string,{entry:string;files:string[];record:string;created:string;published:string}>={
-  cylinder:{entry:'cylinder.py',files:['cylinder.py','parametric_common.py'],record:'cylinder.bindings.json',created:'创建参数化圆柱与语义边界',published:'发布参数化 CAD 与仿真边界'},
+  cylinder:{entry:'cylinder.py',files:['cylinder.py'],record:'cylinder.build.json',created:'创建参数化圆柱',published:'发布参数化 CAD'},
   plate:{entry:'plate.py',files:['plate.py'],record:'plate.build.json',created:'创建参数化平板',published:'发布参数化 CAD'},
   blank:{entry:'blank.py',files:['blank.py'],record:'blank.build.json',created:'创建空白参数化程序',published:'发布参数化 CAD'},
 };
@@ -178,23 +178,31 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
       jobStates.set(id,job);
       await jsonWrite(path.join(root,'job.json'),job);
       const task=async()=>{
+        let finalState='succeeded';
         try{
           // Per-cell caching is disabled in the runtime (bridge.py, stage 1), so building from a copy costs nothing extra. Saved slider values stay keyed to the live notebook path, hence params_from.
-          const reference=prog.template==='cylinder'?['--reference',path.join(resource,'reference-cylinder.step')]:[];
-          const result=await runProcess(runtime.python,['-u',path.join(resource,'bridge.py'),'build',path.join(snapshot,prog.entry),output,prog.template,path.join(root,prog.entry),...reference],
+          const result=await runProcess(runtime.python,['-u',path.join(resource,'bridge.py'),'build',path.join(snapshot,prog.entry),output,prog.template,path.join(root,prog.entry)],
             {cwd:snapshot,signal:abort.signal,timeout:60*60*1000,output:t=>{job.log=(job.log+t).slice(-32000);}});
           job.exitCode=result.code;job.timedOut=result.timedOut;
           if(result.code!==0||result.timedOut||abort.signal.aborted)throw Error('CAD 进程退出码 '+result.code+(result.timedOut?'（超时）':'')+'\n'+job.log.slice(-5000));
           if(!await unchanged(snapshot))throw Error('构建期间冻结的源码被修改，产物未发布');
           const manifest=await jsonRead<any>(path.join(output,template.record),null);
           const step=`${prog.template}.step`;
-          if(!manifest||manifest.source_sha256!==sha256(await fs.readFile(path.join(output,step))))throw Error('CAD 与构建记录不匹配');
+          const stepFile=path.join(output,step),bytes=await fs.readFile(stepFile);
+          if(!manifest||manifest.source_sha256!==sha256(bytes))throw Error('CAD 与构建记录不匹配');
+          const part=(await store.parts(rootOf(id))).find(p=>p.id===id)!;
+          const named=Buffer.from(namedPartStep(bytes.toString('utf8'),part.name));
+          await fs.writeFile(stepFile,named);
+          manifest.source_sha256=sha256(named);await jsonWrite(path.join(output,template.record),manifest);
           // The editor may have saved newer edits while the build ran; the exports still describe the frozen source.
           const published={template:prog.template,source:`parametric/exports/${rid}/${step}`,preview:`parametric/exports/${rid}/${prog.template}.scadpkg`,manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:!await unchanged(root).catch(()=>false)};
-          await jsonWrite(path.join(root,'published.json'),published);job.state='succeeded';job.published=published;
+          await jsonWrite(path.join(root,'published.json'),published);job.published=published;
           await history.snapshot(id,template.published);
-        }catch(e){job.state=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
-        finally{await jsonWrite(path.join(root,'job.json'),job);builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
+        }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
+        finally{
+          await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});
+          job.state=finalState;builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);
+        }
       };
       void task();r.status(202).json(job);
     }catch(e){builds.delete(id);release();throw e;}
