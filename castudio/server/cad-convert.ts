@@ -29,18 +29,22 @@ import { unzipSync } from 'fflate';
 import type { Events } from './events.js';
 import type { History } from './history.js';
 import { HttpError, safePath, type Store } from './storage.js';
+import { CATIA_NATIVE_CONVERSION_ENABLED, CATIA_STEP_HINT } from '../shared/catia.js';
 
 export type CadConverterProbe = { version: string; read: boolean; write: boolean; formats: string[] };
 export type CadConversion = { state: 'unavailable' | 'no-read-license' | 'failed' | 'done'; message: string; step?: string; glb?: string };
-type ErrorCode = 'not-installed' | 'no-read-license' | 'no-write-license' | 'failed';
-const statusOf: Record<ErrorCode, number> = { 'not-installed': 501, 'no-read-license': 409, 'no-write-license': 409, failed: 502 };
+type ErrorCode = 'disabled' | 'not-installed' | 'no-read-license' | 'no-write-license' | 'failed';
+const statusOf: Record<ErrorCode, number> = { disabled: 501, 'not-installed': 501, 'no-read-license': 409, 'no-write-license': 409, failed: 502 };
 export class CadConvertError extends HttpError {
   constructor(readonly code: ErrorCode, message: string) { super(statusOf[code], message); }
 }
 
 const maxFile = 128 * 1024 * 1024, probeTtl = 10_000, probeTimeout = 15_000, convertTimeout = 10 * 60_000, tail = 4000;
 const catiaName = /\.(CATPart|CATProduct)$/i;
-const executable = () => process.env.CASTUDIO_CAD_CONVERTER || '';
+const executable = () => {
+  if (!CATIA_NATIVE_CONVERSION_ENABLED) throw new CadConvertError('disabled', CATIA_STEP_HINT);
+  return process.env.CASTUDIO_CAD_CONVERTER || '';
+};
 
 /** A CATIA upload is a .CATPart/.CATProduct, or a .zip assembly package that contains one. */
 export function isCatiaUpload(name: string, bytes: Uint8Array) {
@@ -108,18 +112,20 @@ async function keepOnly(dir: string, wanted: string[], optional: string[] = []) 
 }
 /** `<exe> import <input> <outDir>`; leaves only model.step (+ model.glb) in outDir. */
 export async function importCad(input: string, outDir: string) {
+  const exe = executable();
   // The converter gets ASCII file names only: user files are often named in Chinese and native CAD tools may read paths in the ANSI code page.
   const copy = path.join(outDir, `input${path.extname(input).toLowerCase()}`);
   await fs.copyFile(input, copy);
-  const result = await run(executable(), ['import', copy, outDir], convertTimeout);
+  const result = await run(exe, ['import', copy, outDir], convertTimeout);
   if (result.code !== 0 || result.timedOut) throw failure('CATIA 转换', result);
   await keepOnly(outDir, ['model.step'], ['model.glb']);
 }
 /** `<exe> export <input.step> <output> [--version V]`; the converter reads and writes ASCII names in the output folder, then the result takes `output`'s name. */
 export async function exportCad(input: string, output: string, version?: string) {
+  const exe = executable();
   const dir = path.dirname(output), copy = path.join(dir, 'input.step'), written = path.join(dir, `output${path.extname(output).toLowerCase()}`);
   await fs.copyFile(input, copy);
-  const result = await run(executable(), ['export', copy, written, ...(version ? ['--version', version] : [])], convertTimeout);
+  const result = await run(exe, ['export', copy, written, ...(version ? ['--version', version] : [])], convertTimeout);
   if (result.code !== 0 || result.timedOut) throw failure('CATIA 导出', result);
   await keepOnly(dir, [path.basename(written)]);
   if (written !== output) await fs.rename(written, output);
@@ -162,7 +168,7 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
     try { return await convert(id, relative, false); }
     catch (error) {
       const message = (error as Error).message;
-      if (error instanceof CadConvertError) return { state: error.code === 'not-installed' ? 'unavailable' : error.code === 'no-read-license' ? 'no-read-license' : 'failed', message };
+      if (error instanceof CadConvertError) return { state: error.code === 'disabled' || error.code === 'not-installed' ? 'unavailable' : error.code === 'no-read-license' ? 'no-read-license' : 'failed', message };
       return { state: 'failed', message };
     }
   };
@@ -174,7 +180,7 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
     try { res.json({ installed: true, ...await probeCadConverter() }); }
     catch (error) {
       if (!(error instanceof CadConvertError)) throw error;
-      res.json({ installed: error.code !== 'not-installed', code: error.code, message: error.message });
+      res.json({ installed: error.code !== 'disabled' && error.code !== 'not-installed', code: error.code, message: error.message });
     }
   });
   app.post('/api/projects/:id/cad-convert/import', guard(async (req, res) => {

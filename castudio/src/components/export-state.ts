@@ -30,13 +30,12 @@ function catiaReason(format: 'CATPart' | 'CATProduct', step: Artifact | undefine
 
 /** Export items for the shown model. `visibleMeshes` is the number of visible meshes in the viewer; `converter` is null while the status is unknown. */
 export function exportOptions({ asset, files, converter, visibleMeshes }: { asset: Artifact | null; files: Artifact[]; converter: CadConverterStatus | null; visibleMeshes: number }): { step?: Artifact; options: ExportOption[] } {
-  // An assembly has no single STEP source (no kernel path combines components yet); mesh exports cover its visible components.
-  const assembly = asset?.path === 'assembly.json' ? '装配暂不支持 STEP 导出' : undefined;
+  const assembly = asset?.path === 'assembly.json' ? '装配不支持原生 CATIA 导出' : undefined;
   const step = assembly ? undefined : findStepSource(asset, files);
   const noModel = asset ? undefined : '没有打开的模型';
   const mesh = (id: 'glb' | 'stl' | 'obj', label: string): ExportOption => { const reason = noModel ?? (visibleMeshes > 0 ? undefined : '没有可见的网格'); return { id, label, enabled: !reason, reason, save: true }; };
   const catia = (id: 'CATPart' | 'CATProduct', label: string): ExportOption => { const reason = noModel ?? assembly ?? catiaReason(id, step, converter); return { id, label, enabled: !reason, reason, save: true }; };
-  const stepReason = noModel ?? assembly ?? (step ? undefined : '网格模型不能导出为 STEP');
+  const stepReason = noModel ?? (assembly || step ? undefined : '网格模型不能导出为 STEP');
   return { step, options: [
     { id: 'original', label: '下载原文件', enabled: !noModel, reason: noModel, save: false },
     mesh('glb', 'GLB（二进制 glTF）'), mesh('stl', 'STL（二进制）'), mesh('obj', 'OBJ'),
@@ -55,7 +54,7 @@ export function uploadNotice(result: UploadResult) {
   const head = result.duplicate ? `${result.name} 之前已导入过` : `已导入 ${result.name}`, c = result.conversion;
   if (!c) return result.duplicate ? `${head}，已打开已有副本` : head;
   if (c.state === 'done') return `${head}，已转换为 STEP`;
-  if (c.state === 'unavailable') return `${head}，但未安装 CATIA 转换器，暂不能预览`;
+  if (c.state === 'unavailable') return `${head}。${c.message}`;
   if (c.state === 'no-read-license') return `${head}，但转换器缺少读取授权，暂不能预览`;
   const detail = c.message.trim().split('\n')[0];
   return `${head}，但转换失败：${detail.length > 80 ? `${detail.slice(0, 80)}…` : detail}`;

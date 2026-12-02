@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { runProcess } from './process.js';
+import { namedPartStep, stepName } from './step-names.js';
 import type { Express } from 'express';
 import type { Assembly, AssemblyComponent, AssemblyView } from '../shared/types.js';
 import { partSlugPattern } from '../shared/viewport.js';
-import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonWrite, rootOf, safePath } from './storage.js';
+import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
 import type { History } from './history.js';
 import type { Events } from './events.js';
 
@@ -83,6 +88,46 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     res.set('X-Content-Type-Options', 'nosniff'); res.type('application/octet-stream'); res.sendFile(file, { dotfiles: 'allow' });
   });
   app.get('/api/projects/:id/assembly', async (req, res) => res.json(await read(req.params.id)));
+  app.get('/api/projects/:id/export-step', async (req, res) => {
+    const id = req.params.id, source = String(req.query.path || ''), project = await store.project(id);
+    const parts = await store.parts(rootOf(id));
+    res.type('application/step');
+    if (source !== ASSEMBLY_FILE) {
+      if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400, '请选择 STEP 文件');
+      const file = await safePath(store.workspace(id), source);
+      if (!/^parametric\/exports\/[^/]+\/[^/]+$/i.test(source)) { res.sendFile(file, { dotfiles: 'allow' }); return; }
+      const name = parts.find(p => p.id === id)!.name;
+      res.send(Buffer.from(namedPartStep(await fs.readFile(file, 'utf8'), name)));
+      return;
+    }
+    const visible = (await read(id)).components.filter(c => c.visible !== false);
+    if (!visible.length) throw new HttpError(422, '装配没有可导出的可见组件');
+    const labels = new Map([['WB_ROOT', project.name]]);
+    const components = await Promise.all(visible.map(async (c, i) => {
+      const part = parts.find(p => p.slug === c.part);
+      if (!part || c.missing) throw new HttpError(422, c.missing || '装配引用的零件不存在');
+      const relative = /\.(step|stp)$/i.test(c.path) ? c.path : c.path.replace(/\.[^./]+$/, '.step');
+      const file = await safePath(store.workspace(part.id), relative).catch(error => {
+        if (error.code === 'ENOENT') throw new HttpError(422, '组件缺少 STEP 源文件：'+(c.name || part.name));
+        throw error;
+      });
+      labels.set('WB_PART_'+i, part.name);
+      labels.set('WB_INSTANCE_'+i, c.name || part.name);
+      return {file, position:c.position, rotation:c.rotation};
+    }));
+    const runtime = await jsonRead<{python:string}|null>(path.join(store.root,'parametric-runtime.json'),null);
+    if (!runtime) throw new HttpError(422, '装配 STEP 导出需要参数化 CAD 环境');
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(),'castudio-step-'));
+    try {
+      await fs.writeFile(path.join(folder,'components.json'), JSON.stringify(components));
+      const script = fileURLToPath(new URL('../resources/parametric/export_assembly_step.py',import.meta.url));
+      let log = '';
+      const result = await runProcess(runtime.python,[script],{cwd:folder,timeout:120000,output:s=>{log=(log+s).slice(-2000);}});
+      if (result.code !== 0) throw new HttpError(422, '装配 STEP 导出失败：'+log.trim());
+      const step = await fs.readFile(path.join(folder,'assembly.step'),'utf8');
+      res.send(Buffer.from(step.replace(/'(WB_ROOT|WB_(?:PART|INSTANCE)_\d+)'/g, (_, key) => "'" + stepName(labels.get(key)!) + "'")));
+    } finally { await fs.rm(folder,{recursive:true,force:true}); }
+  });
   app.put('/api/projects/:id/assembly', async (req, res) => {
     const id = req.params.id, assembly = validateAssembly(req.body?.assembly);
     const release = store.acquire(id, '编辑装配');

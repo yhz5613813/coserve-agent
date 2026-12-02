@@ -62,6 +62,8 @@ it('keeps face identity distinct and restores the complete context from its pers
   const part = reference()
   const face = cadReference('project-one', { ...selection, cadFace: { id: 'F12' } }, { face: '面', triangle: '三角面' })!
   expect(face.label).toBe('上端定位环 · 面 F12')
+  const numbered = cadReference('project-one', { ...selection, cadFace: { id: 'step:ab12:mesh:0:face:1', index: 1 } }, { face: '面', triangle: '三角面' })!
+  expect(numbered.label).toBe('上端定位环 · 面 1')
   const { shell } = makeInput()
   attachCadReference(shell, part, shell.actions.captureInsertion())
   attachCadReference(shell, face, shell.actions.captureInsertion())

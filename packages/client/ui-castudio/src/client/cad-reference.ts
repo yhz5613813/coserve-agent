@@ -13,7 +13,7 @@ interface CadSelection {
   /** Part the viewer showed when the user picked; `file` is relative to it. Absent from pages that predate parts. */
   part?: string
   triangle?: number
-  cadFace?: { id: string }
+  cadFace?: { id: string; index?: number }
   [key: string]: unknown
 }
 
@@ -59,7 +59,9 @@ export function cadReference(
   projectId: string, selection: unknown, labels: { face: string; triangle: string },
 ): ReferenceInsert | undefined {
   if (!isSelection(selection)) return undefined
-  const detail = selection.cadFace ? `${labels.face} ${selection.cadFace.id}`
+  // The viewer numbers STEP faces by `index`; `id` is an opaque hash-qualified key that only older pages lack an index for.
+  const face = selection.cadFace && (Number.isInteger(selection.cadFace.index) ? selection.cadFace.index : selection.cadFace.id)
+  const detail = selection.cadFace ? `${labels.face} ${face}`
     : selection.triangle !== undefined ? `${labels.triangle} ${selection.triangle}` : ''
   const label = detail ? `${selection.name} · ${detail}` : selection.name
   return {

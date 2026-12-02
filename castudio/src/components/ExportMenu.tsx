@@ -5,6 +5,7 @@ import type { Artifact } from '../../shared/types';
 import { api, type CadConverterStatus } from '../api';
 import type { ViewportHandle } from './Viewport';
 import { exportOptions, revisionPattern, type ExportId } from './export-state';
+import { CATIA_NATIVE_CONVERSION_ENABLED, CATIA_STEP_HINT } from '../../shared/catia';
 import './ExportMenu.css';
 
 type Mode = 'download' | 'save';
@@ -35,8 +36,11 @@ export function ExportMenu({ projectId, asset, files, url, viewport, visibleMesh
         if (mode === 'download') download(href, result.name);
         setMessage({ text: `已保存到项目：${result.path}`, href, name: result.name });
       } else {
-        const name = `${stemOf(id === 'step' ? step!.name : asset.name)}.${id}`;
-        const blob = id === 'step' ? await fetch(api.fileUrl(projectId, step!.path)).then(r => { if (!r.ok) throw new Error('STEP 文件读取失败'); return r.blob(); }) : await viewport.current!.exportModel(id);
+        const name = `${stemOf(id === 'step' && step ? step.name : asset.name)}.${id}`;
+        const blob = id === 'step' ? await fetch(`api/projects/${projectId}/export-step?path=${encodeURIComponent(step?.path ?? asset.path)}`).then(async r => {
+          if (!r.ok) throw new Error((await r.json()).error || 'STEP 导出失败');
+          return r.blob();
+        }) : await viewport.current!.exportModel(id);
         if (mode === 'download') { downloadBlob(blob, name); setMessage({ text: `已下载 ${name}` }); }
         else { const saved = await api.saveExport(projectId, id, stemOf(name), blob); setMessage({ text: `已保存到项目：${saved.path}` }); }
       }
@@ -53,11 +57,11 @@ export function ExportMenu({ projectId, asset, files, url, viewport, visibleMesh
     </div>;
   };
   const missing = !!converter && !converter.installed;
-  return <Popover label={asset ? `导出 ${asset.name}` : '导出'} icon={<Download size={14}/>} text="导出" kind="dialog" width={300} className="button export-trigger" onOpen={probe}>
+  return <Popover label={asset ? `导出 ${asset.name}` : '导出'} icon={<Download size={14}/>} text="导出" kind="dialog" width={300} className="button export-trigger" onOpen={CATIA_NATIVE_CONVERSION_ENABLED ? probe : undefined}>
     <div className="export-body">
       {options.slice(0, 5).map(row)}
       <p className="export-note">网格导出使用 mm，仅包含当前可见的零件（GLB 为 Y 轴向上）。</p>
-      <div className="export-catia">
+      {CATIA_NATIVE_CONVERSION_ENABLED ? <><div className="export-catia">
         {!missing && <label>CATIA 版本<input value={revision} onChange={e => setRevision(e.target.value.trim())} placeholder="V5-6R2024（可选）" aria-label="CATIA 版本" aria-invalid={revisionBad}/></label>}
         {!missing && revisionBad && <small className="export-error">版本格式应为 V5-6R20xx</small>}
       </div>
@@ -68,7 +72,7 @@ export function ExportMenu({ projectId, asset, files, url, viewport, visibleMesh
           <p>在运行 CAStudio 服务的环境里，把环境变量 <code>CASTUDIO_CAD_CONVERTER</code> 设为转换器可执行文件的绝对路径，然后重启 CAStudio 服务。</p>
           <p>该可执行文件需支持 <code>probe</code>、<code>import</code>、<code>export</code> 三个子命令，约定见 <code>server/cad-convert.ts</code> 文件头。</p>
         </details>
-        : <p className="export-note">CATIA 导出总会保存到项目的 exports/catia/ 目录。</p>}
+        : <p className="export-note">CATIA 导出总会保存到项目的 exports/catia/ 目录。</p>}</> : <p className="export-note">{CATIA_STEP_HINT}</p>}
       {message && <div className={`export-message ${message.error ? 'error' : ''}`} role="status"><span>{message.text}</span>{message.href && <a href={message.href} download={message.name}>下载</a>}</div>}
     </div>
   </Popover>;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { CATIA_NATIVE_CONVERSION_ENABLED, CATIA_STEP_HINT } from '../shared/catia.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -8,6 +9,8 @@ import { zipSync, strToU8 } from 'fflate';
 import { createApp } from '../server/app.js';
 import { Store, artifactCategory, artifactDetail, scanArtifacts } from '../server/storage.js';
 import { CadConvertError, clearCadProbeCache, exportCad, importCad, isCatiaUpload, probeCadConverter } from '../server/cad-convert.js';
+
+const legacyConverterTest = CATIA_NATIVE_CONVERSION_ENABLED ? test : test.skip;
 
 // Fake converter following the CLI contract; behaviour comes from behavior.json beside the script so tests can change license state between calls.
 const fakeScript = `#!/usr/bin/env node
@@ -43,7 +46,7 @@ async function serve(root: string) {
   return { url, base, upload, post, workspace: store.workspace(project.id), close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
-test('probe reports license state, is cached briefly, and distinguishes not installed from a broken converter', async () => {
+legacyConverterTest('probe reports license state, is cached briefly, and distinguishes not installed from a broken converter', async () => {
   const f = await fixture();
   try {
     assert.deepEqual(await probeCadConverter(), { version: '1.2.3', read: true, write: true, formats: ['CATPart', 'CATProduct'] });
@@ -59,7 +62,7 @@ test('probe reports license state, is cached briefly, and distinguishes not inst
   } finally { await f.cleanup(); }
 });
 
-test('importCad keeps only model.step and model.glb and reports the stderr tail on failure', async () => {
+legacyConverterTest('importCad keeps only model.step and model.glb and reports the stderr tail on failure', async () => {
   const f = await fixture();
   try {
     const input = path.join(f.root, '支架.CATPart'), out = path.join(f.root, 'out'); await fs.writeFile(input, 'x'); await fs.mkdir(out);
@@ -72,7 +75,7 @@ test('importCad keeps only model.step and model.glb and reports the stderr tail 
   } finally { await f.cleanup(); }
 });
 
-test('exportCad passes the revision flag and returns the written file', async () => {
+legacyConverterTest('exportCad passes the revision flag and returns the written file', async () => {
   const f = await fixture();
   try {
     const step = path.join(f.root, '支架.step'), output = path.join(f.root, 'out', '支架.CATPart'); await fs.writeFile(step, 'step'); await fs.mkdir(path.dirname(output));
@@ -103,7 +106,7 @@ test('artifact categories: original stays import, converted model is cad, export
   assert.equal(artifactDetail(`imports/${id}/converted/model.step`), `导入 ${id.slice(0, 8)} · 转换`);
 });
 
-test('upload converts CATIA files when the converter can read and explains why not otherwise', async () => {
+legacyConverterTest('upload converts CATIA files when the converter can read and explains why not otherwise', async () => {
   const f = await fixture({ read: false, write: false });
   const s = await serve(f.root);
   try {
@@ -155,24 +158,27 @@ test('upload converts CATIA files when the converter can read and explains why n
   } finally { await s.close(); await f.cleanup(); }
 });
 
-test('upload keeps the original and reports unavailable when no converter is installed', async () => {
+test('native conversion stays disabled with a configured converter and preserves uploads', async () => {
   const f = await fixture();
   const s = await serve(f.root);
   try {
-    delete process.env.CASTUDIO_CAD_CONVERTER; clearCadProbeCache();
     const result = await s.upload('catia', 'asm.CATProduct');
-    assert.equal(result.status, 200); assert.equal(result.body.conversion.state, 'unavailable'); assert.match(result.body.conversion.message, /未安装/);
+    assert.equal(result.status, 200); assert.equal(result.body.conversion.state, 'unavailable'); assert.equal(result.body.conversion.message, CATIA_STEP_HINT);
     assert.equal(await fs.readFile(path.join(s.workspace, result.body.path), 'utf8'), 'catia');
     const status = await fetch(`${s.url}/api/cad-convert/status`).then(r => r.json());
-    assert.equal(status.installed, false); assert.equal(status.code, 'not-installed');
+    assert.equal(status.installed, false); assert.equal(status.code, 'disabled');
     const retry = await s.post('import', { path: result.body.path });
-    assert.equal(retry.status, 501); assert.equal(retry.body.code, 'not-installed');
-    const exported = await s.post('export', { path: 'x.step', format: 'CATPart' });
-    assert.equal(exported.status, 501);
+    assert.equal(retry.status, 501); assert.equal(retry.body.code, 'disabled');
+    const step = await s.upload('ISO-10303-21;', 'part.step');
+    for (const format of ['CATPart', 'CATProduct']) {
+      const exported = await s.post('export', { path: step.body.path, format });
+      assert.equal(exported.status, 501); assert.equal(exported.body.code, 'disabled');
+    }
+    assert.deepEqual(await f.calls(), []);
   } finally { await s.close(); await f.cleanup(); }
 });
 
-test('export writes the CATIA file under exports/catia/<timestamp>/ and reports license and input errors distinctly', async () => {
+legacyConverterTest('export writes the CATIA file under exports/catia/<timestamp>/ and reports license and input errors distinctly', async () => {
   const f = await fixture({ read: true, write: false });
   const s = await serve(f.root);
   try {

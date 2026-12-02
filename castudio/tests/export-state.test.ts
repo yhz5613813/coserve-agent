@@ -22,9 +22,9 @@ test('a mesh model without a STEP sibling cannot be exported as STEP or CATIA', 
   assert.equal(o.glb.enabled, true);
 });
 
-test('an assembly exports its visible meshes but no STEP or CATIA, even beside a lone STEP', () => {
+test('an assembly exports its own STEP and visible meshes, even beside a lone STEP', () => {
   const assembly = file('assembly.json'), o = by(exportOptions({ asset: assembly, files: [assembly, file('base.step')], converter: ready, visibleMeshes: 4 }));
-  assert.deepEqual([o.step.enabled, o.step.reason, o.CATProduct.enabled, o.CATProduct.reason], [false, '装配暂不支持 STEP 导出', false, '装配暂不支持 STEP 导出']);
+  assert.equal(o.step.enabled,true); assert.equal(o.CATProduct.enabled,false);
   assert.deepEqual([o.glb.enabled, o.stl.enabled, o.obj.enabled], [true, true, true]);
 });
 
@@ -78,7 +78,7 @@ test('uploadNotice and uploadOpenPath cover plain uploads and every conversion s
   assert.equal(uploadNotice({ path: 'imports/u1/a.stl', name: 'a.stl' }), '已导入 a.stl');
   assert.equal(uploadNotice({ path: 'imports/u1/a.stl', name: 'a.stl', duplicate: true }), 'a.stl 之前已导入过，已打开已有副本');
   assert.equal(uploadNotice({ ...base, conversion: { state: 'done', message: '', step: 'imports/u1/converted/model.step' } }), '已导入 a.CATPart，已转换为 STEP');
-  assert.equal(uploadNotice({ ...base, conversion: { state: 'unavailable', message: 'x' } }), '已导入 a.CATPart，但未安装 CATIA 转换器，暂不能预览');
+  assert.equal(uploadNotice({ ...base, conversion: { state: 'unavailable', message: '请使用 STEP。' } }), '已导入 a.CATPart。请使用 STEP。');
   assert.equal(uploadNotice({ ...base, conversion: { state: 'no-read-license', message: 'x' } }), '已导入 a.CATPart，但转换器缺少读取授权，暂不能预览');
   assert.equal(uploadNotice({ ...base, duplicate: true, conversion: { state: 'failed', message: `CATIA 转换失败（退出码 3）：${'x'.repeat(200)}\nsecond line` } }).length < 140, true);
   assert.match(uploadNotice({ ...base, conversion: { state: 'failed', message: 'boom\nmore' } }), /^已导入 a\.CATPart，但转换失败：boom$/);
