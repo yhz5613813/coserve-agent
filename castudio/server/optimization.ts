@@ -1,3 +1,4 @@
+import {importsGmsh} from '../shared/build-engine.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -34,16 +35,26 @@ export class Optimizations{
  private async score(project:string,run:ThermalRun,signal?:AbortSignal){if(run.state!=='succeeded'||run.result?.source_sha256!==run.sourceHash)throw new Error('不能评分非成功或摘要不匹配的仿真');const backend=(run.result as {backend?:{device?:string;compute?:{device?:string}}}).backend;if(backend?.device!=='cuda'||backend.compute?.device!=='cuda')throw new Error('优化评分需要实际CUDA后端证据');const times=run.result.result.times_s;if(run.config.analysis_mode!=='steady'&&Math.abs(times.at(-1)!-Number(run.config.duration_s))>1e-6)throw new Error('结果最后时刻与冻结分析时长不匹配');const bytes=await this.thermal.file(project,run.id,'job/temperatures.npy');const file=path.join(this.store.root,'optimization-checks',randomUUID()+'.npy');await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,bytes);try{return (await this.python<{maximumC:number}>('score',file,undefined,signal)).maximumC;}finally{await fs.unlink(file).catch(()=>{});}}
  private async resourceStart<T>(t:OptimizationTask,start:()=>Promise<T>):Promise<T>{for(;;){await this.check(t);try{return await start();}catch(error){if(!(error instanceof HttpError)||error.status!==409||!['已有热仿真或几何检查正在运行，请等待或取消','已有热仿真正在运行，请等待或取消'].includes(error.message))throw error;await delay(200,undefined,{signal:this.signal(t)});}}}
  private async wait<T extends {state:string;error?:string}>(t:OptimizationTask,read:()=>Promise<T>){for(;;){await this.check(t);const r=await read();if(!['running','preparing','queued'].includes(r.state)){if(r.state!=='succeeded')throw new Error(r.error||`子任务${r.state}`);return r;}await delay(150,undefined,{signal:this.signal(t)});}}
+ private async baselineSource(sourceProjectId:string,run:ThermalRun){
+   if(run.state!=='succeeded'||run.stale||!run.revision||!/\.(step|stp)$/i.test(run.source))throw new HttpError(422,'基准必须是未过期、来源完整的成功STEP热仿真');
+   if(run.result?.backend?.device!=='cuda'||(await this.thermal.status()).device!=='cuda')throw new HttpError(422,'自动优化需要 GPU：请使用 CUDA 完成基准热仿真，并保持 GPU 求解器可用');
+   const build=(await this.builds.list(sourceProjectId)).find(b=>b.state==='succeeded'&&b.engine==='gmsh'&&b.artifacts.some(a=>a.hash===run.sourceHash&&/\.(step|stp)$/i.test(a.path)));
+   if(!build?.revision)throw new HttpError(422,'仅支持 Gmsh 单体散热器：找不到与 STEP 匹配的 Gmsh 构建源码');
+   const code=(await this.history.file(sourceProjectId,build.revision,build.source)).toString('utf8');if(hash(code)!==build.sourceHash)throw new HttpError(409,'历史源码摘要不匹配');
+   if(!importsGmsh(code)||/\b(import|from)\s+(cadflow|cadquery|subprocess|requests|socket)\b/.test(code))throw new HttpError(422,'仅支持 Gmsh 单体散热器：需要自包含的 Gmsh Python 源码');
+   return {build,code};
+ }
+ async eligibility(project:string,id:string){
+  const run=await this.thermal.read(project,id);
+  try{await this.baselineSource(project,run);return {reason:null};}
+  catch(e){if(e instanceof HttpError && (e.status===422||e.status===409))return {reason:e.message};throw e;}
+ }
  async start(sourceProjectId:string,baselineRunId:unknown,policy?:Partial<OptimizationPolicy>){
   return this.exclusive(sourceProjectId,async()=>{
    if(typeof baselineRunId!=='string')throw new HttpError(400,'请选择基准仿真');if((await this.all()).some(t=>t.sourceProjectId===sourceProjectId&&!terminal.has(t.phase)))throw new HttpError(409,'项目已有活动优化');
-   const p=resolvePolicy(policy),run=await this.thermal.read(sourceProjectId,baselineRunId);if(run.state!=='succeeded'||run.stale||!run.revision||!/\.(step|stp)$/i.test(run.source))throw new HttpError(422,'基准必须是未过期、来源完整的成功STEP热仿真');
-   if((await this.thermal.config()).device!=='cuda')throw new HttpError(422,'自动优化需要已配置的CUDA热求解器');
-   const step=await this.history.file(sourceProjectId,run.revision,run.source);if(hash(step)!==run.sourceHash)throw new HttpError(409,'基准历史STEP摘要不匹配');
-   const build=(await this.builds.list(sourceProjectId)).find(b=>b.state==='succeeded'&&b.engine==='gmsh'&&b.artifacts.some(a=>a.hash===run.sourceHash&&/\.(step|stp)$/i.test(a.path)));
-   if(!build?.revision)throw new HttpError(422,'找不到匹配的Gmsh Python构建快照');
-   const code=(await this.history.file(sourceProjectId,build.revision,build.source)).toString('utf8');if(hash(code)!==build.sourceHash)throw new HttpError(409,'历史源码摘要不匹配');
-   if(!/\bimport gmsh\b/.test(code)||/\b(import|from)\s+(cadflow|cadquery|subprocess|requests|socket)\b/.test(code))throw new HttpError(422,'首版仅支持自包含Gmsh Python源码');
+   const p=resolvePolicy(policy),run=await this.thermal.read(sourceProjectId,baselineRunId);
+   const {build,code}=await this.baselineSource(sourceProjectId,run);
+   const step=await this.history.file(sourceProjectId,run.revision!,run.source);if(hash(step)!==run.sourceHash)throw new HttpError(409,'基准历史STEP摘要不匹配');
    const project=await this.store.createProject((await this.store.project(sourceProjectId)).name+' · 自动优化'),workspacePath=this.store.workspace(project.id),id=randomUUID(),now=new Date().toISOString();
    await fs.writeFile(path.join(workspacePath,'baseline.py'),code);await fs.writeFile(path.join(workspacePath,'baseline.step'),step);
    await this.python('source',path.join(workspacePath,'baseline.py'));const geometry=await this.python<GeometryEvidence>('geometry',path.join(workspacePath,'baseline.step'),run.units),rho=Number((run.config.base_material as {rho?:number})?.rho);if(!Number.isFinite(rho)||rho<=0)throw new HttpError(422,'基准材料密度缺失');
@@ -101,6 +112,7 @@ export class Optimizations{
 }
 /** Registers local REST controls after the shared JSON parser. */
 export function optimizationRoutes(app:Express,service:Optimizations){
+ app.get('/api/projects/:project/thermal/:run/optimization-eligibility',async(req,res)=>res.json(await service.eligibility(req.params.project,req.params.run)));
  app.get('/api/optimizations/pending',async(_req,res)=>res.json(await service.pending()));
  app.get('/api/optimizations/driver',(_req,res)=>res.json(service.driver()));app.post('/api/optimizations/driver',(req,res)=>res.json(service.driver(req.body.workerId)));
  const base='/api/projects/:project/optimizations';

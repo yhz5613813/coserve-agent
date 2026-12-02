@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {createHash,randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {createApp} from '../server/app.js';
+import {api} from '../src/api.js';
 import {jsonWrite} from '../server/storage.js';
 
 async function fixture(python?: string) {
@@ -23,12 +25,42 @@ async function fixture(python?: string) {
     close:async()=>{await services.builds.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await fs.rm(root,{recursive:true,force:true});}};
 }
 
-test('unsupported build engines and unconfigured Gmsh runtime fail before creating a job',async()=>{
+test('manual Gmsh source selects the Gmsh runtime and unsupported engines fail before dispatch',async(t)=>{
   const f=await fixture();try {
     const input={source:f.source,expectedSource:f.expectedSource};
     assert.equal((await f.post(f.base,{...input,engine:'unknown'})).status,400);
     assert.equal((await f.post(f.base,{...input,engine:'gmsh'})).status,422);
+    const code='import math, gmsh as mesh\nmesh.initialize()\n';
+    await fs.writeFile(path.join(f.store.workspace(f.project.id),f.source),code);
+    const transport=globalThis.fetch;
+    t.mock.method(globalThis,'fetch',(url:string,options:RequestInit)=>transport(new URL(url,new URL(f.base).origin),options));
+    await assert.rejects(api.startBuild(f.project.id,f.source,code),/Gmsh/);
     assert.deepEqual(await f.builds.list(f.project.id),[]);
+  } finally {await f.close();}
+});
+
+test('optimization eligibility follows the solved device, current runtime and matching Gmsh source snapshot',async()=>{
+  const f=await fixture(process.execPath);
+  try {
+    const project=f.project.id,workspace=f.store.workspace(project),records=f.store.projectRoot(project);
+    const step='model.step',bytes=await fs.readFile(path.join(import.meta.dirname,'../node_modules/occt-import-js/test/testfiles/simple-basic-cube/cube.stp'));
+    const code='import math, gmsh as mesh\nmesh.initialize()\n',hash=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
+    await fs.writeFile(path.join(workspace,step),bytes);
+    await fs.writeFile(path.join(workspace,f.source),code);
+    const revision=(await f.history.snapshot(project,'Gmsh baseline')).id,id=randomUUID(),buildId=randomUUID();
+    const run={id,state:'succeeded',source:step,sourceHash:hash(bytes),revision,result:{backend:{device:'cpu'}}};
+    const runFile=path.join(records,'thermal',id,'run.json'),apiBase=f.base.slice(0,-'/builds'.length);
+    const eligibility=async()=> (await (await fetch(apiBase+'/thermal/'+id+'/optimization-eligibility')).json()).reason;
+    await jsonWrite(runFile,run);
+    assert.match(await eligibility(),/GPU/);
+    assert.equal((await f.post(apiBase+'/optimizations',{baselineRunId:id})).status,422);
+    run.result.backend.device='cuda';await jsonWrite(runFile,run);
+    assert.match(await eligibility(),/Gmsh/);
+    assert.equal((await f.post(apiBase+'/optimizations',{baselineRunId:id})).status,422);
+    await jsonWrite(path.join(records,'builds',buildId,'run.json'),{id:buildId,createdAt:new Date().toISOString(),state:'succeeded',engine:'gmsh',source:f.source,sourceHash:hash(code),revision,artifacts:[{path:step,hash:hash(bytes)}]});
+    assert.equal(await eligibility(),null);
+    await jsonWrite(path.join(f.root,'thermal-runtime.json'),{executable:process.execPath,device:'cpu'});
+    assert.match(await eligibility(),/GPU/);
   } finally {await f.close();}
 });
 

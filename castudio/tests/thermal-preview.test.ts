@@ -48,28 +48,3 @@ test('unfinished fields are readable, checked, and never publishable',async()=>{
     assert.equal((await thermal.read(project.id,id)).result,undefined);
   }finally{await thermal.dispose();await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
 });
-
-test('a design turn can queue a thermal run and cancel without releasing another owner',async()=>{
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'thermal-queue-'));
-  const store=new Store(root);await store.init();const project=await store.createProject('queued');
-  const thermal=new Thermal(store,new History(store),new Events());
-  let release:(()=>void)|undefined;
-  try{
-    const file=path.join(store.workspace(project.id),'test.step');await fs.writeFile(file,'frozen test input');
-    await jsonWrite(path.join(root,'thermal-runtime.json'),{executable:'python'});
-    release=store.acquire(project.id);
-    const run=await thermal.start(project.id,{source:'test.step',units:'mm',config:{}},true);
-    assert.equal(run.state,'queued');
-    assert.equal((await thermal.cancel(project.id,run.id)).state,'cancelled');
-    assert.throws(()=>store.acquire(project.id),/修改/);
-    release();release=store.acquire(project.id);
-    let next=await thermal.start(project.id,{source:'test.step',units:'mm',config:{}},true);
-    await fs.writeFile(file,'changed during design');release();release=undefined;
-    const deadline=Date.now()+3000;
-    while(['queued','running'].includes(next.state)&&Date.now()<deadline){
-      await new Promise(resolve=>setTimeout(resolve,20));next=await thermal.read(project.id,next.id);
-    }
-    assert.equal(next.state,'failed');assert.match(next.error||'',/模型已变化/);
-    assert.equal(next.result,undefined);
-  }finally{release?.();await thermal.dispose();await fs.rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
-});

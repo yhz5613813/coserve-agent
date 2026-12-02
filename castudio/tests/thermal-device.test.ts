@@ -27,16 +27,15 @@ for (const device of ['cpu', 'cuda', 'invalid-device']) {
     const store = new Store(root); await store.init();
     const project = await store.createProject('device test');
     const thermal = new Thermal(store, new History(store), new Events());
-    const release = store.acquire(project.id);
     try {
       await jsonWrite(path.join(root, 'thermal-runtime.json'), {executable: 'python', device});
       await fs.writeFile(path.join(store.workspace(project.id), 'model.stl'), 'solid example\nendsolid example');
-      const start = () => thermal.start(project.id, {source:'model.stl', units:'mm', config:{environment_only:true}}, true);
+      const start = () => thermal.start(project.id, {source:'model.stl', units:'mm', config:{environment_only:true}});
       if (device === 'invalid-device') { await assert.rejects(start, /设备/); return; }
       const run = await start();
       const request = JSON.parse(await fs.readFile(path.join(root, 'thermal-work', run.id, 'request.json'), 'utf8'));
       assert.equal(request.device, device);
       await thermal.cancel(project.id, run.id);
-    } finally { release(); await thermal.dispose(); await fs.rm(root, {recursive:true, force:true}); }
+    } finally { await thermal.dispose(); await fs.rm(root, {recursive:true, force:true}); }
   });
 }

@@ -39,7 +39,18 @@ export function ThermalPanel({projectId,partName,files,currentModel,busy,changed
   const pending=!!run&&['queued','running'].includes(run.state);
   const detail=run?.state==='succeeded'?'报告与完整结果已生成':run?.state==='running'&&latest&&latest.time_s>=Number(run.config.duration_s)?'温度帧已保存，正在处理完整结果':pending?run.progress?.detail:undefined;
   const modified=!!run&&!!context&&(run.source!==context.source||canonical(run.config)!==canonical(context.config));
-  const optimizable=run?.state==='succeeded'&&!!run.result;
+  const [eligibility,setEligibility]=useState<{url:string;reason:string|null}>();
+  const eligibilityUrl=run?.state==='succeeded'&&run.result&&!run.stale?base+'/'+run.id+'/optimization-eligibility':'';
+  useEffect(()=>{
+    if(!active||!eligibilityUrl)return;
+    let live=true;
+    request<{reason:string|null}>(eligibilityUrl).then(({reason})=>{
+      if(live)setEligibility({url:eligibilityUrl,reason});
+    }).catch(e=>{if(live)setEligibility({url:eligibilityUrl,reason:e.message});});
+    return()=>{live=false;};
+  },[active,eligibilityUrl]);
+  const reason=run?.stale?'模型已变化，请重新仿真':!eligibilityUrl?'热仿真完成后可用':eligibility?.url===eligibilityUrl?eligibility.reason:'正在检查优化条件';
+  const optimizable=reason===null;
   const act=async(fn:()=>Promise<void>)=>{setWorking(true);setError('');try{await fn();}catch(reason){setError((reason as Error).message);}finally{setWorking(false);}};
   const reuse=(row:ThermalRun)=>{editor.current?.reuse(row);setStep(1);};
   const shown=step===5&&!optimizable||step===4&&!runs.length?3:step;
@@ -81,8 +92,8 @@ export function ThermalPanel({projectId,partName,files,currentModel,busy,changed
           {run&&<><p className="ui-hint">来源 <code>{run.source}</code> · SHA-256 <code>{run.sourceHash}</code></p><pre className="ui-log">{run.log||'等待执行…'}</pre></>}
         </div></details>
       </Step>
-      <Step n={5} title="自动优化" state={shown===5?'current':optimizable?'open':'locked'} summary={optimizable?'可选：按仿真结果自动改进几何':'热仿真完成后可用'} onOpen={()=>setStep(5)}>
-        {run?.result&&<OptimizationPanel key={'optimize-'+projectId} projectId={projectId} baselineRunId={run.id} disabled={working||busy||computing||run.state!=='succeeded'} active={active}/>}
+      <Step n={5} title="自动优化" state={shown===5?'current':optimizable?'open':'locked'} summary={reason??'可选：按仿真结果自动改进几何'} onOpen={()=>setStep(5)}>
+        {run?.result&&<OptimizationPanel key={'optimize-'+projectId} projectId={projectId} baselineRunId={run.id} disabled={working||busy||computing||!optimizable} active={active}/>}
       </Step>
     </Steps>
     {error&&shown!==4&&<p className="form-error" role="alert">{error}</p>}
