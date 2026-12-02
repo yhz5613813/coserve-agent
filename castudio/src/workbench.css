@@ -22,7 +22,7 @@
 .wb-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto}
 .wb-body[hidden]{display:none}
 .wb-viewer .wb-body{overflow:hidden}
-.wb-viewer .wb-body>.model-canvas-layout{flex:1;min-height:0}
+.wb-viewer .wb-body>.model-canvas-layout{display:flex;flex:1;min-height:0}
 .workbench .wb-body>:is(.files-dock,.source-dock,.properties-dock,.activity-dock){height:auto;max-height:none;flex:1;min-height:0;border-top:0}
 .workbench .wb-body>:is(.files-dock,.properties-dock,.activity-dock){overflow:auto}
 .workbench .wb-body>.source-dock{display:flex;flex-direction:column;overflow:hidden}
