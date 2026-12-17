@@ -2,7 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { expandPanel, layoutPresets, loadLayout, movePanel, placeLayout, saveLayout, shiftWeight, sideBySideWidth, sourceLinkFor, togglePanel } from '../src/workbench-layout.js';
 
-const base = layoutPresets.default.layout;
+const base = { ...layoutPresets.default.layout, floating: false };
+test('floating tools share one window and never collapse the model', () => {
+  const start = layoutPresets.default.layout;
+  const editor = expandPanel(start, 'editor');
+  assert.deepEqual(editor.collapsed, ['files', 'properties']);
+  assert.equal(togglePanel(editor, 'viewer'), editor);
+  assert.deepEqual(expandPanel(editor, 'properties'), start);
+});
 const memory = () => { const data = new Map<string, string>(); return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
 
 test('layout round-trips through storage and rejects stale or broken values', () => {
@@ -10,10 +17,10 @@ test('layout round-trips through storage and rejects stale or broken values', ()
   saveLayout(changed, store);
   assert.deepEqual(loadLayout(store), changed);
   store.setItem('castudio:workbench-layout:v1', JSON.stringify({ ...base, order: ['viewer', 'files'] }));
-  assert.deepEqual(loadLayout(store), base);
+  assert.deepEqual(loadLayout(store), layoutPresets.default.layout);
   store.setItem('castudio:workbench-layout:v1', '{broken');
-  assert.deepEqual(loadLayout(store), base);
-  assert.deepEqual(loadLayout({ getItem: () => { throw new Error('blocked'); } }), base);
+  assert.deepEqual(loadLayout(store), layoutPresets.default.layout);
+  assert.deepEqual(loadLayout({ getItem: () => { throw new Error('blocked'); } }), layoutPresets.default.layout);
 });
 
 test('panel operations keep the four roles and the pair weight', () => {

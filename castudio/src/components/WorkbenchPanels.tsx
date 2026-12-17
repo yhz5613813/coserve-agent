@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, LayoutPanelTop, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronRight, CodeXml, FolderOpen, LayoutPanelTop, ListTree, RotateCcw } from 'lucide-react';
 import { Popover, PopoverItem } from './Popover';
 import { layoutPresets, minPanelPx, movePanel, placeLayout, setSplit, shiftWeight, togglePanel, type PanelId, type PresetId, type Splitter, type WorkbenchLayout } from '../workbench-layout';
 import '../workbench.css';
@@ -35,12 +35,19 @@ export function WorkbenchPanels({ layout, onChange, panels }: { layout: Workbenc
     if (step) { event.preventDefault(); onChange(setSplit(layout, layout.split + step)); }
   };
 
-  return <div className="workbench" ref={root} style={place.grid} data-side-by-side={place.sideBySide || undefined}>
+  return <div className="workbench" ref={root} style={layout.floating ? undefined : place.grid} data-floating={layout.floating || undefined} data-side-by-side={!layout.floating && place.sideBySide || undefined}>
+    {layout.floating && <nav className="wb-tools" aria-label="工作台浮窗">
+      {panels.filter(p => p.id !== 'viewer').map(p => <button key={p.id} aria-pressed={!layout.collapsed.includes(p.id)}
+        onClick={() => onChange(togglePanel(layout, p.id))}>
+        {p.id === 'files' ? <FolderOpen size={14}/> : p.id === 'editor' ? <CodeXml size={14}/> : <ListTree size={14}/>}{p.title}
+      </button>)}
+    </nav>}
     {panels.map(panel => {
       const collapsed = layout.collapsed.includes(panel.id), index = layout.order.indexOf(panel.id);
       return <section key={panel.id} ref={el => { elements.current[panel.id] = el; }} className={`wb-panel wb-${panel.id} ${collapsed ? 'collapsed' : ''}`} style={place.panels[panel.id]} aria-label={panel.title}>
         <header className="wb-head" title={panel.purpose}>
-          <button className="wb-toggle" aria-expanded={!collapsed} aria-controls={`wb-body-${panel.id}`} onClick={() => onChange(togglePanel(layout, panel.id))}>{collapsed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}<strong>{panel.title}</strong></button>
+          {layout.floating && panel.id === 'viewer' ? <Box size={15} aria-label="模型"/> :
+            <button className="wb-toggle" aria-expanded={!collapsed} aria-controls={`wb-body-${panel.id}`} onClick={() => onChange(togglePanel(layout, panel.id))}>{collapsed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}<strong>{panel.title}</strong></button>}
           {panel.target !== undefined && <span className="wb-target">{panel.target}</span>}
           {panel.status !== undefined && <span className="wb-status">{panel.status}</span>}
           <span className="wb-spacer"/>
@@ -55,7 +62,7 @@ export function WorkbenchPanels({ layout, onChange, panels }: { layout: Workbenc
     })}
     {[0, 1, 2].map(i => {
       const splitter = place.splitters[i];
-      if (!splitter) return <div key={i} hidden/>;
+      if (layout.floating || !splitter) return <div key={i} hidden/>;
       const share = Math.round(100 * layout.weight[splitter.a] / (layout.weight[splitter.a] + layout.weight[splitter.b]));
       return <div key={i} className="wb-splitter rows" style={splitter.style} role="separator" aria-orientation="horizontal" aria-label={`调整${title(splitter.a)}与${title(splitter.b)}的高度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} aria-disabled={splitter.disabled || undefined} tabIndex={splitter.disabled ? -1 : 0} onPointerDown={e => { if (!splitter.disabled) dragRows(splitter, e); }} onKeyDown={e => { if (!splitter.disabled) rowKeys(splitter, e); }}/>;
     })}

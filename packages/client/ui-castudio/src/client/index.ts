@@ -54,7 +54,7 @@ export function apply(ctx: Context): void {
   }
   ctx.effect(() => ctx.uiConversation.userText.register(pinRule), 'castudio.pin-rule')
   ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
-    name: 'conversation.user.text.node', key: 'cad-reference',
+    name: 'conversation.user.text.node', key: 'cad-reference', locale: 'castudio',
     inject: () => ({ locate(id: SessionId, pin: Omit<ReturnType<typeof choice>, 'sessionId'>) {
       if (projectOf(id)?.id !== pin.projectId) return
       openCad()

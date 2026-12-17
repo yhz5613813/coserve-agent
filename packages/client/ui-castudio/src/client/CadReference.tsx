@@ -1,14 +1,18 @@
 import { ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { UserTextNodeProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from './cad-reference.ts'
 import css from './CadReference.module.css'
 
-export function PinnedPart({ node, interactive, sessionId, locate }: UserTextNodeProps<'cad-reference'> & {
+export function PinnedPart({ node, interactive, sessionId, locate, t }: UserTextNodeProps<'cad-reference'> & PropsLocale<'castudio'> & {
   locate(id: UserTextNodeProps<'cad-reference'>['sessionId'], pin: UserTextNodeProps<'cad-reference'>['node']['data']): void
 }) {
   const pin = node.data
-  return <button type="button" className={css.reference} disabled={!interactive} onClick={() => locate(sessionId, pin)}>
-    <ReferenceChip appearance="folder" label={'@' + pin.name} title={pin.folder + ' · ' + (pin.revision ?? '—')} />
+  return <button type="button" className={css.pin} disabled={!interactive} onClick={() => locate(sessionId, pin)}
+    title={pin.folder + ' · ' + (pin.revision ?? t('unpublished'))}>
+    <span className={css.caption}>{t('pinnedPart')} · {pin.revision ? t('revisionId') + ' ' + pin.revision.slice(0, 8) : t('unpublished')}</span>
+    <span className={css.partName}>@{pin.name}</span>
+    {interactive && <span className={css.open}>{t('openRevision')} ↗</span>}
   </button>
 }
 

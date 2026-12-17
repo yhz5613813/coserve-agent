@@ -54,7 +54,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ap
     void load(); return () => { cancelled = true; controller.abort(); };
   }, [url, name, demo, ready, quality, retry]);
   useEffect(() => { engine.current?.setOptions(options); }, [options, ready]);
-  return <div className="viewport"><div className="canvas-host" ref={host}/>{label && <span className="viewport-label">{label}</span>}
+  return <div className="viewport" aria-busy={loading}><div className="canvas-host" ref={host}/>{label && <span className="viewport-label">{label}</span>}
     {!url && !demo && <div className="viewport-empty"><Box size={32}/><strong>选择参考模型</strong><span>在文件面板中将模型设为参考</span></div>}
     {isStep && <div className="step-preview-tools"><select aria-label={`${label || '当前'} STEP 预览精度`} title="STEP 预览精度（单位 mm）" value={quality} onChange={e => setQuality(e.target.value as StepQuality)}><option value="draft">快速</option><option value="standard">标准</option><option value="fine">精细</option></select></div>}
     {loading && <div className="viewport-notice"><LoaderCircle className="spin" size={17}/>{progress}<button className="text-button" onClick={() => cancel.current?.abort()}>取消预览</button></div>}

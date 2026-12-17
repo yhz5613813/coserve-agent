@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Boxes, Check, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Box, Boxes, Check, ChevronDown, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { Part } from '../../shared/types';
 import { Popover, PopoverItem } from './Popover';
 
@@ -34,7 +34,12 @@ export function PartSwitcher({ projectName, parts, current, onSwitch, onCreate, 
         <button className="button danger" disabled={working} onClick={() => void run(() => onDelete(current))}>删除零件</button>
         <button className="button" autoFocus disabled={working} onClick={close}>取消</button>
         {error && <span className="part-error" role="alert">{error}</span>}</>
-      : <><select aria-label="当前零件" value={current} onChange={e => onSwitch(e.target.value)}>{parts.map(item => <option key={item.slug} value={item.slug}>{[item.name, item.slug !== 'default' && item.slug, partStatusText(item)].filter(Boolean).join(' · ')}</option>)}</select>
+      : <><Popover label="切换零件" className="part-picker" width={280}
+          icon={<><Box size={15}/><strong>{part?.name ?? current}</strong><ChevronDown size={13}/></>}>
+          {parts.map(item => <PopoverItem key={item.partId ?? item.id} icon={<Box size={15}/>} label={item.name}
+            hint={[item.slug === 'default' ? '项目根目录' : 'parts/' + item.slug, partStatusText(item)].filter(Boolean).join(' · ')}
+            checked={item.slug === current} onSelect={() => onSwitch(item.slug)}/>)}
+        </Popover>
         <button className="icon-button" aria-label="新建零件" title="新建零件（文件放在 parts/ 下的独立文件夹）" onClick={() => setNaming(true)}><Plus size={13}/></button>
         <Popover label="零件操作" icon={<MoreHorizontal size={13}/>} width={176}>
           <PopoverItem icon={<Boxes size={14}/>} label={hasAssembly ? '编辑装配' : '新建装配'} hint={hasAssembly ? undefined : '在本零件中创建 assembly.json'} onSelect={onAssembly}/>

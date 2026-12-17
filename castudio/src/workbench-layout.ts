@@ -2,16 +2,16 @@ import type { CSSProperties } from 'react';
 
 /** The model page has four role-fixed panels; users resize, collapse and reorder them, never create or delete them. */
 export type PanelId = 'viewer' | 'editor' | 'files' | 'properties';
-export type WorkbenchLayout = { order: PanelId[]; collapsed: PanelId[]; weight: Record<PanelId, number>; split: number };
+export type WorkbenchLayout = { floating?: boolean; order: PanelId[]; collapsed: PanelId[]; weight: Record<PanelId, number>; split: number };
 export type PresetId = 'default' | 'review' | 'code';
 
 export const panelIds: PanelId[] = ['viewer', 'editor', 'files', 'properties'];
 export const minPanelPx = 72;
 /** Container width from which the first panel gets its own column. */
-export const sideBySideWidth = 860;
+export const sideBySideWidth = 660;
 
 export const layoutPresets: Record<PresetId, { label: string; layout: WorkbenchLayout }> = {
-  default: { label: '默认', layout: { order: ['viewer', 'files', 'editor', 'properties'], collapsed: ['editor', 'properties'], weight: { viewer: 3, editor: 2, files: 1.4, properties: 1.2 }, split: 0.62 } },
+  default: { label: '默认', layout: { floating: true, order: ['viewer', 'files', 'editor', 'properties'], collapsed: ['files', 'editor'], weight: { viewer: 3, editor: 2, files: 1.4, properties: 3 }, split: 0.7 } },
   review: { label: '查看', layout: { order: ['viewer', 'properties', 'files', 'editor'], collapsed: ['editor'], weight: { viewer: 4, editor: 2, files: 1.2, properties: 1.4 }, split: 0.7 } },
   code: { label: '编码', layout: { order: ['editor', 'viewer', 'files', 'properties'], collapsed: ['properties'], weight: { viewer: 2, editor: 3, files: 1.2, properties: 1 }, split: 0.5 } },
 };
@@ -28,15 +28,29 @@ function isLayout(value: unknown): value is WorkbenchLayout {
 
 /** localStorage may be blocked inside the iframe or hold a layout from an older build; both fall back to the default preset. */
 export function loadLayout(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): WorkbenchLayout {
-  try { const stored = JSON.parse(storage?.getItem(storageKey) || 'null'); if (isLayout(stored)) return stored; } catch { /* optional preference */ }
+  try {
+    const stored = JSON.parse(storage?.getItem(storageKey) || 'null');
+    if (isLayout(stored)) {
+      const previousDefault = stored.split === 0.62 && stored.order.join() === 'viewer,files,editor,properties'
+        && stored.collapsed.join() === 'editor,properties' && stored.weight.files === 1.4 && stored.weight.properties === 1.2;
+      if (!previousDefault) return stored;
+    }
+  } catch { /* optional preference */ }
   return layoutPresets.default.layout;
 }
 export function saveLayout(layout: WorkbenchLayout, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage) {
   try { storage?.setItem(storageKey, JSON.stringify(layout)); } catch { /* optional preference */ }
 }
 
-export const expandPanel = (layout: WorkbenchLayout, id: PanelId): WorkbenchLayout => layout.collapsed.includes(id) ? { ...layout, collapsed: layout.collapsed.filter(x => x !== id) } : layout;
-export const togglePanel = (layout: WorkbenchLayout, id: PanelId): WorkbenchLayout => layout.collapsed.includes(id) ? expandPanel(layout, id) : { ...layout, collapsed: [...layout.collapsed, id] };
+export function expandPanel(layout: WorkbenchLayout, id: PanelId): WorkbenchLayout {
+  if (!layout.collapsed.includes(id)) return layout;
+  const collapsed = layout.floating ? layout.order.filter(x => x !== 'viewer' && x !== id) : layout.collapsed.filter(x => x !== id);
+  return { ...layout, collapsed };
+}
+export function togglePanel(layout: WorkbenchLayout, id: PanelId): WorkbenchLayout {
+  if (layout.floating && id === 'viewer') return layout;
+  return layout.collapsed.includes(id) ? expandPanel(layout, id) : { ...layout, collapsed: [...layout.collapsed, id] };
+}
 export function movePanel(layout: WorkbenchLayout, id: PanelId, delta: -1 | 1): WorkbenchLayout {
   const from = layout.order.indexOf(id), to = from + delta;
   if (to < 0 || to >= layout.order.length) return layout;

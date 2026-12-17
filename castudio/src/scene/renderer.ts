@@ -36,12 +36,12 @@ export class CadRenderer {
   /** Apply host presentation without reloading geometry or changing the camera. */
   setAppearance(background: string, dark: boolean) {
     this.renderer.setClearColor(background);
-    (this.grid.material as THREE.Material).opacity = dark ? 0.12 : 0.45;
+    (this.grid.material as THREE.Material).opacity = dark ? 0.16 : 0.58;
     this.needsRender = true;
   }
   constructor(private host: HTMLElement, private onPick: (s: Selection | null) => void) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); this.renderer.setClearColor('#f1f2ef');
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.05;
     this.renderer.localClippingEnabled = true; this.renderer.shadowMap.enabled = true;
     this.renderer.domElement.setAttribute('aria-label', '三维模型视口'); host.append(this.renderer.domElement);
@@ -56,7 +56,8 @@ export class CadRenderer {
     const key = new THREE.DirectionalLight(0xffffff, 2); key.position.set(70, -100, 180); this.scene.add(key);
     const fill = new THREE.DirectionalLight(0xc9d7f0, 1); fill.position.set(-100, 40, 100); this.scene.add(fill);
     this.grid = new THREE.GridHelper(300, 30, '#c9cec3', '#dfe3d9'); this.grid.rotation.x = Math.PI / 2; this.grid.position.z = -2;
-    (this.grid.material as THREE.Material).transparent = true; (this.grid.material as THREE.Material).opacity = 0.45;
+    (this.grid.material as THREE.Material).transparent = true;
+    this.setAppearance('#f1f2ef', false);
     this.scene.add(this.grid, this.model, this.highlight);
     this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(host); this.resize();
     this.renderer.domElement.addEventListener('pointerdown', this.pointerDown);

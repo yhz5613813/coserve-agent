@@ -22,6 +22,7 @@ import { CadInspectionPanel } from './components/CadInspectionPanel';
 import type { ReviewNote } from '../shared/types';
 import type { PreviewState } from './scene/review-selection';
 import { SceneInspector } from './components/SceneInspector';
+import { PartInspector } from './components/PartInspector';
 import type { PackageInfo } from './scene/package';
 import { HistoryDialog } from './components/HistoryDialog';
 import { SelectionProperties } from './components/SelectionProperties';
@@ -55,6 +56,10 @@ export default function App() {
   const [opened, setOpened] = useState<Open>();
   const [embeddedTheme, setEmbeddedTheme] =useState<'light' | 'dark'>(embedding.theme === 'dark' ? 'dark' : 'light');
   const [hostTheme, setHostTheme] = useState<Record<string, string>>({});
+  const viewportAppearance = embedding.enabled ? {
+    background: hostTheme['--embed-surface'] ?? (embeddedTheme === 'dark' ? '#252527' : '#f7f7f6'),
+    dark: embeddedTheme === 'dark',
+  } : undefined;
   useEffect(() => {
     if (!embedding.enabled) return;
     const onHostMessage = (event: MessageEvent) => {
@@ -84,9 +89,12 @@ export default function App() {
   const [structuralSourceRequest, setStructuralSourceRequest] = useState(0);
   type Workspace = 'model' | 'parametric' | 'structural' | 'thermal';
   const [workspaceMode, setWorkspaceMode] = useState<Workspace>('model');
+  const [expandedAnalysis, setExpandedAnalysis] = useState(false);
+  const analysis = workspaceMode === 'thermal' || workspaceMode === 'structural';
   const [visited, setVisited] = useState<Workspace[]>(['model']);
   const [sidebarOpen, setSidebarOpen] = useState(() => !embedding.enabled && window.innerWidth >= 760);
   const openWorkspace = (mode: Workspace) => {
+    if (mode !== workspaceMode) setExpandedAnalysis(false);
     setWorkspaceMode(mode); setVisited(old => old.includes(mode) ? old : [...old, mode]);
     if (window.innerWidth < 760) setSidebarOpen(false);
   };
@@ -114,8 +122,9 @@ export default function App() {
   const [dialog, updateDialog] = useState<'plugins' | 'new' | 'projects' | 'resources' | 'history' | 'scene' | 'reviews' | 'builds' | 'structural' | 'parametric' | 'thermal' | 'measurements' | null>(null), [newName, setNewName] = useState(''), [toast, setToast] = useState('');
   const [geometryTab, setGeometryTab] = useState<'cad' | 'mesh'>('cad');
   const [layout, setLayout] = useState(loadLayout);
+  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   useEffect(() => saveLayout(layout), [layout]);
-  /** Brings one of the model page's panels into view (expanded) without moving the others. */
+  /** Reveal the requested tool while retaining the mounted editor and camera. */
   const setDock = (panel: 'files' | 'source' | 'properties') => {
     const id: PanelId = panel === 'source' ? 'editor' : panel;
     setLayout(old => expandPanel(old, id));
@@ -423,7 +432,10 @@ export default function App() {
   const demo = !asset;
   const isAssembly = asset?.path === 'assembly.json', hasAssembly = files.some(f => f.path === 'assembly.json');
   const modelUrl = asset && project ? isAssembly ? `${api.assemblyUrl(project.id)}?v=${asset.modified}` : `${api.fileUrl(project.id, asset.path)}&v=${asset.modified}` : undefined;
-  useEffect(() => { if (isAssembly) setAssemblyOpen(true); }, [isAssembly]);
+  useEffect(() => {
+    if (isAssembly) setAssemblyOpen(true);
+    if (isAssembly || comparison) setLayout(old => old.floating ? { ...old, collapsed: ['files', 'editor', 'properties'] } : old);
+  }, [isAssembly, comparison]);
   /** 新建装配 / 编辑装配: creates an empty assembly.json in the current part when there is none, then shows it with its component panel. */
   const openAssembly = async () => {
     if (!project) return;
@@ -431,6 +443,7 @@ export default function App() {
     try {
       if (!hasAssembly) { const current = await api.assembly(id); if (!current.exists) await api.saveAssembly(id, current.etag, { version: 1, components: [] }); }
       setAssemblyOpen(true); setComparison(false); openWorkspace('model'); showPreview(id, 'assembly.json');
+      if (isAssembly) setLayout(old => old.floating ? { ...old, collapsed: ['files', 'editor', 'properties'] } : old);
     } catch (e) { notify((e as Error).message); }
   };
   /** 用对话描述: starts a conversation draft for the Agent; the returned hint says where it went. */
@@ -500,15 +513,20 @@ export default function App() {
   }, [sourceDirty, project?.id, embedding.client]);
   // The editor's target follows the viewer: a model's source is whatever its build manifest names, otherwise there is none.
   const filePathsKey = files.map(f => f.path).join('\n');
+  const publishedPart = parts.find(p => p.partId === project?.partId && asset && p.formats?.includes(asset.path));
   useEffect(() => {
     const id = project?.id, model = asset?.path, link = sourceLinkFor(model, filePathsKey.split('\n'));
+    if (model && publishedPart?.primarySource) {
+      setLinkedSource({ model, source: publishedPart.primarySource });
+      return;
+    }
     if (!id || !model || !link) { setLinkedSource(null); return; }
     if (link.kind === 'parametric') { setLinkedSource({ model, source: link.source }); return; }
     let live = true;
     void fetch(api.fileUrl(id, link.manifest)).then(r => r.ok ? r.json() as Promise<{ source?: string; sourceHash?: string }> : null)
       .then(m => { if (live) setLinkedSource(m?.source ? { model, source: m.source, hash: m.sourceHash } : null); }, () => { if (live) setLinkedSource(null); });
     return () => { live = false; };
-  }, [project?.id, asset?.path, filePathsKey]);
+  }, [project?.id, asset?.path, filePathsKey, publishedPart?.primarySource]);
   const [sourceMatches, setSourceMatches] = useState<boolean | null>(null);
   useEffect(() => {
     const hash = linkedSource?.hash;
@@ -535,11 +553,14 @@ export default function App() {
       while (run.state === 'preparing' || run.state === 'running') { await new Promise(ok => setTimeout(ok, 1500)); run = await apiRequest<BuildRun>(`api/projects/${id}/builds/${run.id}`); }
       if (run.state !== 'succeeded') throw new Error(run.error || '脚本没有执行完成');
       const { path } = await api.publishBuild(id, run.id);
-      if (scope && currentProject.current === id && rootProject) {
-        const row = (await api.parts(rootProject.id)).find(p => p.partId === scope.partId);
-        if (row && sourceScope.current === scope) scope.baseRevision = row.currentRevision ?? null;
-      }
-      const built = choosePreview((await api.files(id)).filter(f => f.path.startsWith(path + '/')));
+      const [releases, latestFiles] = await Promise.all([
+        apiRequest<{ id: string; requestId: string; formats: string[] }[]>(`api/projects/${id}/publications`), api.files(id),
+      ]);
+      if (currentProject.current !== id) return;
+      const current = releases[0];
+      if (current?.requestId !== run.id) { notify('发布后当前版已变化，请重新打开源码'); return; }
+      if (scope && sourceScope.current === scope) scope.baseRevision = current.id;
+      const built = choosePreview(latestFiles.filter(f => current.formats.includes(f.path)));
       if (built) showPreview(id, built.path); else await refreshFiles(id);
       notify(built ? `构建完成，查看器已显示 ${built.name}` : `构建完成，但没有生成可显示的模型；产物在 ${path}`);
     } catch (e) { notify(`构建未完成：${(e as Error).message.trim().split('\n').pop()}（日志见「工具 → 构建与运行环境」）`); }
@@ -603,6 +624,7 @@ export default function App() {
       <div className="navigator-bottom"><button onClick={() => setDialog('plugins')}><Package size={16}/>扩展</button></div>
     </aside>
     <main className="model-workspace">
+      <div className={embedding.enabled ? 'studio-tabs' : undefined}>
       {embedding.enabled && <div className="embedded-workspace-bar">
         <nav aria-label="CAD 工作区" className="embedded-workspace-tabs">
           <button aria-current={workspaceMode === 'model' ? 'page' : undefined} title="查看模型、文件与源码" onClick={() => openWorkspace('model')}>模型</button>
@@ -615,12 +637,19 @@ export default function App() {
           {toolsMenu}
         </div>
       </div>}
-      {embedding.enabled && project && busy && <div className="embedded-busy" role="status"><LoaderCircle className="spin" size={13}/>对话中的 Agent 正在运行，源码暂为只读</div>}
+      <div className="workspace-heading"><div>{!embedding.enabled && <h1>{workspaceTitle}</h1>}{rootProject && project && <PartSwitcher projectName={embedding.enabled ? undefined : rootProject.name} parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly}/>}</div><div className="workspace-actions">{workspaceMode === 'model' && <LayoutPresetMenu onApply={setLayout}/>}<button className="icon-button" aria-label="专注工作区" title="收起导航" onClick={() => { setSidebarOpen(false); }}><Maximize size={17}/></button>{!embedding.enabled && toolsMenu}</div></div>
+      </div>
+      {embedding.enabled && project && busy && workspaceMode === 'parametric' && <div className="embedded-busy" role="status"><LoaderCircle className="spin" size={13}/>正在处理，源码暂为只读</div>}
       {embedding.enabled && !project && <div className="embedded-project-state" role={projectError ? 'alert' : 'status'}>{projectError || '正在打开 CAD 工作区…'}</div>}
       {embedding.enabled && selection && <div className="embedded-selection-context"><MousePointer2 size={13}/><span>{selection.name}{selection.cadFace ? ` · STEP 面 ${selection.cadFace.index}` : selection.triangle !== undefined ? ` · 网格面 ${selection.triangle}` : ''}</span><button className="text-button" disabled={!asset} title={asset ? '把当前选择作为引用加入对话输入框' : '示例模型不是项目文件，不能引用'} onClick={quoteSelection}>引用到对话</button><button className="icon-button" aria-label="清除选择上下文" onClick={() => setSelection(null)}><X size={13}/></button></div>}
-      <div className="workspace-heading"><div>{!embedding.enabled && <h1>{workspaceTitle}</h1>}{rootProject && project && <PartSwitcher projectName={embedding.enabled ? undefined : rootProject.name} parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly}/>}</div><div className="workspace-actions">{workspaceMode === 'model' && <LayoutPresetMenu onApply={setLayout}/>}<button className="icon-button" aria-label="专注工作区" title="收起导航" onClick={() => { setSidebarOpen(false); }}><Maximize size={17}/></button>{!embedding.enabled && toolsMenu}</div></div>
-      {workspaceMode !== 'model' && modelSource && <div className="embedded-selection-context"><Box size={13}/><span title={modelSource.path}>当前模型：{modelSource.name} · {originLabels[modelSource.origin]}</span><button className="text-button" title="在「模型」页打开其他模型" onClick={() => openWorkspace('model')}>切换</button></div>}
-      <section className="model-stage" hidden={workspaceMode !== 'model'} aria-label="模型工作区"><WorkbenchPanels layout={layout} onChange={setLayout} panels={[
+      <div className="studio-surface" data-analysis={analysis || undefined}>
+      <section className="model-stage" hidden={workspaceMode === 'parametric'} aria-label="模型工作区"><WorkbenchPanels layout={layout} onChange={next => {
+        setLayout(next);
+        if (!sourcePath && layout.collapsed.includes('editor') && !next.collapsed.includes('editor')) {
+          const entry = files.find(f => f.path === publishedPart?.primarySource && f.kind === 'source');
+          if (entry) openSource(entry);
+        }
+      }} panels={[
       { id: 'viewer', title: '查看器', purpose: '渲染选中的模型文件；在这里选择部件或面', target: <span title={asset?.path}>{asset?.name ?? '示例模型（非项目文件）'}</span>, status: demo ? '示例' : preview?.url !== modelUrl || preview?.status === 'loading' ? '读取中' : preview?.status === 'error' ? '读取失败' : '已渲染',
         actions: <button className={`compare-button ${comparison ? 'active' : ''}`} aria-pressed={comparison} onClick={() => setComparison(!comparison)}><Columns2 size={14}/>对比</button>, body: <>
       <div className="viewport-toolbar"><div className="tool-group selection-mode-tools"><ToolButton label="选择部件" active={options.mode === 'component'} onClick={() => setOption('mode', 'component')}><MousePointer2 size={16}/><span>部件</span></ToolButton><ToolButton label="选择面（STEP 面或网格三角面）" active={options.mode === 'face'} onClick={() => setOption('mode', 'face')}><ScanLine size={16}/><span>{/\.(step|stp)$/i.test(asset?.name || '') ? '几何面' : '三角面'}</span></ToolButton></div><div className="tool-group"><ToolButton label="边线" active={options.edges} onClick={() => setOption('edges', !options.edges)}><Box size={16}/></ToolButton><ToolButton label="网格" active={options.grid} onClick={() => setOption('grid', !options.grid)}><Grid2X2 size={16}/></ToolButton><ViewOptionsMenu items={[
@@ -629,18 +658,49 @@ export default function App() {
         { label: '拆分显示', icon: <Layers3 size={14}/>, checked: options.explode > 0, disabled: options.explode === 0 && meshes.filter(m => m.visible).length < 2, hint: options.explode === 0 && meshes.filter(m => m.visible).length < 2 ? '需要两个以上可见部件' : undefined, onSelect:() => setOption('explode', options.explode > 0 ? 0 : 30) },
         { label: '保存视口截图', icon: <Camera size={14}/>, onSelect: () => view.current?.snapshot() },
       ]}/></div><div className="toolbar-spacer"/>{project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} visibleMeshes={meshes.filter(m => m.visible).length}/>}<ToolButton label="适应视图" onClick={() => { view.current?.fit(); referenceView.current?.fit(); }}><Maximize size={16}/></ToolButton></div>
-      <div className="model-canvas-layout"><div className={`viewports ${comparison ? 'compare' : ''}`}><Viewport appearance={embedding.nativeHarness && hostTheme['--embed-surface'] ? { background: hostTheme['--embed-surface'], dark: embeddedTheme === 'dark' } : undefined} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} demo={demo} options={options} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? '当前设计' : undefined}/>{comparison && <Viewport appearance={embedding.nativeHarness && hostTheme['--embed-surface'] ? { background: hostTheme['--embed-surface'], dark: embeddedTheme === 'dark' } : undefined} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} label={reference?.revisionLabel ? `历史 · ${reference.revisionLabel}` : '参考模型'}/>}<div className="canvas-meta">{demo ? '交互示例 · 非 CAD 验证结果' : `${/\.(zip|scadpkg)$/i.test(asset.name) ? scenePackage ? '场景包（已校验）' : '归档预览' : /\.(step|stp)$/i.test(asset.name) ? 'STEP' : isAssembly ? '装配' : '网格预览'} · ${meshes.length} 个网格 · ${Math.round(meshes.reduce((sum, m) => sum + m.triangles, 0)).toLocaleString()} 三角面`}</div>{options.section < 100 && <div className="section-control"><Scissors size={14}/><span>Z 剖切</span><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X size={13}/></button></div>}</div>
+      <div className="model-canvas-layout"><div className={`viewports ${comparison ? 'compare' : ''}`}><Viewport appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} demo={demo} options={options} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? '当前设计' : undefined}/>{comparison && <Viewport appearance={viewportAppearance} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} label={reference?.revisionLabel ? `历史 · ${reference.revisionLabel}` : '参考模型'}/>}<div className="canvas-meta">{demo ? '交互示例 · 非 CAD 验证结果' : `${/\.(zip|scadpkg)$/i.test(asset.name) ? scenePackage ? '场景包（已校验）' : '归档预览' : /\.(step|stp)$/i.test(asset.name) ? 'STEP' : isAssembly ? '装配' : '网格预览'} · ${meshes.length} 个网格 · ${Math.round(meshes.reduce((sum, m) => sum + m.triangles, 0)).toLocaleString()} 三角面`}</div>{options.section < 100 && <div className="section-control"><Scissors size={14}/><span>Z 剖切</span><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X size={13}/></button></div>}</div>
       {project && asset && isAssembly && <aside className="assembly-sidebar" aria-label="装配组件" hidden={!assemblyOpen}><AssemblyPanel key={project.id} projectId={project.id} parts={parts} revision={asset.modified} close={() => setAssemblyOpen(false)}/></aside>}
       </div>
+      <div className="model-overlay" ref={setOverlay}/>
+      {(building || sourceDirty || busy) && <div className="edit-progress" role="status">{(building || busy) && <LoaderCircle className="spin" size={14}/>}{building || (sourceDirty ? '编辑中 · 未保存' : '正在处理')}　{sourcePath || currentPart.name}</div>}
       </> },
       { id: 'files', title: '文件', purpose: '项目工作区里的模型、源码、导入与结果文件', target: `${files.length} 个`, body: <div className="files-dock">{files.length === 0 ? <div className="files-empty"><div className="file-empty-icon"><FilePlus2 size={23}/></div><div><strong>让想法成为第一个文件</strong><p>导入 STEP、GLB、STL、OBJ 或 CATIA（CATPart / CATProduct），或向 Agent 描述你的设计。</p></div><button className="button" onClick={() => upload.current?.click()}><Plus size={13}/>导入文件</button></div> : <FilePanel projectId={project!.id} files={files} activePath={asset?.path} openModel={setAsset} openSource={file => void openSource(file)} setReference={file => { setReference(file); setComparison(true); }} onConverted={async c => { const list = await api.files(project!.id); setFiles(list); const f = c.step && list.find(x => x.path === c.step); if (f) setAsset(f); }}/>}</div> },
-      { id: 'editor', title: '源码', purpose: '编辑生成模型的 Python 源码；点「构建」后查看器显示新模型', target: <span title={sourcePath}>{sourcePath || '未打开源码'}</span>, status: !sourcePath ? undefined : building ? `${building}…` : sourceDirty ? '未保存' : linkedSource?.source !== sourcePath ? '已保存' : sourceMatches === false ? '已在生成模型后修改' : '生成当前模型', body: <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embedding.nativeHarness ? embeddedTheme : undefined} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div> },
-      { id: 'properties', title: '属性', purpose: '查看选中部件或面的几何属性', target: selection?.name, body: <div className="properties-dock"><SelectionProperties selection={selection} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}/></div> },
+      { id: 'editor', title: '源码', purpose: '编辑生成模型的 Python 源码；点「构建」后查看器显示新模型', target: <span title={sourcePath}>{sourcePath || '未打开源码'}</span>, status: !sourcePath ? undefined : building ? `${building}…` : sourceDirty ? '未保存' : !linkedSource?.hash || linkedSource.source !== sourcePath ? '已保存' : sourceMatches === false ? '已在生成模型后修改' : '生成当前模型', body: <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embedding.nativeHarness ? embeddedTheme : undefined} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div> },
+      { id: 'properties', title: '检查器', purpose: '查看选择、发布特征和检查依据', target: selection?.name ?? currentPart.name, body: <div className="properties-dock">
+        {selection && <SelectionProperties selection={selection} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}/>}
+        {project && <PartInspector key={project.partId ?? project.id} project={project} files={files} path={asset?.path}
+          overlay={layout.floating && !comparison ? overlay : null} meshes={meshes} select={id => view.current?.select(id)}
+          part={parts.find(p => p.id === project.id)} assembly={() => void openAssembly()} hasAssembly={hasAssembly}
+          hash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined}
+          blocked={busy || !!unsavedWork() || !!building}
+          inspect={() => { setGeometryTab('cad'); setDialog('measurements'); }}
+          tree={() => setDialog('resources')} analyze={openWorkspace}
+          compare={(revision, path, label) => {
+            setReference({ revision, path, revisionLabel: label, name: path.split('/').pop()!, kind: 'model', category: 'cad', size: 0, modified: 0, detail: label });
+            setComparison(true);
+          }}
+          restored={() => {
+            if (currentProject.current !== project.id) return;
+            refreshParts.current(); void refreshFiles(project.id); setSelection(null);
+            notify('已恢复为新修订，已打开的源码需重新载入后编辑');
+          }}/>}
+      </div> },
       ]}/>
       </section>
+      <div className={analysis ? 'analysis-card' : 'studio-secondary'} data-expanded={expandedAnalysis || undefined} hidden={workspaceMode === 'model'}>
+        {analysis && <header className="analysis-heading">
+          {workspaceMode === 'thermal' ? <Thermometer size={16}/> : <FlaskConical size={16}/>}
+          <strong>{workspaceTitle}</strong>
+          <span title={modelSource?.path}>{modelSource?.name}</span>
+          <button className="icon-button" aria-label={expandedAnalysis ? '还原分析卡片' : '展开分析卡片'} onClick={() => setExpandedAnalysis(!expandedAnalysis)}>{expandedAnalysis ? <Columns2 size={15}/> : <Maximize size={15}/>}</button>
+          <button className="icon-button" aria-label="关闭分析卡片" onClick={() => openWorkspace('model')}><X size={16}/></button>
+        </header>}
+        {workspaceMode === 'parametric' && modelSource && <div className="embedded-selection-context"><Box size={13}/><span title={modelSource.path}>当前模型：{modelSource.name} · {originLabels[modelSource.origin]}</span><button className="text-button" onClick={() => openWorkspace('model')}>切换</button></div>}
       {project && visited.includes('parametric') && <section className="workspace-content parametric-workspace" hidden={workspaceMode !== 'parametric'} aria-label="参数工作区"><ParametricPanel active={workspaceMode === 'parametric'} key={project.id} projectId={project.id} model={modelSource} convert={embedding.enabled ? convertModel : undefined} changed={() => refreshFiles(project.id)} open={path => { showPreview(project.id, path); setComparison(false); openWorkspace('model'); }} simulate={source => { setStructuralSource(source); setStructuralSourceRequest(n => n + 1); void refreshFiles(project.id); setDialog('structural'); }} describe={embedding.enabled ? describePart : undefined} importModel={() => { openWorkspace('model'); upload.current?.click(); }}/></section>}
       {project && visited.includes('structural') && <section className="workspace-content" hidden={workspaceMode !== 'structural'} aria-label="结构仿真工作区"><StructuralPanel active={workspaceMode === 'structural'} key={project.id} projectId={project.id} partName={currentPart.name} initialSource={structuralSource} sourceRequest={structuralSourceRequest} currentModel={model && simulationInput(model.path, files, /\.(step|stp)$/i)} files={files}/></section>}
       {project && visited.includes('thermal') && <section className="workspace-content" hidden={workspaceMode !== 'thermal'} aria-label="热仿真工作区"><ThermalPanel active={workspaceMode === 'thermal'} key={project.id} projectId={project.id} partName={currentPart.name} files={files} currentModel={model && simulationInput(model.path, files, /\.(step|stp|stl)$/i)} busy={busy} unsaved={thermalUnsaved} changed={() => refreshFiles(project.id)} feedback={text => { if (appendConversationContext(text)) notify('分析反馈已加入对话草稿'); }}/></section>}
+      </div>
+      </div>
     </main>
     <footer className="statusbar"><span><span className="status-dot"/>{busy ? 'Agent 运行中' : '工作空间就绪'}</span><span>{demo ? '示例视图' : '模型文件'}<i/>旋转：左键拖动<i/>缩放：滚轮</span><span className="status-right">LOCAL<i/>CAStudio</span></footer>
     <input ref={upload} type="file" hidden accept=".glb,.gltf,.stl,.obj,.step,.stp,.CATPart,.CATProduct,.zip,.scadpkg,.py,.json,.png,.jpg,.jpeg,.webp" onChange={e => { if (e.target.files?.[0]) void doUpload(e.target.files[0]); e.target.value = ''; }}/>
