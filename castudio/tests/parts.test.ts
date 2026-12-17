@@ -332,3 +332,17 @@ test('deleting a part moves only its folder and record to trash, where it can be
     assert.equal((await new History(f.store).list(a.id)).length, 1);
   } finally { await f.cleanup(); }
 });
+
+test('the root part goes by its published model until another part has that name', async () => {
+  const f = await appFixture();
+  try {
+    const { id } = await f.store.createProject('支架'), history = new History(f.store);
+    const names = async () => (await (await f.send(id + '/parts', 'GET')).json()).map((p: { name: string }) => p.name);
+    assert.deepEqual(await names(), ['默认零件']);
+    await fs.writeFile(path.join(f.store.workspace(id), 'PLATE.py'), 'source');
+    await history.publish(id, { requestId: 'first', archive: 'builds/test', primarySource: 'PLATE.py', sources: ['PLATE.py'] }, new Map([['PLATE.step', Buffer.from('new')]]), null);
+    assert.deepEqual(await names(), ['PLATE']);
+    await f.store.createPart(id, 'plate');
+    assert.deepEqual(await names(), ['默认零件', 'plate']);
+  } finally { await f.cleanup(); }
+});

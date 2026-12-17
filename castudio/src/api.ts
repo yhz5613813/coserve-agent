@@ -67,12 +67,7 @@ export const api = {
   buildFileUrl: (id: string, run: string, file: string) => `api/projects/${id}/builds/${run}/file?path=${encodeURIComponent(file)}`,
   projects: () => request<Project[]>('api/projects'),
   createProject: (name: string) => request<Project>('api/projects', json('POST', { name })),
-  /** The default part has no stored name, so it carries the name of its published model. */
-  parts: (id: string) => request<Part[]>(`api/projects/${id}/parts`).then(list => list.map(part => {
-    const model = part.slug === 'default' ? part.formats?.find(f => /\.(step|stp|glb|stl|obj)$/i.test(f)) : undefined;
-    const name = model?.split('/').pop()!.replace(/\.[^.]+$/, '');
-    return name && !list.some(other => other !== part && other.name === name) ? { ...part, name } : part;
-  })),
+  parts: (id: string) => request<Part[]>(`api/projects/${id}/parts`),
   createPart: (id: string, name: string) => request<Part>(`api/projects/${id}/parts`, json('POST', { name })),
   renamePart: (id: string, slug: string, name: string) => request<Part>(`api/projects/${id}/parts/${encodeURIComponent(slug)}`, json('PATCH', { name })),
   deletePart: (id: string, slug: string) => request<{ deleted: true; id: string; trash: string }>(`api/projects/${id}/parts/${encodeURIComponent(slug)}`, json('DELETE', {})),

@@ -242,7 +242,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
       </div>}
       <fieldset className="ui-stack" disabled={locked||!loaded}>
         {models.length?<label className="ui-field">模型<select aria-label="热仿真模型" value={source} onChange={event=>{setSource(event.target.value);setSurface(null);setInspection(null);setTool('orbit');}}><option value="">选择 STEP/STL</option>{models.map(file=><option key={file.path} value={file.path} title={file.path}>{fileLabel(file)}</option>)}</select></label>
-        :<Empty icon={<Box size={20}/>} text="项目里还没有 STEP 或 STL 模型。在「模型」页导入，或在「参数」页发布。"/>}
+        :<Empty icon={<Box size={20}/>} text="项目里还没有 STEP 或 STL 模型。请先导入模型，或在「参数」中打开参数程序并发布。"/>}
         {models.length>0&&!source&&currentModel!==undefined&&!models.some(file=>file.path===currentModel)&&<p className="ui-hint warn" role="status">当前模型 {currentModel.split('/').pop()} 不是 STEP 或 STL，热仿真需要其中一种，请选择其他模型。</p>}
         {/\.stl$/i.test(source)&&<label className="ui-field">STL 长度单位<select value={units} onChange={event=>{setUnits(event.target.value);setSurface(null);setInspection(null);}}><option value="mm">毫米</option><option value="cm">厘米</option><option value="m">米</option></select></label>}
       </fieldset>

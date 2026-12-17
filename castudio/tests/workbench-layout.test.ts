@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stageRoom, initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
+import { sizeText, stageRoom, initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
 
 test('work starts on the model with the studio card open and no drawer', () => {
   assert.deepEqual(initialLayout, { card: true, drawer: null });
@@ -31,4 +31,9 @@ test('a drawer and the card share the canvas only when 320 px stay free between 
   assert.equal(stageRoom(1179), 'narrow');
   assert.equal(stageRoom(1180), 'medium');
   assert.equal(stageRoom(1420), 'wide');
+});
+
+test('a size measured on a curved preview mesh is rounded and marked as approximate', () => {
+  assert.equal(sizeText([150, 104, 40.5]), '150 × 104 × 40.5 mm');
+  assert.equal(sizeText([919.7407, 919.87, 1360.8688]), '约 920 × 920 × 1361 mm');
 });

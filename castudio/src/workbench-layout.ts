@@ -7,6 +7,12 @@ export type StageLayout = { card: boolean; drawer: Drawer | null };
 /** Work starts on the model with the studio card open. */
 export const initialLayout: StageLayout = { card: true, drawer: null };
 
+/** Overall size for the card header. The preview mesh cuts curved faces short, so a size that is no plain tenth of a millimetre is rounded and marked 约. */
+export function sizeText(size: number[]): string {
+  const exact = size.every(value => Math.abs(value * 10 - Math.round(value * 10)) < 0.01);
+  return `${exact ? '' : '约 '}${size.map(value => String(Number(value.toFixed(exact || value < 100 ? 1 : 0)))).join(' × ')} mm`;
+}
+
 /** `wide` holds a drawer, 320 px of canvas and the studio card side by side; `medium` does so except with the wider parameter program. */
 export type StageRoom = 'narrow' | 'medium' | 'wide';
 export const stageRoom = (width: number): StageRoom => width < 1180 ? 'narrow' : width < 1420 ? 'medium' : 'wide';

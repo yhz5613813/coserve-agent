@@ -37,7 +37,7 @@ import { FilePanel, fileLabel, uploadNotice, uploadOpenPath } from './components
 import { ExportMenu } from './components/ExportMenu';
 import { Popover, PopoverItem } from './components/Popover';
 import { currentModel, modelOrigin, simulationInput } from './components/model-origin';
-import { initialLayout, setPanel, sourceLinkFor, stageRoom, type StageRoom } from './workbench-layout';
+import { initialLayout, setPanel, sizeText, sourceLinkFor, stageRoom, type StageRoom } from './workbench-layout';
 
 const initialOptions: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 function ToolButton({ label, active, onClick, children }: { label: string; active?: boolean; onClick: () => void; children: React.ReactNode }) { return <button className={`tool-button ${active ? 'active' : ''}`} title={label} aria-label={label} aria-pressed={active} onClick={onClick}>{children}</button>; }
@@ -520,7 +520,7 @@ export default function App() {
   /** 让 Agent 转为参数化: asks for the current model rewritten as the part's parametric notebook. */
   const convertModel = () => {
     if (!modelSource) return '';
-    appendConversationContext(`请把零件「${currentPart.name}」的当前模型 ${modelSource.path} 改写为参数化 CadFlow 程序（参数化 notebook）：几何与该模型一致，把主要尺寸设为命名参数，完成后告诉我在「参数」页发布。`);
+    appendConversationContext(`请把零件「${currentPart.name}」的当前模型 ${modelSource.path} 改写为参数化 CadFlow 程序（参数化 notebook）：几何与该模型一致，把主要尺寸设为命名参数，完成后告诉我在「参数」中打开参数程序并发布。`);
     return '已写入对话输入框，确认后发送。';
   };
   viewportLive.current = { workspace: workspaceMode, modelPath: asset?.path ?? null, demo, preview, previewCurrent: preview?.url === modelUrl, meshes, selection, options, part: currentPart };
@@ -773,7 +773,7 @@ export default function App() {
         <header>
           {cardView !== 'inspector' && layout.card ? <button className="icon-button" aria-label="返回设计工作室" onClick={() => { if (analysis) openWorkspace('model'); else setAssemblyOpen(false); }}><ArrowLeft/></button>
             : <button className="icon-button" aria-label={layout.card ? '收起设计工作室' : '展开设计工作室'} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>}
-          <strong>{cardOpen && cardView === 'inspector' ? <>{currentPart.name} · {cardTitle}</> : cardTitle}{cardOpen && cardView === 'inspector' && size && <small>{size.map(value => String(Number(value.toPrecision(5)))).join(' × ')} mm</small>}</strong>
+          <strong>{cardOpen && cardView === 'inspector' ? <>{currentPart.name} · {cardTitle}</> : cardTitle}{cardOpen && cardView === 'inspector' && size && <small>{sizeText(size)}</small>}</strong>
           <span className="card-status" ref={setStatus} hidden={!analysis}/>
           <button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', drawer === 'files' ? 'collapse' : 'expand')}><FolderOpen/></button>
           <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={showSource}><Code2/></button>

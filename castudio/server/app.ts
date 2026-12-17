@@ -123,6 +123,11 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const structuralState = structuralRun && ['queued', 'running'].includes(structuralRun.state) && !structural.running(structuralRun.id) ? 'interrupted' : structuralRun?.state;
     return { ...part, updatedAt, published, currentRevision: current?.id, primarySource: current?.primarySource, formats: current?.formats, structural: runStatus(structuralState), thermal: runStatus(thermalRun?.state) };
   };
+  /** The root part has no stored name: it goes by its published model, unless another part already has that name. */
+  const listParts = async (rootId: string) => (await Promise.all((await store.parts(rootId)).map(partStatus))).map((part, _, parts) => {
+    const model = part.slug === 'default' ? part.formats?.find(file => /\.(step|stp|glb|stl|obj)$/i.test(file)) : undefined, name = model && path.parse(model).name;
+    return name && !parts.some(other => other.slug !== 'default' && other.name.toLowerCase() === name.toLowerCase()) ? { ...part, name } : part;
+  });
   app.get('/api/projects/:id/measurements', async (req, res) => res.json(await measurements.read(req.params.id)));
   app.post('/api/projects/:id/measurements', async (req, res) => {
     const value = await measurements.change(req.params.id, req.body.etag, { add: req.body.measurement });
@@ -231,7 +236,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     partsChanged(id); events.emit(id, 'artifacts_changed', {}); events.emit(id, 'history_changed', {});
     res.json(restored);
   });
-  app.get('/api/projects/:id/parts', async (req, res) => res.json(await Promise.all((await store.parts(req.params.id)).map(partStatus))));
+  app.get('/api/projects/:id/parts', async (req, res) => res.json(await listParts(req.params.id)));
   // Host choices live with project metadata, outside the editable workspace.
   app.post('/api/projects/:id/target', async (req, res) => {
     const { sessionId, partId, part, revision } = req.body;
@@ -262,10 +267,9 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     await store.project(req.params.id);
     const binding = await jsonRead<Binding | null>(targetPath(store, req.params.id, req.query.client), null);
     if (!binding) return res.json(null);
-    const row = (await store.parts(req.params.id)).find(p => p.partId === binding.partId);
-    if (!row) throw new HttpError(409, '原零件已失效，请重新选择');
-    const target = await partStatus(row);
-    const windows = draftWindows(row.partId);
+    const target = (await listParts(req.params.id)).find(p => p.partId === binding.partId);
+    if (!target) throw new HttpError(409, '原零件已失效，请重新选择');
+    const windows = draftWindows(target.partId);
     res.json({ ...target, revision: target.currentRevision ?? null, dirty: windows.length > 0, draftWindows: windows,
       relationVersion: binding.relationVersion ?? 0, relations: binding.relations });
   });
