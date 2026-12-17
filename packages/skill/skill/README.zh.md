@@ -88,6 +88,8 @@ Skill 摘要保留胜出提供方可选的指令文件 `path`，供提供文件�
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口、`SkillRegistry` 服务、候选项与定义验证、共享的面向模型渲染 |
+| [`src/document.ts`](src/document.ts) | `parseSkillDocument`：skill-filesystem 与 skill-manager 共用的 `SKILL.md` frontmatter 解析器 |
+| [`src/name.ts`](src/name.ts) | `isSkillName`：kebab-case 的 skill 名称规则 |
 
 ### 目录收集
 

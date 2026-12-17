@@ -177,7 +177,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it.each([false, true])('starts welcome onboarding without carrying update focus into login or skip (Windows update=%s)', async (updated) => {
+it.each([false, true])('asks only for a model API key at startup and keeps update focus out of a later login or skip (Windows update=%s)', async (updated) => {
   vi.resetModules()
   vi.clearAllMocks()
   state.preference = 'zh'
@@ -198,9 +198,7 @@ it.each([false, true])('starts welcome onboarding without carrying update focus 
   vi.stubEnv('DSH_DESKTOP_MANDATORY_UPDATE_CONFIG', undefined)
   vi.stubEnv('DSH_DESKTOP_UPDATE_JOURNAL_DIR', undefined)
   const reading = Promise.withResolvers<undefined>()
-  const loading = Promise.withResolvers<undefined>()
   state.beforeRead.mockReturnValueOnce(reading.promise)
-  state.beforeWelcome.mockReturnValueOnce(loading.promise)
   const activate = () => {
     state.appListeners.get('second-instance')!()
     state.appListeners.get('open-url')!({ preventDefault: vi.fn() }, 'dsh://open')
@@ -210,19 +208,23 @@ it.each([false, true])('starts welcome onboarding without carrying update focus 
   try {
     activate()
     expect(state.showWorkspace).not.toHaveBeenCalled()
-    reading.resolve(undefined)
-    await vi.waitFor(() => { expect(state.beforeWelcome).toHaveBeenCalledOnce() })
-    activate()
-    expect(state.showWorkspace).not.toHaveBeenCalled()
   } finally {
     reading.resolve(undefined)
-    loading.resolve(undefined)
   }
-  await vi.waitFor(() => { expect(state.operations).toBeDefined() })
+  // Without a key the workspace opens directly under the model API setup; no welcome page precedes it.
+  await vi.waitFor(() => { expect(state.setupParent).toBeDefined() })
+  expect(state.beforeWelcome).not.toHaveBeenCalled()
   expect(state.startHost).toHaveBeenCalledOnce()
   expect(state.loadWorkspace).toHaveBeenCalledExactlyOnceWith('dsh-app://app/')
-  expect(state.showWorkspace).not.toHaveBeenCalled()
+  expect(state.showWorkspace).toHaveBeenCalledOnce()
+  const signedOut: AccountView = { status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } }
+  state.accountListener!({ ...signedOut, status: 'credential-stored' })
+  state.accountListener!(signedOut)
+  await vi.waitFor(() => { expect(state.operations).toBeDefined() })
   state.loadWorkspace.mockClear()
+  state.showWorkspace.mockClear()
+  state.moveTopWorkspace.mockClear()
+  state.focusWorkspace.mockClear()
   expect(state.welcomeLocale).toMatchObject({ id: 'zh-CN' })
   expect(await state.operations!.takeNotice()).toBeUndefined()
   expect(state.dialogLocale!().id).toBe('zh-CN')
@@ -241,8 +243,6 @@ it.each([false, true])('starts welcome onboarding without carrying update focus 
   await expect(state.operations!.copySignInLink(attemptId)).rejects.toThrow('login link is unavailable')
   expect(state.copy).toHaveBeenCalledTimes(2)
   await state.operations!.skip()
-  // The first dismissal of welcome opens the one-time model API setup over the workspace.
-  await vi.waitFor(() => { expect(state.setupParent).toBeDefined() })
   expect(state.loadWorkspace).not.toHaveBeenCalled()
   expect(state.showWorkspace).toHaveBeenCalledOnce()
   expect(state.moveTopWorkspace).not.toHaveBeenCalled()

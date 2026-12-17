@@ -110,7 +110,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-On each turn whose CAStudio state changed, one source-tagged context message with the header and body below. `<project-list>` is one `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.agents/skills/castudio/SKILL.md` line per project, sorted by id and capped at `maxProjects`. The guide path uses backslashes when `<path>` contains backslashes and no forward slash, and forward slashes otherwise. `<workbench-list>` appears only while at least one workbench viewport is connected; each entry carries a `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it` line, where `<location>` is the workspace root for part `default` (also assumed when the page reports no part) and `parts/<slug>/ under the workspace root` otherwise, and a `Meshes: <n> total` line counting the viewport's meshes. A part switch changes the stable state and re-injects the reading.
+On each turn whose CAStudio state changed, one source-tagged context message with the header and body below. `<project-list>` is one `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.coserve/skills/castudio/SKILL.md` line per project, sorted by id and capped at `maxProjects`. The guide path uses backslashes when `<path>` contains backslashes and no forward slash, and forward slashes otherwise. `<workbench-list>` appears only while at least one workbench viewport is connected; each entry carries a `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it` line, where `<location>` is the workspace root for part `default` (also assumed when the page reports no part) and `parts/<slug>/ under the workspace root` otherwise, and a `Meshes: <n> total` line counting the viewport's meshes. A part switch changes the stable state and re-injects the reading.
 
 ##### Changed-turn reading
 
@@ -118,7 +118,7 @@ On each turn whose CAStudio state changed, one source-tagged context message wit
 CAStudio CAD service (turn <turn>):
 A local CAStudio CAD service is running at <origin>. It manages these CAD projects:
 <project-list>
-Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
+Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
 
 The user currently has these CAD workbenches open:
 <workbench-list>

@@ -8,7 +8,7 @@ import { Store, jsonRead } from './storage.js';
 const resources = fileURLToPath(new URL('../resources/', import.meta.url));
 const marker = '<!-- coserve-dsh-workspace -->';
 const platformNoteMarker = '<!-- coserve-platform-note -->';
-const agentsBlock = 'This is a CoServe AI CAD project. Before CAD, parametric editing, build or simulation tasks, read .agents/skills/castudio/SKILL.md first, then the relevant bundled engineering skill (cadflow, structural-sim, thermal-sim, heatsink-optimization). A project may hold several parts: files of part <slug> live in parts/<slug>/, part default is the project root; the castudio skill explains how to address a part. Use the configured runtime and existing project services. DSH is the sole conversation and tool-execution harness.';
+const agentsBlock = 'This is a CoServe AI CAD project. Before CAD, parametric editing, build or simulation tasks, read .coserve/skills/castudio/SKILL.md first, then the relevant bundled engineering skill (cadflow, structural-sim, thermal-sim, heatsink-optimization). A project may hold several parts: files of part <slug> live in parts/<slug>/, part default is the project root; the castudio skill explains how to address a part. Use the configured runtime and existing project services. DSH is the sole conversation and tool-execution harness.';
 // The bundled upstream cadflow skill documents PyPI installs for Linux/macOS;
 // they cannot run here. Windows parametric CAD instead uses the official
 // cadflow wheel CAStudio ships — native cadflow_core backend + OCCT — already
@@ -16,11 +16,31 @@ const agentsBlock = 'This is a CoServe AI CAD project. Before CAD, parametric ed
 // annotate only the per-project copy, right after its frontmatter.
 const cadflowPlatformNote = `\n${platformNoteMarker}\n> **Platform note (CoServe AI):** This skill's PyPI install steps target upstream CadFlow on Linux/macOS and do not apply on Windows. CAStudio ships an official \`cadflow\` wheel — the native \`cadflow_core\` C++ backend plus OCCT 7.9.3 — already installed in the parametric environment, so you never install it yourself. Write CadFlow Python through the parametric cell API described in the \`castudio\` skill: native \`cad.Model()\` features and the recorded-graph \`make_*_r*\` operators are both available inside cells.\n`;
 
-/** Prepare CAD project instructions for DSH's existing filesystem and skill tools. */
+/**
+ * Moves the skills an earlier build prepared in `.claude/skills` to `.coserve/skills`, the project skill root DSH
+ * reads. A link there (made by an earlier engine) is not a folder to move.
+ */
+async function moveLegacySkills(workspacePath: string, skillRoot: string): Promise<void> {
+  const legacy = path.join(workspacePath, '.claude', 'skills');
+  let found;
+  try { found = await fs.lstat(legacy); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return; }
+  if (!found.isDirectory()) return;
+  await fs.mkdir(skillRoot, { recursive: true });
+  for (const name of await fs.readdir(legacy)) {
+    const destination = path.join(skillRoot, name);
+    if (await fs.access(destination).then(() => true, () => false)) throw new Error(`项目技能 ${name} 同时存在于 .claude/skills 和 .coserve/skills，请合并后重试`);
+    await fs.rename(path.join(legacy, name), destination);
+  }
+  await fs.rmdir(legacy);
+}
+
+/** Prepare CAD project instructions (`CLAUDE.md`, which DSH reads beside `AGENTS.md`) and skills (`.coserve/skills`, DSH's project skill root) for the project workspace. */
 export async function prepareDshWorkspace(store: Store, id: string, plugins = new Plugins(store.root)) {
   const project = await store.project(id);
   const workspacePath = store.workspace(id);
-  const skillRoot = path.join(workspacePath, '.agents', 'skills');
+  const skillRoot = path.join(workspacePath, '.coserve', 'skills');
+  await moveLegacySkills(workspacePath, skillRoot);
   await fs.mkdir(skillRoot, { recursive: true });
   for (const name of ['cadflow', 'thermal-sim', 'structural-sim', 'heatsink-optimization']) {
     const destination = path.join(skillRoot, name);
@@ -82,7 +102,7 @@ The thermal workbench also has a visual case editor. Preserve its separate case.
 
 ## Simulation-driven heatsink optimization
 
-For autonomous heatsink redesign, read \`.agents/skills/heatsink-optimization/SKILL.md\` and use the scoped cad_part actions below. The task service freezes physics, checks geometry, rebinds selections and controls GPU solves. Its design children receive the packaged skill automatically.
+For autonomous heatsink redesign, read \`.coserve/skills/heatsink-optimization/SKILL.md\` and use the scoped cad_part actions below. The task service freezes physics, checks geometry, rebinds selections and controls GPU solves. Its design children receive the packaged skill automatically.
 
 ## Complete design → simulation → redesign → delivery
 
@@ -96,6 +116,15 @@ Use this continuation when the user asks for the complete loop or autonomous fee
 
 Report separately: whether CAD construction and GPU solves completed; whether feedback produced valid alternative designs; whether paired fine-mesh verification confirmed cooling; and where the complete design/report package can be downloaded. Editable design means Gmsh Python source plus STEP, not a proprietary CAD feature tree or production tolerance drawings. Actual manufacturing and airflow claims need their own evidence. The existing “将结果加入设计对话” action remains an unsent draft and must not be described as automatic execution.
 
+## Smooth visible surfaces and reflection quality
+
+For new styled surfaces, smooth highlights, zebra quality or G2 continuity, use the native CadFlow script path below in preference to the default notebook. Keep dimensioned constant-radius fillets, sharp edges and mating faces as specified: a G2 setback is not a constant radius. Preserve existing notebooks and their materials. Do not substitute a native shape for a recorded graph body.
+
+1. Use the configured CAD Python to check for \`cad.Model.smooth_fillet\` and \`cad.Model.blend_surface\`; version 0.2.0 alone cannot distinguish the old kernel. Report missing capabilities instead of silently substituting G1.
+2. In a project Python file use \`import cadflow as cad\` and \`with cad.Model() as model:\`. Select the required edges on the current shape. For styled rounds use \`model.smooth_fillet(shape, setback, edges, continuity="G2")\` (omit edges only to round every edge). Between two supports use \`model.blend_surface(face_a, edge_a, face_b, edge_b, continuity="G2")\`. Do not round intentional creases or change dimensions to hide a failed blend.
+3. Check the intended seams in \`shape.continuity()["edges"]\` or \`blend.continuity_with(support)["edges"]\` on both sides. Require nonempty measurements, G2 on the targeted boundaries and no errors in \`shape.surface_quality()["issues"]\`. Inspect zebra lines for kinks or waviness with \`cad.surface_analysis.render_png(shape.curvature_mesh(0.01), "zebra.png", mode="zebra")\` after importing the submodule. Stripes themselves are expected.
+4. Export the validated shape with \`shape.export_step("model.step")\`, reopen with \`model.import_step("model.step")\` and check validity, dimensions and target seams again. Fail the build on an unmet continuity requirement. Use the build and publish endpoints below with \`engine:"cadflow"\` and the saved source text as \`expectedSource\`. Report what was measured and any unsupported transitions. Mesh preview quality alone does not prove continuity.
+
 ## Automatic new solid design through Gmsh/OpenCASCADE
 
 Use the explicit Gmsh build engine below for edits to an existing Gmsh Python source, when the user explicitly asks for Gmsh, or for the complete design → simulation → redesign loop above (its optimizer only redesigns Gmsh builds); other new geometry goes to a parametric notebook (next section). This path uses the installed Gmsh/OpenCASCADE geometry library from Thermal Python and supports automatic publication. It does not require the CadFlow notebook. Keep an existing CadFlow notebook on its own parametric path unless the user explicitly requests conversion. Do not change Windows application control or install substitute DLLs. State which geometry engine was used. If the requested geometry is unsupported, report that limitation rather than replacing it with a simpler shape.
@@ -107,7 +136,7 @@ Use the explicit Gmsh build engine below for edits to an existing Gmsh Python so
 5. Read the thermal-sim skill and \`GET ${service}/api/thermal/schema\`; inspect \`POST ${api}/thermal/inspections\` with \`{source,units:'mm'}\`, poll its GET route to succeeded, and read its \`/surface\`. Use the actual thermal selectors, not CAD preview face IDs. Read schema/reference files before choosing fields. Save \`PUT ${api}/thermal/case\` with the source, units and config; POST \`/thermal\` with the same fields plus inspectionId and surfaceHash from the inspection. The server validates and freezes the actual geometry hash. Device is configured by the host; after success verify \`result.backend.device\` is cuda if GPU was requested.
 6. Poll thermal_status with the run id until completion. Read result, sourceHash, warnings and report files. Explain geometry checks, solver/device, frame count and temperature extrema from the saved result. Preserve prior runs. Never report scheduling as completion. Ask for missing physical conditions when they alter the problem.
 
-On Windows the shell may be cmd.exe. Use a saved Python script and the absolute Thermal Python executable for JSON HTTP requests (httpx with trust_env=False), rather than shell-dependent heredocs or guessed system Python. Do not read or print credentials. Inspect installed gmsh function help for uncertain geometry operations.
+On Windows the shell tool runs PowerShell (no \`&&\` in Windows PowerShell 5.1, and \`curl\` is an alias of Invoke-WebRequest, so use Invoke-RestMethod or curl.exe). Use a saved Python script and the absolute Thermal Python executable for JSON HTTP requests (httpx with trust_env=False), rather than shell-dependent heredocs, quoting or a guessed system Python. Do not read or print credentials. Inspect installed gmsh function help for uncertain geometry operations.
 
 ## CadFlow notebook geometry, colour and parameter edits — parametric code API
 
@@ -150,7 +179,7 @@ ${parametric.python ? `The CAD environment is already installed (Parametric CAD 
 
 ## Inspecting and operating the workbench — view only
 
-The \`cad_workbench\` tool inspects and operates the live 3D workbench the user has open: read state, select parts or faces, move the camera, toggle visibility and display options, switch workbench tabs, open a model file or switch part, expand or collapse a workbench panel, and save viewport snapshots as PNG files. It changes the view only — geometry, colour, material and parameter edits go through the parametric code API above, never through the workbench tool. Agents without the tool can call the same operations over \`GET/POST ${api}/viewport/state|command\` (actions: fit, select, select_face, visible, options, workspace, snapshot, open, panel); snapshot PNGs land in the project's \`artifacts/viewport/\` and are readable with \`read_image\`. \`connected:false\` means no workbench tab is open — ask the user to open the CAD workbench.
+The \`cad_workbench\` tool inspects and operates the live 3D workbench the user has open: read state, select parts or faces, move the camera, toggle visibility and display options, switch workbench tabs, open a model file or switch part, expand or collapse a workbench panel, and save viewport snapshots as PNG files. It changes the view only — geometry, colour, material and parameter edits go through the parametric code API above, never through the workbench tool. Agents without the tool can call the same operations over \`GET/POST ${api}/viewport/state|command\` (actions: fit, select, select_face, visible, options, workspace, snapshot, open, panel); snapshot PNGs land in the project's \`artifacts/viewport/\`; open one with the \`read_image\` tool to see it. \`connected:false\` means no workbench tab is open — ask the user to open the CAD workbench.
 
 ### Parts
 
@@ -162,22 +191,26 @@ One CAD project holds one or more parts. Part \`default\` is the project workspa
 - Read another part's file with \`GET ${api}/parts/<slug>/file?path=<path relative to that part>\` (\`default\` = workspace root). This is read-only: write only inside the current part's folder.
 - An assembly is \`assembly.json\` at a part's folder root: \`{"version":1,"components":[{"id":"base","part":"<slug>","path":"<STEP/GLB/STL path in that part>","name":"底座","position":[x,y,z],"rotation":[rx,ry,rz],"visible":true}]}\` (mm; degrees applied X, Y, Z; \`name\`/\`visible\` optional). \`GET ${api}/assembly\` (part default) or \`${api}--<slug>/assembly\` (part <slug>) returns it with each component's file URL and a \`missing\` reason for unreadable references; \`PUT\` the same URL with \`{"etag":"<etag from GET>","assembly":{...}}\` replaces it (409 when stale or busy). Opening \`assembly.json\` in the viewer shows all components.
 
+A user message can begin with \`<cad-part>{"projectId","part","name","folder"}</cad-part>\`: the part the message is about (\`folder\` is relative to the workspace root); work in that folder and pass \`part\` as \`partSlug\`. A message can also carry viewport selections as \`<cad-selection>{"projectId","part","label","selection":{"meshId","name","file","isDemo","triangle"?,"cadFace":{"id","index"?}?}}</cad-selection>\`; \`selection.file\` is relative to the part named by \`part\`.
+
 Viewport selections inserted in the conversation are preview context. Only cadFace explicitly identifies an imported STEP face; a triangle index is a mesh index, not BREP topology. A selection marked isDemo is a UI sample. Verify the actual source and geometry before editing or analysis.
 
 ## Other project services
 
 - Plain builds with omitted engine use the Python configured at \`GET /api/runtime\`; explicit \`engine: 'gmsh'\` uses the absolute executable from \`GET /api/thermal/runtime\`. Both use the same source snapshots, artifact verification and publish API.
-- Structural simulation: read \`.agents/skills/structural-sim/SKILL.md\` and inspect \`GET ${api}/structural\`. Inspect the STEP faces before submitting a solid_static case.
-- Thermal simulation: read \`.agents/skills/thermal-sim/SKILL.md\`; its runtime is configured at \`GET /api/thermal/runtime\`.
+- Structural simulation: read \`.coserve/skills/structural-sim/SKILL.md\` and inspect \`GET ${api}/structural\`. Inspect the STEP faces before submitting a solid_static case.
+- Thermal simulation: read \`.coserve/skills/thermal-sim/SKILL.md\`; its runtime is configured at \`GET /api/thermal/runtime\`.
 - Model files, build history, measurements and reviews use the project API under \`${api}\`.
 
 The bundled \`cadflow\` skill documents the CadFlow Python modelling API. The parametric editor runs the official CadFlow engine — the native \`cadflow_core\` C++ backend with OCCT 7.9.3 on Windows — so cells can use native \`cad.Model()\` features as well as the recorded-graph \`make_*_r*\` operators for parts and materials. CadFlow notebook edits use the parametric code API above; publication with an open editor remains a user action in the modelling panel. This restriction does not apply to the explicit Gmsh plain-build workflow.
 
 Keep generated files in this project. Export STEP plus GLB or STL for preview. Never report a model or solver result before checking the actual files and output.
+
+Hand the user the files they asked for with the \`present\` tool once they exist in the project (a report PDF, an exported model, an image, a ZIP): it shows a card that opens in the Sidebar. A path or a URL in the reply is not delivery. Download a report or archive from a service URL into the project first, then present the saved file.
 `;
   await fs.mkdir(path.join(skillRoot, 'castudio'), { recursive: true });
   await fs.writeFile(path.join(skillRoot, 'castudio', 'SKILL.md'), skill);
-  const instructions = path.join(workspacePath, 'AGENTS.md');
+  const instructions = path.join(workspacePath, 'CLAUDE.md');
   let existing = '';
   try { existing = await fs.readFile(instructions, 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -198,12 +231,13 @@ Keep generated files in this project. Export STEP plus GLB or STL for preview. N
   return { ...project, workspacePath };
 }
 
-/** Re-prepares every project whose workspace already has the castudio skill, so its example service URL names the current port. Returns the ids refreshed. */
+/** Re-prepares every project whose workspace already has the castudio skill, in either skills folder, so its example service URL names the current port. Returns the ids refreshed. */
 export async function refreshDshGuides(store: Store, plugins = new Plugins(store.root)): Promise<string[]> {
   const refreshed: string[] = [];
   for (const project of await store.records()) {
-    const guide = path.join(store.workspace(project.id), '.agents', 'skills', 'castudio', 'SKILL.md');
-    if (!await fs.access(guide).then(() => true, () => false)) continue;
+    const workspace = store.workspace(project.id);
+    const guides = ['.coserve', '.claude'].map(folder => path.join(workspace, folder, 'skills', 'castudio', 'SKILL.md'));
+    if (!(await Promise.all(guides.map(guide => fs.access(guide).then(() => true, () => false)))).some(Boolean)) continue;
     await prepareDshWorkspace(store, project.id, plugins); refreshed.push(project.id);
   }
   return refreshed;

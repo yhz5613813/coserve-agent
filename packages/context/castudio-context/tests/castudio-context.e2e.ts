@@ -76,7 +76,7 @@ describe('castudio-context through the production headless profile', () => {
     // Each project carries its absolute castudio skill path plus the parametric
     // environment status line.
     expect(contextText).toContain(
-      'CAD skill guide: D:\\studio\\projects\\fixture-project\\workspace\\.agents\\skills\\castudio\\SKILL.md')
+      'CAD skill guide: D:\\studio\\projects\\fixture-project\\workspace\\.coserve\\skills\\castudio\\SKILL.md')
     expect(contextText).toContain('The parametric CAD environment is configured')
     // The connected workbench summary rides in the same durable reading.
     expect(contextText).toContain('The user currently has these CAD workbenches open:')

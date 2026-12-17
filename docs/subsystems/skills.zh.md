@@ -236,6 +236,10 @@ interface Config {
 
 `SkillListRequest` 通过 `sessionId` 指定一个 Session；`SkillListValue` 返回允许用户调用的条目，其中包含名称、描述、可选使用提示与模型调用可用性。`SessionSkillCatalog` 在不激活 Agent 的前提下读取 Session cwd 与记录的 preset。live Agent 可以提供其作用域 registry，冷 Session 则使用 preset 的 standing scope。
 
+## 用户 skill 管理
+
+[dsh-skill-manager](../../packages/skill/skill-manager/README.zh.md) 负责写入本地提供方扫描的用户根目录 `<coserveHome>/skills`，它本身不是提供方。其 `skillManager` Remote 的 `listSkills` 返回 `SkillList`；`installSkill` 接收携带文件夹或 ZIP 上传的 `SkillInstallRequest`，返回 `SkillInstallResult`；`removeSkill` 返回 `SkillRemoveResult`。拒绝以结果值表示，错误码是封闭集合。每次变更落地后，它发出携带 `SkillManagerChange` 的 `skill-manager/changed`；提供方的监视器会独立刷新目录。
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -262,6 +266,47 @@ Host service backing `ctx.remote.skills` without activating a cold Agent.
 ```
 
 Source: [`packages/api/session-controller/src/skill-catalog.ts`](../../packages/api/session-controller/src/skill-catalog.ts)
+
+<a id="ctxskillmanager--skillmanager"></a>
+
+### `ctx.skillManager` — `SkillManager`
+
+Owner of the user skill root; one install or removal runs at a time. Remote method names carry the `Skill` suffix because the Client namespace service already owns `install` and `remove` members.
+
+```ts cordis-catalog
+/**
+ * List the direct children of the user skill root that skill discovery reads:
+ * directories, and flat `.md` files, including symbolic links to either.
+ * Dot-prefixed children, such as `.system`, are skipped. Invalid entries are
+ * listed with the reason.
+ * @returns the root path and its entries sorted by name; an absent root lists none.
+ */
+@Remote async listSkills(): Promise<SkillList>
+
+/**
+ * Install one skill from an uploaded ZIP archive or folder. The upload must hold
+ * `SKILL.md` at its root or under its single top-level directory, which is
+ * stripped; the frontmatter `name` names the installation directory. Files are
+ * staged in a fresh directory beside the root and renamed into place; a
+ * replacement moves the old directory aside first and restores it if the
+ * rename fails.
+ * @param request - the upload and whether an installed skill of the same name may be replaced.
+ * @returns the installed skill, or an expected user error with nothing written.
+ */
+@Remote async installSkill(request: SkillInstallRequest): Promise<SkillInstallResult>
+
+/**
+ * Remove one direct child of the user skill root: a skill directory, a flat
+ * `<name>.md` file, or a symbolic link, which is unlinked without touching its
+ * target. The entry is renamed aside first, then deleted without following
+ * symbolic links.
+ * @param entry - a skill name, or a skill name with a `.md` suffix for a flat skill.
+ * @returns success, `UNSAFE_PATH` for a name outside the skill-name rule, or `NOT_FOUND`.
+ */
+@Remote async removeSkill(entry: string): Promise<SkillRemoveResult>
+```
+
+Source: [`packages/skill/skill-manager/src/index.ts`](../../packages/skill/skill-manager/src/index.ts)
 
 <a id="ctxskills--skillregistry"></a>
 
@@ -326,6 +371,27 @@ async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition
 ```
 
 Source: [`packages/skill/skill/src/index.ts`](../../packages/skill/skill/src/index.ts)
+
+<a id="skill-manager-events"></a>
+
+### `skill-manager/*` events
+
+<a id="skill-managerchanged--emit"></a>
+
+#### `skill-manager/changed` — emit
+
+An install or removal committed under the user skill root. Edits made outside the manager announce nothing here.
+
+```ts cordis-catalog
+/**
+ * An install or removal committed under the user skill root. Edits made outside the manager announce nothing here.
+ * @mode emit
+ * @param change - the changed entry and the operation.
+ */
+'skill-manager/changed'(change: SkillManagerChange): void
+```
+
+Source: [`packages/skill/skill-manager/src/types.ts`](../../packages/skill/skill-manager/src/types.ts)
 
 <a id="skills-events"></a>
 

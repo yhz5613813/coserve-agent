@@ -7,12 +7,15 @@ runtime DLL closure, all bundled inside the `cadflow/` package directory.
 
 ## Provenance
 
-- Source: <https://github.com/yhz5613813/CadFlow> `main` @ `43fbac0`
-  (`43fbac0515a560229d700e07281cc5c08c3f9765`).
-- Built with MSVC (Visual Studio 2022 Build Tools) + CMake/Ninja against the
-  conda-forge `occt-7.9.3` SDK.
-- One Windows CMake patch is required and is vendored here as
-  `official-windows.patch` (adds the `WIN32` `.lib` glob for OCCT linking).
+- Source: <https://github.com/yhz5613813/CadFlow> `main` @ `76b1045`
+  (`76b1045813065c0df920a10ecdb50001d9ec1e70`). Upstream still reports
+  0.2.0. This build includes G2 fillets, surface blends and surface analysis.
+- Built with MSVC 2022 and CMake/Ninja using the upstream OCCT headers
+  and import libraries generated from the existing OCCT 7.9.3 DLL exports.
+  The bundled OCCT runtime is unchanged.
+- Apply `official-windows.patch` to the upstream checkout before building.
+  It resolves Windows OCCT import libraries and avoids the Windows `near`
+  macro in the surface continuity check.
 - `build_wheel_official.ps1` builds the base wheel from the official source;
   `bundle_wheel.py` unpacks it, copies the native DLL closure into `cadflow/`
   and repacks. Both are kept for reproducibility.

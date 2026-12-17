@@ -219,12 +219,12 @@ describe('castudio-context injection', () => {
       + 'A local CAStudio CAD service is running at ' + fake.url + '. '
       + 'It manages these CAD projects:\n'
       + '- "Enclosure" — id project-a, workspace D:\\studio\\projects\\project-a\\workspace; '
-      + 'CAD skill guide: D:\\studio\\projects\\project-a\\workspace\\.agents\\skills\\castudio\\SKILL.md\n'
+      + 'CAD skill guide: D:\\studio\\projects\\project-a\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
       + '- "Bracket" — id project-b, workspace D:\\studio\\projects\\project-b\\workspace; '
-      + 'CAD skill guide: D:\\studio\\projects\\project-b\\workspace\\.agents\\skills\\castudio\\SKILL.md\n'
+      + 'CAD skill guide: D:\\studio\\projects\\project-b\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
       + `Each project exposes a HTTP API at ${fake.url}/api/projects/<id> for parametric editing, builds, `
       + 'measurements, and structural and thermal simulation; project files live in the workspace path. '
-      + 'A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, '
+      + 'A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, '
       + 'structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project '
       + 'before CAD work. '
       + "Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint."
@@ -348,7 +348,7 @@ describe('castudio-context injection', () => {
 
     await fire(ctx, sessionAgent(session), 1, 1)
 
-    expect(contextTexts(session)[0]).toContain('CAD skill guide: /Users/me/.coserve/castudio/projects/project-b/workspace/.agents/skills/castudio/SKILL.md\n')
+    expect(contextTexts(session)[0]).toContain('CAD skill guide: /Users/me/.coserve/castudio/projects/project-b/workspace/.coserve/skills/castudio/SKILL.md\n')
   })
 
   it('reports a reachable service with no projects', async () => {
@@ -385,8 +385,10 @@ describe('castudio-context injection', () => {
     const bracket = text!.indexOf('"Bracket" — id project-b')
     expect(enclosure).toBeGreaterThan(-1)
     expect(bracket).toBeGreaterThan(enclosure)
-    expect(text).toContain('tab: model preview')
+    expect(text).toContain('"Enclosure" — id project-a, tab: model preview')
     expect(text).toContain('tab: parametric modeling')
+    // The reading lists only this session's own workbenches, so the page's instance id tells the model nothing.
+    expect(text).not.toContain('instance')
     expect(text).toContain('Model: demonstration geometry — loaded')
     expect(text).toContain('Meshes: 2 total, 1 hidden')
     expect(text).not.toContain('Parts:')

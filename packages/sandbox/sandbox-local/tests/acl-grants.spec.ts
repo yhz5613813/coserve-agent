@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { registerAclDiagnosisSkill } from '@deepseek-ai/dsh-sandbox-windows-acl'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 
 /** Cross-file state shared with the vi.mock factory (hoisting contract). */
@@ -348,6 +349,25 @@ describe('windows-acl write grants (LocalSandboxProvider)', () => {
       expect(existsSync(tempDir)).toBe(true) // injected removal failed; test cleanup reclaims it
     } finally {
       cleanup()
+    }
+  })
+})
+
+describe('ACL diagnosis skill registration', () => {
+  it.each([
+    ['by default', {}, 1],
+    ['unless aclDiagnosisSkill is false', { aclDiagnosisSkill: false }, 0],
+  ])('registers on Windows with a skill registry %s', async (_case, config, calls) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    vi.mocked(registerAclDiagnosisSkill).mockClear()
+    const ctx = new Context()
+    try {
+      ctx.provide('skills', {} as never)
+      await ctx.plugin(LocalSandboxProvider, config)
+      expect(registerAclDiagnosisSkill).toHaveBeenCalledTimes(calls)
+    } finally {
+      try { await ctx.fiber.dispose() } finally { Object.defineProperty(process, 'platform', platform) }
     }
   })
 })

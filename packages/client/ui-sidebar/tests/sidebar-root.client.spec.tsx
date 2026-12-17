@@ -189,7 +189,8 @@ describe('SidebarRoot shell', () => {
     // Occupied brand slots keep New Session even when the build carries a version.
     vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3')
     const b = mountShell()
-    expect(screen.getByTestId('custom-brand-mark')).toBeTruthy()
+    // The expanded header shows the name only; the mark belongs to the collapsed rail.
+    expect(screen.queryByTestId('custom-brand-mark')).toBeNull()
     expect(screen.getByTestId('custom-brand-name')).toBeTruthy()
     // Expanded, both the wordmark and the capsule start a session and report a sidebar New Session click first.
     const starters = screen.getAllByRole('button', { name: 'New session' })
@@ -238,7 +239,7 @@ describe('SidebarRoot shell', () => {
     // Neither the brand row nor the dedicated button starts a Session; the brand still renders.
     expect(useRemoteAccess).toHaveBeenCalledWith('session/create')
     expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
-    expect(screen.getByTestId('brand-mark')).toBeTruthy()
+    expect(screen.queryByTestId('brand-mark')).toBeNull()
     expect(screen.getByTestId('brand-name')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
     expect(toggleSidebar).toHaveBeenCalledOnce()
@@ -266,7 +267,7 @@ describe('SidebarRoot shell', () => {
 
     expect(screen.getByText('CoServe AI')).toBeTruthy()
     expect(screen.getByText('1.2.3-rc.4-0123456-dirty')).toBeTruthy()
-    expect(container.querySelector('svg')).not.toBeNull()
+    expect(container.querySelector('[class*="brandIdentity"] svg')).toBeNull()
   })
 
   it.each([
@@ -293,7 +294,7 @@ describe('SidebarRoot shell', () => {
     expect(screen.getByText(expected)).toBeTruthy()
   })
 
-  it.each([false, true])('copies the local-build version from the fallback mark and name (darwin=%s)', async (darwin) => {
+  it.each([false, true])('copies the local-build version from the fallback name (darwin=%s)', async (darwin) => {
     if (darwin) document.documentElement.dataset.platform = 'darwin'
     vi.stubEnv('DSH_CLIENT_COMMIT_HASH', 'abcdef0')
     vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3')
@@ -333,11 +334,10 @@ describe('SidebarRoot shell', () => {
     await act(async () => { fireEvent.click(screen.getByText('1.2.3-abcdef0')) })
     expect(copiedToasts()).toEqual([])
 
-    // The fallback mark copies too, and its click still reaches document.
+    // The click still reaches document-level outside-click listeners.
     const documentClick = vi.fn()
     document.addEventListener('click', documentClick)
-    const mark = screen.getByText('CoServe AI').closest('[aria-hidden]')!.querySelector('svg')!
-    await act(async () => { fireEvent.click(mark) })
+    await act(async () => { fireEvent.click(screen.getByText('CoServe AI')) })
     document.removeEventListener('click', documentClick)
     expect(documentClick).toHaveBeenCalledOnce()
     expect(writeText).toHaveBeenCalledTimes(3)
@@ -460,7 +460,7 @@ it('keeps the macOS sidebar toggle in its top strip', () => {
   // role (the global no-drag rule would subtract it); only the dedicated
   // New Session capsule starts a session.
   expect(screen.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
-  expect(screen.getByTestId('custom-brand-mark')).toBeTruthy()
+  expect(screen.queryByTestId('custom-brand-mark')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(shell.trackEntryClick).toHaveBeenCalledExactlyOnceWith({ menu_name: 'new_session', position: 'sidebar' })
 })

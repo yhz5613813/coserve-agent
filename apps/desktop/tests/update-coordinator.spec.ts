@@ -73,6 +73,16 @@ function fixture(channel: 'nightly' | 'stable' = 'nightly', version = '1.1.0-alp
 }
 
 describe('desktop update coordinator', () => {
+  it('reports whether the installation has an update source', () => {
+    let source = false
+    const updater = Object.assign(new EventEmitter(), { checkForUpdates: vi.fn(), downloadUpdate: vi.fn(), quitAndInstall: vi.fn() }) as unknown as AppUpdater
+    const coordinator = new DesktopUpdateCoordinator(state => state, async () => true, updater, () => source, () => '1.1.0-alpha.1')
+    coordinators.push(coordinator)
+    expect(coordinator.available).toBe(false)
+    source = true
+    expect(coordinator.available).toBe(true)
+  })
+
   it.each(['stop-failed', 'fullscreen-timeout'] as const)('keeps safe %s diagnostics separate and clears them on an explicit retry', async (kind) => {
     const f = fixture()
     await f.coordinator.check()

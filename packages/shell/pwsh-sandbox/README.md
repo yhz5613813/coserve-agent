@@ -82,7 +82,7 @@ The executor is the pwsh twin of `dsh-bash-sandbox`: it inherits `dsh-pwsh-local
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `SandboxPwshExecutor`, per-process fact retention, execution preparation |
-| [`src/helpers.ts`](src/helpers.ts) | Denial, runner-failure, and runner-spawn-failure classification |
+| [`sandbox/src/diagnostics.ts`](../../sandbox/sandbox/src/diagnostics.ts) | Shared denial, runner-failure, and runner-spawn-failure classification |
 | `tests/` | Exercised behavior across the ACL and platform runners |
 
 ### Main flow

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { cadScopes } from '@deepseek-ai/dsh-castudio-context'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
@@ -310,7 +312,7 @@ describe('cad_workbench state and project selection', () => {
     expect(result.text).toContain('CAD workbench "Enclosure" (id project-a), part "default" (default)')
     expect(result.text).toContain('tab: model preview')
     expect(result.text).toContain('Model: demonstration geometry — loaded')
-    expect(result.text).toContain('Meshes: 3 total, 1 hidden')
+    expect(result.text).toContain('Meshes: 3 total, 1 hidden\n  - "底座" (id mesh-a)\n  - "螺栓 01" (id mesh-b) [hidden]\n  - "螺栓 01" (id mesh-c)\nSelection:')
     expect(result.text).toContain('Selection: "底座" (mesh-a)')
     expect(result.text).toContain('Options: ortho off, section 100%, explode 0, mode component')
     expect(result.text).toContain('Camera: position [1, 2, 3]')
@@ -318,6 +320,59 @@ describe('cad_workbench state and project selection', () => {
       'GET /api/dsh/viewports',
       'GET /api/projects/project-a/viewport/state?client=main',
     ])
+  })
+
+  it('lists at most 200 parts and counts the rest', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const meshes = Array.from({ length: 205 }, (_, index) => ({ id: `m${index}`, name: `零件 ${index}`, visible: true, triangles: 1 }))
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, meshes } }
+
+    const result = await run(ctx, { action: 'state' })
+
+    expect(result.text).toContain('Meshes: 205 total, 0 hidden')
+    expect(result.text).toContain('  - "零件 199" (id m199)\n  - …and 5 more\nSelection:')
+    expect(result.text).not.toContain('(id m200)')
+  })
+
+  it('reads the calling session viewport and rejects an explicitly named foreign project', async () => {
+    const fake = await fakeCAStudio()
+    const ctx = new Context()
+    contexts.push(ctx)
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(ToolCastudio, { url: fake.url })
+    const harness = await mountAgentLoopTestHarness(ctx)
+    const agent = await harness.create(SessionId('drawing-a'))
+    fake.viewportsBody = [
+      { ...VIEWPORT, client: 'drawing-b' },
+      { ...VIEWPORT, client: 'drawing-a' },
+      { ...VIEWPORT, client: 'drawing-b', id: 'foreign', name: 'Private assembly' },
+    ]
+    const read = (project: string) => executeModelToolFixture(ctx, {
+      agent, signal: SIGNAL, callId: ToolCallId('read-' + project),
+      name: 'cad_workbench', arguments: { action: 'state', project },
+    })
+
+    const own = await read('project-a')
+    expect(own.isError).toBe(false)
+    const foreign = await read('foreign')
+    expect(foreign.isError).toBe(true)
+    expect(JSON.stringify(foreign.content)).not.toContain('Private assembly')
+    expect(fake.requests.map(({ method, url }) => [method, url])).toEqual([
+      ['GET', '/api/dsh/viewports'],
+      ['GET', '/api/projects/project-a/viewport/state?client=drawing-a'],
+      ['GET', '/api/dsh/viewports'],
+    ])
+  })
+
+  it('reports a lost viewport without returning its stale listed state', async () => {
+    const fake = await fakeCAStudio()
+    fake.stateBody = { connected: false, ageMs: 50, state: null }
+    const { ctx } = await mount({ url: fake.url })
+    const result = await run(ctx, { action: 'state' })
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('project-a')
+    expect(fake.requests.map(({ method }) => method)).toEqual(['GET', 'GET'])
   })
 
   it('fails clearly when no workbench is connected', async () => {
@@ -389,7 +444,7 @@ describe('cad_workbench command mapping', () => {
     expect(lastCommand(fake)).toEqual({ action: 'snapshot' })
     expect(snapshot.text).toContain('viewport-20260101-000000-000.png')
     expect(snapshot.text).toContain('800×600')
-    expect(snapshot.text).toContain('read_image')
+    expect(snapshot.text).toContain('read_image tool')
   })
 
   it('sends partSlug as the command part on every action and echoes the part the viewer shows', async () => {
@@ -454,6 +509,7 @@ describe('cad_workbench command mapping', () => {
 
     const byId = await run(ctx, { action: 'select', part: 'mesh-b' })
     expect(byId.isError).toBe(false)
+    expect(byId.text).toContain('Meshes: 3 total, 1 hidden\nSelection:')
     expect(lastCommand(fake)).toEqual({ action: 'select', meshId: 'mesh-b' })
 
     const byName = await run(ctx, { action: 'select', part: '底座' })

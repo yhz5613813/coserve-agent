@@ -31,6 +31,11 @@ import { SHIPPED_LOCALE_IDS, localeTokens, hasInvisibleLocaleCharacters, type Sh
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+/** Pairs of this fork's own packages, which ship Chinese and English only. */
+const CHINESE_ENGLISH_ONLY_PAIRS: ReadonlySet<string> = new Set([
+  'packages/client/ui-castudio/src/client/locales.ts::',
+])
+
 /** Repo-relative path with `/` separators, so messages and suffix tests match on every OS. */
 function relative(file: string): string {
   return file.slice(root.length).replaceAll('\\', '/')
@@ -377,7 +382,7 @@ describe('shipped locale dictionaries', () => {
       const enOnly = en.keys.filter(k => !zh.keys.includes(k))
       if (zhOnly.length > 0) problems.push(`${zh.file} ${zh.name} has keys absent from ${en.name}: ${zhOnly.join(', ')}`)
       if (enOnly.length > 0) problems.push(`${en.file} ${en.name} has keys absent from ${zh.name}: ${enOnly.join(', ')}`)
-      for (const language of SHIPPED_LOCALE_IDS.filter(id => id !== 'en' && id !== 'zh')) {
+      for (const language of SHIPPED_LOCALE_IDS.filter(id => id !== 'en' && id !== 'zh' && !CHINESE_ENGLISH_ONLY_PAIRS.has(key))) {
         const translatedDictionary = slot.get(language)
         if (translatedDictionary === undefined) {
           problems.push(`${key} has no ${language} dictionary`)

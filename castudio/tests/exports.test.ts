@@ -22,6 +22,24 @@ const post = async (base: string, format: string, name: string, body: Uint8Array
 };
 const glb = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(20)]);
 
+test('native exports reject unrelated paths and unsupported requests before invoking a CAD application', async () => {
+  const root = await tempRoot(), {app,store} = await createApp(path.join(root,'data'));
+  const project = await store.createProject('工作树'), server = await listen(app);
+  const url = `${server.url}/api/projects/${project.id}/native-export`;
+  const send = (file:string,format:string) => fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:file,format})});
+  try {
+    assert.equal((await send('../other.step','FCStd')).status,400);
+    assert.equal((await send('source.py','FCStd')).status,400);
+    assert.equal((await send('model.step','exe')).status,400);
+    assert.equal((await fetch(url+'?path=../other.step')).status,400);
+    if (process.platform !== 'win32') {
+      await fs.writeFile(path.join(store.workspace(project.id),'test.step'),'ISO-10303-21;');
+      assert.deepEqual(await (await fetch(url+'?path=test.step')).json(),{freecad:false,catia:false});
+      assert.equal((await send('test.step','CATPart')).status,409);
+    }
+  } finally { await server.close(); await fs.rm(root,{recursive:true,force:true}); }
+});
+
 test('save writes exports/<format>/<timestamp>/<name>, snapshots history, emits artifacts_changed and lists as cad', async () => {
   const root = await tempRoot(), { app, store, events } = await createApp(path.join(root, 'data')), project = await store.createProject('导出'), part = await store.createPart(project.id, '端盖');
   const emitted: string[] = []; const emit = events.emit.bind(events); events.emit = ((id: string, type: string, payload: unknown) => { emitted.push(`${id}:${type}`); return emit(id, type, payload as never); }) as typeof events.emit;

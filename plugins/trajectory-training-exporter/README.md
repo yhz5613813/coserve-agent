@@ -1,5 +1,7 @@
 # @local/trajectory-training-exporter (轨迹训练数据导出器)
 
+English | [中文](README.zh.md)
+
 Export saved session trajectories in CoServe-Agent / DeepSeek Harness directly into trainable agent datasets (JSONL).
 
 ## Features

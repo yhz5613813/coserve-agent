@@ -254,7 +254,7 @@ describe('optional bundles', () => {
       walk((row.config as { plugins: PresetRow[] }).plugins)
       return flat
     }
-    for (const id of ['preset-standard', 'preset-cordis', 'preset-ptc']) {
+    for (const id of ['preset-cordis', 'preset-ptc']) {
       const plugins = presetPlugins(id)
       for (const plugin of [
         { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
@@ -265,7 +265,11 @@ describe('optional bundles', () => {
         expect(matches[0]?.disabled).not.toBe(true)
       }
     }
-    for (const id of ['preset-standard', 'preset-cordis', 'preset-ptc']) {
+    // `standard` runs in Claude Code: it keeps the clock, which Claude Code lacks, and mounts no reminder tool.
+    const standard = presetPlugins('preset-standard')
+    expect(standard.filter(row => row.id === 'time-context' && row.name === '@deepseek-ai/dsh-time-context' && row.disabled !== true)).toHaveLength(1)
+    expect(standard.some(row => row.name === '@deepseek-ai/dsh-tool-schedule')).toBe(false)
+    for (const id of ['preset-cordis', 'preset-ptc']) {
       for (const rowId of ['tool-subagent', 'tool-subagent-fork']) {
         expect(presetPlugins(id).find(plugin => plugin.id === rowId)?.config).not.toHaveProperty('toolFilter')
       }

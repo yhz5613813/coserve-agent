@@ -102,7 +102,7 @@ The provider is built on two separations. First, catalog versus body: discovery 
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Plugin entry, provider, root resolution, frontmatter parsing, watch manager |
+| [`src/index.ts`](src/index.ts) | Plugin entry, provider, root resolution, watch manager; frontmatter parsing comes from `parseSkillDocument` in dsh-skill |
 
 ### Discovery flow
 

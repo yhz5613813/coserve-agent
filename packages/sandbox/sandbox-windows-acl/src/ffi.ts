@@ -83,6 +83,11 @@ export interface Win32Bindings extends Win32ProcessBindings {
   ): number
   getTempPathW(length: number, buffer: Buffer): number
   setEnvironmentVariableW(name: string, value: string): number
+  getConsoleCP(): number
+  getConsoleProcessList(processes: Buffer, count: number): number
+  setConsoleOutputCP(codePage: number): number
+  freeConsole(): number
+  allocConsole(): number
   setConsoleCtrlHandler(handler: null, add: number): number
   createFileW(
     fileName: string,
@@ -264,6 +269,11 @@ function bindings(): Win32Bindings {
     ]),
     getTempPathW: bind(kernel32, 'GetTempPathW', 'uint32', ['uint32', PVOID]),
     setEnvironmentVariableW: bind(kernel32, 'SetEnvironmentVariableW', 'int', ['str16', 'str16']),
+    getConsoleCP: bind(kernel32, 'GetConsoleCP', 'uint32', []),
+    getConsoleProcessList: bind(kernel32, 'GetConsoleProcessList', 'uint32', [PVOID, 'uint32']),
+    setConsoleOutputCP: bind(kernel32, 'SetConsoleOutputCP', 'int', ['uint32']),
+    freeConsole: bind(kernel32, 'FreeConsole', 'int', []),
+    allocConsole: bind(kernel32, 'AllocConsole', 'int', []),
     setConsoleCtrlHandler: bind(kernel32, 'SetConsoleCtrlHandler', 'int', [PVOID, 'int']),
     createFileW: bind(kernel32, 'CreateFileW', PVOID, [
       'str16', 'uint32', 'uint32', PVOID, 'uint32', 'uint32', PVOID,

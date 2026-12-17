@@ -107,8 +107,8 @@ export class Plugins {
     if (!inside(this.root, target) || target === path.resolve(this.root)) throw new HttpError(400, '无效插件路径');
     await fs.rm(target, { recursive: true, force: true });
   }
-  // DSH discovers immediate child directories of .agents/skills. Keep references
-  // beside each SKILL.md and leave project-authored and bundled skills alone.
+  // DSH discovers immediate child directories of .coserve/skills, its project skill root.
+  // Keep references beside each SKILL.md and leave project-authored and bundled skills alone.
   private workspaceUpdates = Promise.resolve();
   syncWorkspace(workspace: string) {
     const update = this.workspaceUpdates.then(() => this.publishSkills(workspace));
@@ -116,7 +116,7 @@ export class Plugins {
     return update;
   }
   private async publishSkills(workspace: string) {
-    const root = await safePath(workspace, '.agents/skills');
+    const root = await safePath(workspace, '.coserve/skills');
     const marker = '.castudio-plugin';
     const wanted = new Set<string>();
     const entries = await fs.readdir(root, { withFileTypes: true });

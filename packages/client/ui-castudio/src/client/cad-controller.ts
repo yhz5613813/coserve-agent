@@ -6,6 +6,7 @@ import type { StudioBridge, StudioServiceStatus } from './types.ts'
 export interface CadProject { id: string; name: string; workspacePath: string; workspaceUrl: string }
 /** A transport that never answered is unreachable; anything else was answered with a rejection. */
 export type CadErrorKind = 'connection' | 'operation'
+/** The last failed project action, with its kind and the service's message. */
 export interface CadError { kind: CadErrorKind; message: string }
 /**
  * What the last project action left behind: a created project waiting to be opened,
@@ -58,7 +59,12 @@ const normalizePath = (value: string) => {
   return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
 }
 
-/** Match the canonical Windows path without depending on Node in the renderer. */
+/**
+ * Match the canonical Windows path without depending on Node in the renderer.
+ * @param projects - the known CAD projects.
+ * @param directory - the workspace directory of the current session, if any.
+ * @returns the project whose workspace is that directory, or undefined.
+ */
 export function projectForWorkspace(projects: readonly CadProject[], directory: string | undefined): CadProject | undefined {
   return directory ? projects.find(project => normalizePath(project.workspacePath) === normalizePath(directory)) : undefined
 }
@@ -86,7 +92,11 @@ export function parseParts(response: unknown): CadPart[] {
   })
 }
 
-/** The service rejecting a request is an operation failure; an unanswered request is a connection failure. */
+/**
+ * The service rejecting a request is an operation failure; an unanswered request is a connection failure.
+ * @param error - the value a failed request threw.
+ * @returns `connection` when no answer arrived, otherwise `operation`.
+ */
 export function cadErrorKind(error: unknown): CadErrorKind {
   const message = String((error as Error)?.message ?? error)
   return /fetch failed|failed to fetch|networkerror|econnrefused|econnreset|etimedout|socket hang up/i.test(message) ? 'connection' : 'operation'
@@ -100,6 +110,7 @@ export function cadErrorKind(error: unknown): CadErrorKind {
  */
 export class CadController {
   private openSequence = 0
+  /** Projects, the last error or notice, theme, locale and the pending open requests. */
   readonly snapshot = createSnapshotStore<CadState>({ projects: [], pending: false, error: null, notice: null, theme: 'light', locale: 'en', openRequests: {}, service: null, serviceEpoch: 0 })
   private disposed = false
   /** The service has been ready before, so its next `ready` follows a restart. */
@@ -162,6 +173,10 @@ export class CadController {
     finally { if (!this.disposed) this.snapshot.update((state) => { state.pending = false }) }
   }
 
+  /**
+   * Load the project list from the service.
+   * @returns whether the load succeeded.
+   */
   async load(): Promise<boolean> {
     const loaded = await this.run(() => this.projects())
     this.loadFailed = !loaded
@@ -189,6 +204,11 @@ export class CadController {
     if (!this.disposed) await this.openWorkspace(project)
   }
 
+  /**
+   * Prepare a project's workspace and open it in a new session.
+   * @param id - the project to open.
+   * @returns whether the project opened.
+   */
   async open(id: string): Promise<boolean> { return this.run(() => this.openProject(id)) }
 
   /**
@@ -196,6 +216,9 @@ export class CadController {
    * `keep` leaves the current conversation alone: the project appears in the project menu.
    * `open` switches to a new session for the project. A failed open is reported as a notice and
    * never discards the project or masks the failure as a lost connection.
+   * @param name - the new project's name.
+   * @param mode - `open` to switch to the project, `keep` to leave the current session.
+   * @returns whether the project was created.
    */
   async create(name: string, mode: 'open' | 'keep' = 'open'): Promise<boolean> {
     this.notice(null)
@@ -222,6 +245,11 @@ export class CadController {
     }
   }
 
+  /**
+   * Open a created project again after its workspace failed to open.
+   * @param id - the project named by the `open-failed` notice.
+   * @returns whether the request ran without an error.
+   */
   async retryOpen(id: string): Promise<boolean> {
     return this.run(async () => {
       const project = this.snapshot.getSnapshot().projects.find(item => item.id === id)
@@ -230,7 +258,11 @@ export class CadController {
     })
   }
 
-  /** Deleting a project also removes the empty workspace registered for it. */
+  /**
+   * Deleting a project also removes the empty workspace registered for it.
+   * @param id - the project to delete.
+   * @returns whether the project was deleted.
+   */
   async remove(id: string): Promise<boolean> {
     return this.run(async () => {
       const project = this.snapshot.getSnapshot().projects.find(item => item.id === id)
@@ -242,6 +274,12 @@ export class CadController {
     })
   }
 
+  /**
+   * Rename a project.
+   * @param id - the project to rename.
+   * @param name - the new name.
+   * @returns whether the project was renamed.
+   */
   async rename(id: string, name: string): Promise<boolean> {
     return this.run(async () => {
       await this.bridge.request(`/api/projects/${encodeURIComponent(id)}`, 'PATCH', { name })
@@ -296,8 +334,18 @@ export class CadController {
   }
 
 
+  /** Clear the notice left by the last project action. */
   dismissNotice(): void { this.notice(null) }
+  /**
+   * Set the colour theme the workbench frame follows.
+   * @param theme - the theme to show.
+   */
   setTheme(theme: 'light' | 'dark'): void { this.snapshot.update((state) => { state.theme = theme }) }
+  /**
+   * Set the language the workbench frame follows.
+   * @param locale - the language id to show.
+   */
   setLocale(locale: string): void { this.snapshot.update((state) => { state.locale = locale }) }
+  /** Stop watching the service; later results are dropped. */
   dispose(): void { this.disposed = true; this.unwatchService() }
 }

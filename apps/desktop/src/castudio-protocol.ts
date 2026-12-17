@@ -1,3 +1,9 @@
+/**
+ * Scheme the CAD panel's workbench frame loads from (`coserve-cad://studio/...`). The main process forwards each request to
+ * the local CAStudio origin, so the frame works where security software stops the renderer from opening loopback ports.
+ */
+export const CASTUDIO_SCHEME = 'coserve-cad'
+
 /** Private Electron channels for the local CAStudio service. */
 export const CASTUDIO_IPC = {
   request: 'coserve-castudio:request',

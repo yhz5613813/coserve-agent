@@ -3430,6 +3430,36 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'skillManager',
+    summary: 'Owner of the user skill root; one install or removal runs at a time.',
+    description: 'Owner of the user skill root; one install or removal runs at a time. Remote method names carry the `Skill` suffix because the Client namespace service already owns `install` and `remove` members.',
+    methods: [
+      {
+        signature: 'readonly root: string',
+        description: 'Absolute path of the user skill root.',
+        parameters: [],
+      },
+      {
+        signature: '@Remote async listSkills(): Promise<SkillList>',
+        description: 'List the direct children of the user skill root that skill discovery reads: directories, and flat `.md` files, including symbolic links to either. Dot-prefixed children, such as `.system`, are skipped. Invalid entries are listed with the reason.',
+        parameters: [],
+        returns: 'the root path and its entries sorted by name; an absent root lists none.',
+      },
+      {
+        signature: '@Remote async installSkill(request: SkillInstallRequest): Promise<SkillInstallResult>',
+        description: 'Install one skill from an uploaded ZIP archive or folder. The upload must hold `SKILL.md` at its root or under its single top-level directory, which is stripped; the frontmatter `name` names the installation directory. Files are staged in a fresh directory beside the root and renamed into place; a replacement moves the old directory aside first and restores it if the rename fails.',
+        parameters: [{ name: 'request', description: 'the upload and whether an installed skill of the same name may be replaced.' }],
+        returns: 'the installed skill, or an expected user error with nothing written.',
+      },
+      {
+        signature: '@Remote async removeSkill(entry: string): Promise<SkillRemoveResult>',
+        description: 'Remove one direct child of the user skill root: a skill directory, a flat `<name>.md` file, or a symbolic link, which is unlinked without touching its target. The entry is renamed aside first, then deleted without following symbolic links.',
+        parameters: [{ name: 'entry', description: 'a skill name, or a skill name with a `.md` suffix for a flat skill.' }],
+        returns: 'success, `UNSAFE_PATH` for a name outside the skill-name rule, or `NOT_FOUND`.',
+      },
+    ],
+  },
+  {
     key: 'skills',
     summary: 'Layered registry of skill providers, the host+per-scope shape the tools registry established.',
     description: 'Layered registry of skill providers, the host+per-scope shape the tools registry established. A registration files into the layer of its calling context\'s scope (scopeOf): host rows and repository plugins land in the global layer, while a plugin mounted by an agent preset\'s standing composition lands in that preset\'s layer. A read merges the global layer with the viewing scope\'s chain — the nearest layer\'s entry wins a duplicate name outright, and the rank order decides duplicates only within one layer. It exposes sorted invocation-neutral summaries and loads full skill bodies on demand.',
@@ -5240,6 +5270,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'ns', description: 'Profile entry id.' }, { name: 'revision', description: 'The entry\'s new revision.' }],
   },
   {
+    name: 'skill-manager/changed',
+    mode: 'emit',
+    signature: '\'skill-manager/changed\'(change: SkillManagerChange): void',
+    summary: 'An install or removal committed under the user skill root.',
+    description: 'An install or removal committed under the user skill root. Edits made outside the manager announce nothing here.',
+    parameters: [{ name: 'change', description: 'the changed entry and the operation.' }],
+  },
+  {
     name: 'skills/change',
     mode: 'emit',
     signature: '\'skills/change\'(): void',
@@ -7001,7 +7039,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelDiscoveryRequest',
-    declaration: 'export interface LlmModelDiscoveryRequest {\n    provider?: string;\n    baseURL?: string;\n    api?: string;\n    apiKey?: string;\n}',
+    declaration: 'export interface LlmModelDiscoveryRequest {\n    provider?: string;\n    baseURL?: string;\n    api?: string;\n    apiKey?: string;\n    imageCheck?: readonly string[];\n}',
   },
   {
     name: 'LlmModelInfo',
@@ -7090,6 +7128,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LspRange',
     declaration: 'export interface LspRange {\n    readonly start: LspPosition;\n    readonly end: LspPosition;\n}',
+  },
+  {
+    name: 'ManagedSkill',
+    declaration: 'export interface ManagedSkill {\n    readonly entry: string;\n    readonly name: string;\n    readonly description: string;\n    readonly path: string;\n    readonly valid: boolean;\n    readonly error?: string;\n    readonly bytes: number;\n    readonly files: number;\n}',
   },
   {
     name: 'ManagementError',
@@ -9056,8 +9098,28 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SkillEntry {\n    readonly path?: string;\n    readonly name: string;\n    readonly description: string;\n    readonly whenToUse?: string;\n    readonly modelInvocable: boolean;\n}',
   },
   {
+    name: 'SkillInstalled',
+    declaration: 'export interface SkillInstalled {\n    readonly ok: true;\n    readonly name: string;\n    readonly description: string;\n    readonly files: number;\n    readonly bytes: number;\n    readonly replaced: boolean;\n}',
+  },
+  {
+    name: 'SkillInstallRequest',
+    declaration: 'export interface SkillInstallRequest {\n    readonly source: SkillInstallSource;\n    readonly replace?: boolean;\n}',
+  },
+  {
+    name: 'SkillInstallResult',
+    declaration: 'export type SkillInstallResult = SkillInstalled | SkillManagerFailure;',
+  },
+  {
+    name: 'SkillInstallSource',
+    declaration: 'export type SkillInstallSource = {\n    readonly kind: \'archive\';\n    readonly fileName: string;\n    readonly data: string;\n} | {\n    readonly kind: \'files\';\n    readonly files: readonly SkillUploadFile[];\n};',
+  },
+  {
     name: 'SkillInvocationPolicy',
     declaration: 'export interface SkillInvocationPolicy {\n    readonly modelInvocable: boolean;\n    readonly userInvocable: boolean;\n}',
+  },
+  {
+    name: 'SkillList',
+    declaration: 'export interface SkillList {\n    readonly root: string;\n    readonly skills: readonly ManagedSkill[];\n}',
   },
   {
     name: 'SkillListRequest',
@@ -9070,6 +9132,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SkillLookupOptions',
     declaration: 'export interface SkillLookupOptions {\n    readonly cwd?: string | undefined;\n    readonly signal?: AbortSignal | undefined;\n}',
+  },
+  {
+    name: 'SkillManagerChange',
+    declaration: 'export interface SkillManagerChange {\n    readonly entry: string;\n    readonly change: \'installed\' | \'replaced\' | \'removed\';\n}',
+  },
+  {
+    name: 'SkillManagerErrorCode',
+    declaration: 'export type SkillManagerErrorCode = \'NO_SKILL_MD\' | \'INVALID_FRONTMATTER\' | \'INVALID_NAME\' | \'UNSAFE_PATH\' | \'TOO_LARGE\' | \'TOO_MANY_FILES\' | \'EMPTY\' | \'INVALID_ARCHIVE\' | \'INVALID_ENCODING\' | \'EXISTS\' | \'NOT_FOUND\';',
+  },
+  {
+    name: 'SkillManagerFailure',
+    declaration: 'export interface SkillManagerFailure {\n    readonly ok: false;\n    readonly code: SkillManagerErrorCode;\n    readonly message: string;\n    readonly found?: readonly string[];\n    readonly name?: string;\n}',
   },
   {
     name: 'SkillProvider',
@@ -9088,6 +9162,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SkillRegistration = Omit<SkillDefinition, \'invocation\' | \'provider\'> & {\n    readonly invocation?: SkillInvocationPolicy;\n    readonly provider?: string;\n};',
   },
   {
+    name: 'SkillRemoved',
+    declaration: 'export interface SkillRemoved {\n    readonly ok: true;\n}',
+  },
+  {
+    name: 'SkillRemoveResult',
+    declaration: 'export type SkillRemoveResult = SkillRemoved | SkillManagerFailure;',
+  },
+  {
     name: 'SkillResourceBase',
     declaration: 'export type SkillResourceBase = {\n    readonly kind: \'directory\';\n    readonly path: string;\n} | {\n    readonly kind: \'url\';\n    readonly url: string;\n} | {\n    readonly kind: \'opaque\';\n    readonly description: string;\n};',
   },
@@ -9098,6 +9180,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SkillSummary',
     declaration: 'export interface SkillSummary {\n    readonly path?: string;\n    readonly name: string;\n    readonly description: string;\n    readonly whenToUse?: string;\n    readonly invocation: SkillInvocationPolicy;\n    readonly source: SkillSource;\n    readonly provider: string;\n    readonly resourceBase?: SkillResourceBase;\n}',
+  },
+  {
+    name: 'SkillUploadFile',
+    declaration: 'export interface SkillUploadFile {\n    readonly path: string;\n    readonly data: string;\n}',
   },
   {
     name: 'SkillViewOptions',

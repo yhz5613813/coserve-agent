@@ -66,6 +66,7 @@ const harness = await vi.hoisted(async () => {
   let embeddedPolicy: unknown
   let closeWindowsOnQuit = false
   let updateState: DesktopUpdateState = { phase: 'idle' }
+  let updateSource = true
   let platformDisposeDeferred: ReturnType<typeof deferred> | undefined
   // The native Platform view owns persistent browser storage; Desktop startup tests replace it so
   // each quit can control when that cleanup settles.
@@ -242,6 +243,8 @@ const harness = await vi.hoisted(async () => {
     ipcOn: vi.fn<(channel: string, listener: (event: { sender: unknown; senderFrame: unknown }, ...args: unknown[]) => void) => void>(),
     get updateState() { return updateState },
     set updateState(value: DesktopUpdateState) { updateState = value },
+    get updateSource() { return updateSource },
+    set updateSource(value: boolean) { updateSource = value },
     get prepareUpdate() { return prepareUpdate! },
     set prepareUpdate(value: () => Promise<boolean>) { prepareUpdate = value },
     get publishUpdate() { return publishUpdate! },
@@ -283,6 +286,7 @@ const harness = await vi.hoisted(async () => {
       prepareUpdate = undefined
       publishUpdate = undefined
       updateState = { phase: 'idle' }
+      updateSource = true
       updateCheck.mockReset().mockImplementation(async () => updateState)
       loginShell.mockReset().mockImplementation(base => readLoginShell(base))
       updateDownload.mockReset().mockImplementation(async () => updateState)
@@ -329,7 +333,7 @@ vi.mock('electron', () => ({
     on: vi.fn(), cookies: harness.hostCookies,
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), webRequest: { onBeforeSendHeaders: harness.socketHeaders },
   } },
-  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: harness.protocolHandle },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: harness.protocolHandle, unhandle: vi.fn() },
   powerMonitor: harness.powerMonitor,
   Tray: harness.FakeTray,
   nativeImage: { createFromPath: (path: string) => ({ path }) },
@@ -399,6 +403,7 @@ vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class
     harness.publishUpdate(harness.updateState)
   }
   get state() { return harness.updateState }
+  get available() { return harness.updateSource }
   readonly check = harness.updateCheck
   readonly download = harness.updateDownload
   readonly install = harness.updateInstall
@@ -752,7 +757,7 @@ describe('desktop main startup', () => {
     try {
       await readyForUpdate()
       const { protocol } = await import('electron')
-      const handler = vi.mocked(protocol).handle.mock.calls.at(-1)?.[1]
+      const handler = vi.mocked(protocol).handle.mock.calls.find(([scheme]) => scheme === 'dsh-app')?.[1]
       if (handler === undefined) throw new Error('main did not register its protocol handler')
       for (const [name, mime] of [
         ['update-dialog.html', 'text/html'], ['update-dialog.css', 'text/css'], ['update-dialog.js', 'text/javascript'],
@@ -838,6 +843,18 @@ describe('desktop main startup', () => {
       { role: 'toggleDevTools', label: nextLocale === 'en' ? en.toggleDevToolsMenu : zh.toggleDevToolsMenu },
     ])
     expect(harness.windows[0]!.options).toMatchObject({ webPreferences: { devTools: true } })
+  })
+
+  it.each(['darwin', 'win32', 'linux'] as const)('leaves Check for Updates out of the %s application menu when the build has no update source', async (platform) => {
+    vi.stubGlobal('process', { ...process, platform })
+    vi.spyOn(harness.app, 'getPreferredSystemLanguages').mockReturnValue(['en'])
+    harness.updateSource = false
+    await readyForUpdate()
+    const items = applicationMenuItems().filter(item => item.visible !== false)
+    expect(items.some(item => item.label === en.checkUpdatesMenu)).toBe(false)
+    expect(items.some(item => item.label === en.cliCommandMenu)).toBe(platform !== 'linux')
+    expect(items.map(item => item.type).some((type, index, types) => type === 'separator' && types[index + 1] === 'separator')).toBe(false)
+    expect(items[1]!.type).toBe('separator')
   })
 
   it.each([

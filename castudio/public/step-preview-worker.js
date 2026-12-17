@@ -71,10 +71,12 @@ self.onmessage = async ({ data }) => {
     importScripts('sha256.js', 'vendor/occt/occt-import-js.js');
     const occt = await occtimportjs({ locateFile: name => new URL('vendor/occt/' + name, self.location.href).href, print: () => {}, printErr: () => {} });
     const hash = Array.from(new Uint8Array(await studioSha256(data.buffer)), n => n.toString(16).padStart(2, '0')).join('');
-    const qualities = { draft: 0.004, standard: 0.001, fine: 0.00025 };
+    // Bound chord error and normal rotation together on reflective curved faces.
+    const qualities = { draft: [0.004, 0.35], standard: [0.0005, 0.25], fine: [0.0001, 0.12] };
     const quality = Object.hasOwn(qualities, data.quality) ? data.quality : 'standard';
     self.postMessage({ type: 'progress', text: '正在读取 STEP 并生成预览网格…' });
-    const result = occt.ReadStepFile(new Uint8Array(data.buffer), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: qualities[quality], angularDeflection: 0.35 });
+    const [linearDeflection, angularDeflection] = qualities[quality];
+    const result = occt.ReadStepFile(new Uint8Array(data.buffer), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection, angularDeflection });
     if (!result.success || !result.meshes?.length) throw new Error('STEP 中没有可显示的面，或文件无法解析');
     const triangleCount = result.meshes.reduce((sum, mesh) => sum + mesh.index.array.length / 3, 0);
     if (result.meshes.length > 20000 || triangleCount > 3000000) throw new Error('预览超过 20000 个网格或 300 万三角面，请选择快速精度或拆分模型');

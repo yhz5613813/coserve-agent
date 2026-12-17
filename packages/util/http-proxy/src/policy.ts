@@ -238,6 +238,11 @@ function splitHostPort(entry: string): { host: string; port?: string } {
 
 /** One IPv4 octet, so a loopback match cannot accept `127.999.1.1`. */
 const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
+const IPV4 = new RegExp(`^${OCTET}(?:\\.${OCTET}){3}$`)
+
+function ipv4Number(host: string): number {
+  return host.split('.').reduce((value, part) => value * 256 + Number(part), 0)
+}
 
 /** The whole `127.0.0.0/8` block, not just its first address. */
 const LOOPBACK_IPV4 = new RegExp(`^127\\.${OCTET}\\.${OCTET}\\.${OCTET}$`)
@@ -269,8 +274,7 @@ export function isLoopbackHost(hostname: string): boolean {
  * Decide whether a bypass list exempts one URL. An entry names a host and matches it together with
  * every subdomain under it — `example.com` also bypasses `api.example.com` — and a leading `.` or
  * `*.` is accepted as the same thing; an entry may carry a `:port`, and `*` bypasses everything.
- * CIDR notation is not matched —
- * an operating system's bypass list often carries `10.0.0.0/8`, which must be rewritten as suffixes.
+ * IPv4 CIDR and octet wildcards match literal addresses only. A name never triggers DNS here.
  *
  * @param noProxy - the effective bypass list.
  * @param url - the request URL.
@@ -287,6 +291,30 @@ export function bypassesProxy(noProxy: string, url: URL): boolean {
     if (entry === '*') return true
     const split = splitHostPort(entry)
     if (split.port !== undefined && split.port !== port) continue
+    // Windows Internet Options uses <local> for unqualified names and octet wildcards for IP ranges.
+    if (split.host === '<local>') {
+      if (host && !host.includes('.') && !host.includes(':')) return true
+      continue
+    }
+    if (split.host.includes('/')) {
+      const [network, bits] = split.host.split('/')
+      if (network && bits && split.host === `${network}/${bits}` && /^([0-9]|[12][0-9]|3[0-2])$/.test(bits)
+        && IPV4.test(network) && IPV4.test(host)) {
+        const block = 2 ** (32 - Number(bits))
+        if (Math.floor(ipv4Number(network) / block) === Math.floor(ipv4Number(host) / block)) return true
+      }
+      continue
+    }
+    if (/^\d{1,3}\.(?:(?:\d{1,3}|\*)\.){0,2}\*$/.test(split.host)) {
+      const octets = host.split('.')
+      if (IPV4.test(host)
+        && split.host.split('.').every((part, i) => part === '*' || part === octets[i])) return true
+      continue
+    }
+    if (split.host.startsWith('*') && !split.host.startsWith('*.') && split.host.length > 1) {
+      if (host.endsWith(split.host.slice(1))) return true
+      continue
+    }
     const candidate = split.host.replace(/^\*?\./, '').replace(/\.$/, '')
     if (candidate === '') continue
     if (host === candidate || host.endsWith(`.${candidate}`)) return true

@@ -23,7 +23,7 @@ kind: "package-reference"
 
 桌面端打开 DSH 原有对话，并在右侧栏提供 CAD 标签。没有独立的 CAStudio 对话或顶层侧栏入口。CAD 项目的 Session 仅在其右侧栏没有显示任何标签时自动打开该标签；用户选中的标签，或保留标签后收起的右侧栏，均保持不变。DSH 通过现有 harness 管理模型凭据、请求、工具执行、审批、取消和历史。本包使用公开的 UI 与宿主扩展服务，不修改 agent loop（智能体循环）。
 
-选择 CAD 项目会准备其现有文件系统目录，将其注册为 DSH 原生 Workspace，并打开原生 Session。服务保留项目说明，在 `.agents/skills` 中安装随包提供的 CAD、参数化和仿真技能。项目文件仍保存在 CAD 服务使用的同一目录中。
+选择 CAD 项目会准备其现有文件系统目录，将其注册为 DSH 原生 Workspace，并打开原生 Session。服务保留项目说明，在 `.coserve/skills` 中安装随包提供的 CAD、参数化和仿真技能。项目文件仍保存在 CAD 服务使用的同一目录中。
 
 内嵌工作区使用 `embedded=1&harness=dsh`，并附加框架加载时取得的 `client`（Session id）、`theme`（`light` 或 `dark`）和 `locale`（当前 DSH 语言 id）；之后的主题变化通过 `castudio:theme` 消息送达，不重新加载框架。框架还会收到 `castudio:busy`，表示该 Session 的智能体轮次是否正在运行，在每次变化时以及框架报告 `castudio:ready` 后发送。CAD、文件、编辑器、构建和仿真界面保持可用；不使用旧版 Pi 对话和模型设置。文件刷新不会重新挂载编辑器。原有 Pi 对话记录保留在磁盘上，不转换为 DSH 原生历史。
 

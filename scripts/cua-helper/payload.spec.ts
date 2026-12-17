@@ -1,6 +1,6 @@
 /** Final application bytes and source identity survive packaging; invalid inputs never reach publication. */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -117,7 +117,8 @@ it.skipIf(process.platform === 'win32').each(['source', 'configuration', 'archit
   expect(() => { stageCuaHelperPayload(f.payload, join(f.root, 'consumer'), identity) }).toThrow()
 })
 
-it('keeps company signing outside pull-request release rehearsals', () => {
+// This fork has no helper or release workflows.
+it.skipIf(!existsSync(resolve('.github/workflows/cua-helper-package.yml')))('keeps company signing outside pull-request release rehearsals', () => {
   const workflow = readFileSync(resolve('.github/workflows/cua-helper-package.yml'), 'utf8')
   expect(workflow).toContain('workflow_dispatch:')
   expect(workflow).toContain('workflow_call:')

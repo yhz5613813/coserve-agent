@@ -1,8 +1,10 @@
 /** Trusted application-frame IPC for the local CAStudio API and project streams. */
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
-import { CASTUDIO_IPC, type CAStudioEventMessage } from './castudio-protocol.ts'
-import { requireCAStudioReady, type CAStudioService } from './castudio-service.ts'
-import { caStudioApiUrl, caStudioOrigin, caStudioProjectId, consumeCAStudioEvents, requestCAStudio } from './castudio-transport.ts'
+import { ipcMain, protocol, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { fetchLoopback } from './web-document.ts'
+import { editorSockets } from './castudio-socket.ts'
+import { CASTUDIO_IPC, CASTUDIO_SCHEME, type CAStudioEventMessage } from './castudio-protocol.ts'
+import { CAStudioUnavailableError, requireCAStudioReady, type CAStudioService } from './castudio-service.ts'
+import { caStudioApiUrl, caStudioOrigin, caStudioProjectId, consumeCAStudioEvents, forwardCAStudioFrame, requestCAStudio } from './castudio-transport.ts'
 
 /**
  * Install CAStudio IPC. Window navigation, closure, and application shutdown release streams. Requests and
@@ -17,6 +19,20 @@ export function installCAStudio(
   assertOwner: (event: IpcMainInvokeEvent) => BrowserWindow, service: CAStudioService, configuredOrigin: string,
 ): () => void {
   const origin = caStudioOrigin(configuredOrigin)
+  const editors = editorSockets(origin)
+  // The workbench frame's requests, its event stream included, reach CAStudio from this process. CAStudio rejects an
+  // `/api` request whose Origin names another host, so the frame's origin is restated as CAStudio's own.
+  protocol.handle(CASTUDIO_SCHEME, async (request) => {
+    try {
+      await requireCAStudioReady(service, request.signal)
+      return await forwardCAStudioFrame(origin, request, editors.handle)
+    } catch (error) {
+      request.signal.throwIfAborted()
+      if (error instanceof CAStudioUnavailableError) return Response.json({ error: 'CAStudio unavailable' }, { status: 503 })
+      if (error instanceof TypeError && error.cause) return Response.json({ error: 'CAStudio connection failed' }, { status: 502 })
+      throw error
+    }
+  })
   const watchers = new Set<BrowserWindow>()
   const unwatch = service.onStatus((status) => {
     for (const owner of watchers) if (!owner.webContents.isDestroyed()) owner.webContents.send(CASTUDIO_IPC.statusChanged, status)
@@ -61,7 +77,7 @@ export function installCAStudio(
   })
   ipcMain.handle(CASTUDIO_IPC.workspace, (event, project: unknown) => {
     assertOwner(event)
-    const url = new URL('/', origin)
+    const url = new URL(`${CASTUDIO_SCHEME}://studio/`)
     url.searchParams.set('embedded', '1')
     url.searchParams.set('project', caStudioProjectId(project))
     return url.href
@@ -89,7 +105,7 @@ export function installCAStudio(
     const timer = setTimeout(() => controller.abort(), 30_000)
     let response: Response
     try {
-      response = await fetch(caStudioApiUrl(origin, `/api/projects/${projectId}/events`), {
+      response = await fetchLoopback(caStudioApiUrl(origin, `/api/projects/${projectId}/events`), {
         signal: controller.signal, redirect: 'error', headers: after === undefined ? {} : { 'last-event-id': String(after) },
       })
       if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -106,6 +122,8 @@ export function installCAStudio(
       .finally(() => { if (streams.get(key) === controller) streams.delete(key) })
   })
   return () => {
+    protocol.unhandle(CASTUDIO_SCHEME)
+    editors.dispose()
     unwatch()
     watchers.clear()
     for (const owner of owners.values()) owner.detach()

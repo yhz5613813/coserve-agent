@@ -29,6 +29,9 @@ Copy-Item "$Build\src\castudio\THIRD_PARTY_NOTICES.md" "$Payload\app\resources\c
 # The payload Python was staged once; refresh castudio_runtime from this app build so editor fixes ship.
 robocopy "$Payload\app\resources\castudio\resources\castudio-runtime\castudio_runtime" "$Payload\runtime\python\Lib\site-packages\castudio_runtime" /MIR /NFL /NDL /NJH /NJS /NP /XD '__pycache__' | Out-Null; if ($LASTEXITCODE -ge 8) { Write-Host 'FAILED: refresh castudio_runtime'; exit 1 }
 Copy-Item "$Build\tools\vc_redist.x64.exe" "$Payload\vc_redist.x64.exe" -Force
+# A per-user install cannot run vc_redist (it needs an administrator), so the thermal Python carries the two runtime DLLs its
+# packages import from the system (cudss and rtree load msvcp140.dll, cudss_mtlayer loads vcomp140.dll), taken from the CalculiX runtime.
+foreach ($dll in 'msvcp140.dll', 'vcomp140.dll') { Copy-Item "$Payload\runtime\calculix\$dll" "$Payload\runtime\thermal\python\$dll" -Force -ErrorAction Stop }
 $version = (Get-Content "$Build\src\apps\desktop\package.json" -Raw | ConvertFrom-Json).version
 # The installer compares one stamp per runtime. Relative paths and file contents
 # identify the staged component independently of build timestamps and app versions.

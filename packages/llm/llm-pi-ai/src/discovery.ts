@@ -26,6 +26,7 @@ import { INVALID_CREDENTIAL_CODE, LlmError, normalizeApiKey } from '@deepseek-ai
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { catalogModels } from './catalog.ts'
+import { checkModelEndpoint, modelFetch, networkFault } from './network.ts'
 
 /**
  * Protocols whose model listing this module can read. OpenAI protocols use
@@ -270,6 +271,7 @@ export async function discoverModels(
   request: LlmModelDiscoveryOperation,
   storedProfile?: () => StoredModelDiscoveryProfile | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
+  if (request.imageCheck !== undefined) return await checkImageInput(request, request.imageCheck, storedProfile)
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
   if (request.provider !== undefined) {
@@ -305,6 +307,7 @@ export async function discoverModels(
     )
   }
   const url = listingUrl(request.baseURL, api)
+  checkModelEndpoint(url)
   // A key typed into the form wins: it may replace the stored key that is
   // failing. The stored profile is asked past the catalog and protocol checks,
   // and its credential resolver remains lazy so a typed key cannot fail over a
@@ -324,7 +327,7 @@ export async function discoverModels(
       headers.set('authorization', `Bearer ${apiKey}`)
     }
     for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
-    response = await fetch(url, {
+    response = await modelFetch(url, {
       method: 'GET',
       headers,
       ...request.signal === undefined ? {} : { signal: request.signal },
@@ -333,11 +336,14 @@ export async function discoverModels(
     if (request.signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
-    throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
+    const fault = networkFault(error)
+    throw new LlmError(`could not reach ${url}${fault ? ': ' + fault.message : ''}`, 'DISCOVERY_FAILED', { cause: error })
   }
   if (!response.ok) {
     throw new LlmError(
-      `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
+      `${url} answered ${response.status}` + (response.status === 401 ? '; check the API key'
+        : response.status === 403 ? '; check model access and network proxy rules'
+          : response.status === 407 ? '; proxy authentication required' : ''),
       'DISCOVERY_FAILED',
     )
   }
@@ -360,4 +366,85 @@ export async function discoverModels(
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
   return readListing(body)
+}
+
+/** A 64x64 solid red PNG for the image check. */
+const RED_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC'
+
+/** Models checked at once, and the longest one check may take. */
+const IMAGE_CHECK_CONCURRENCY = 3
+const IMAGE_CHECK_TIMEOUT_MS = 60_000
+
+/**
+ * Ask each model to name the colour of a solid red image. A reply naming red means the model reads images; an HTTP
+ * 400, 415 or 422 means it does not; any other outcome leaves the question open and the model out of the answer.
+ */
+async function checkImageInput(
+  request: LlmModelDiscoveryOperation,
+  ids: readonly string[],
+  storedProfile?: () => StoredModelDiscoveryProfile | undefined,
+): Promise<readonly LlmDiscoveredModel[]> {
+  if (request.baseURL === undefined || request.baseURL.length === 0) {
+    throw new LlmError('the image check needs the provider\'s API URL', 'DISCOVERY_FAILED')
+  }
+  const api = request.api ?? 'openai-completions'
+  const anthropic = api === 'anthropic-messages'
+  const base = request.baseURL.replace(/\/+$/, '')
+  checkModelEndpoint(base)
+  const url = anthropic ? `${base.endsWith('/v1') ? base.slice(0, -3) : base}/v1/messages` : `${base}/chat/completions`
+  const stored = storedProfile?.()
+  const supplied = request.apiKey ?? await stored?.resolveApiKey()
+  const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
+  const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+  headers.set('content-type', 'application/json')
+  if (anthropic) {
+    headers.set('anthropic-version', ANTHROPIC_VERSION)
+    if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+  } else if (apiKey !== undefined) {
+    headers.set('authorization', `Bearer ${apiKey}`)
+  }
+  for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
+  const question = 'What colour is this image? Answer with one word.'
+  const check = async (model: string): Promise<LlmDiscoveredModel | undefined> => {
+    const content = anthropic
+      ? [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: RED_PNG } }, { type: 'text', text: question }]
+      : [{ type: 'image_url', image_url: { url: `data:image/png;base64,${RED_PNG}` } }, { type: 'text', text: question }]
+    const signals = [AbortSignal.timeout(IMAGE_CHECK_TIMEOUT_MS), ...request.signal === undefined ? [] : [request.signal]]
+    try {
+      const response = await modelFetch(url, {
+        method: 'POST', headers, signal: AbortSignal.any(signals),
+        // Reasoning models spend output tokens thinking before the one-word answer.
+        body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'user', content }] }),
+      })
+      if ([400, 415, 422].includes(response.status)) {
+        await response.body?.cancel()
+        return { id: model, inputModalities: ['text'] }
+      }
+      if (!response.ok) {
+        await response.body?.cancel()
+        return undefined
+      }
+      const body = JSON.parse(await readBounded(response, url)) as Record<string, unknown>
+      const reply = JSON.stringify(anthropic ? body['content'] : body['choices'])
+      if (/red|红/iu.test(reply)) return { id: model, inputModalities: ['text', 'image'] }
+      // An answer without red says the model did not see the image; a reply cut off before any answer settles nothing.
+      const choice = (Array.isArray(body['choices']) ? body['choices'][0] : undefined) as { message?: { content?: unknown } } | undefined
+      const answered = anthropic ? body['stop_reason'] === 'end_turn' : typeof choice?.message?.content === 'string' && choice.message.content.trim() !== ''
+      return answered ? { id: model, inputModalities: ['text'] } : undefined
+    } catch (_unsettled: unknown) {
+      // A timeout, a dropped connection or an unreadable reply settles nothing; the toggle stays as it was.
+      if (request.signal?.aborted) throw new LlmError('model discovery aborted by caller', 'ABORTED')
+      return undefined
+    }
+  }
+  const settled: LlmDiscoveredModel[] = []
+  const queue = [...new Set(ids)]
+  const worker = async (): Promise<void> => {
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      const answer = await check(id)
+      if (answer !== undefined) settled.push(answer)
+    }
+  }
+  await Promise.all(Array.from({ length: IMAGE_CHECK_CONCURRENCY }, worker))
+  return settled
 }

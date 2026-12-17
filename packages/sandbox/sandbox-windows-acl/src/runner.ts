@@ -132,6 +132,23 @@ async function main(): Promise<number> {
   }
 
   const api = await win32()
+  // Windows PowerShell 5.1 encodes even piped stdout using its console.
+  // Detach only the piped runner, never change the caller's terminal.
+  const pipedPowerShell = !process.stdout.isTTY && /(?:^|[\\/])powershell(?:\.exe)?$/iu.test(parsed.command)
+  const attached = api.getConsoleCP() !== 0
+  const detach = attached && pipedPowerShell && api.getConsoleProcessList(Buffer.alloc(4), 1) !== 1
+  if (detach && api.freeConsole() === 0) {
+    fail(`FreeConsole failed (Win32 ${api.getLastError()})`)
+  }
+  // Electron can launch this runner without a console. The restricted child
+  // must inherit one or Windows fails DLL initialization (0xC0000142).
+  // Allocate before registering handlers: AllocConsole resets their table.
+  if ((!attached || detach) && api.allocConsole() === 0) {
+    fail(`AllocConsole failed (Win32 ${api.getLastError()})`)
+  }
+  if (pipedPowerShell && api.setConsoleOutputCP(65001) === 0) {
+    fail(`SetConsoleOutputCP failed (Win32 ${api.getLastError()})`)
+  }
   // Ignore this process's own CTRL+C: the confined child (same console) keeps
   // handling its own; the runner must survive to revoke grants and mirror the
   // child's exit code.

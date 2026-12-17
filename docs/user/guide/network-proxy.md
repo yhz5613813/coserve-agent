@@ -27,7 +27,7 @@ This is the most common surprise, and it is not specific to DSH. There is no sin
 
 The "system proxy" switch in a proxy application such as Clash writes only the first one. Browsers pick it up; command-line tools never see it. That is why exporting the variables is a separate step, and why turning on TUN mode makes both work without any variables at all.
 
-DSH does not read the operating system's proxy settings. Export the variables, or use TUN mode.
+The CLI uses the environment variables above. When no proxy is set in the process environment, the Windows desktop Host also reads the enabled manual proxy and its exceptions from Internet Options. It does not evaluate PAC scripts.
 
 ## Choose what stays direct
 
@@ -39,9 +39,11 @@ export NO_PROXY=internal.example.com,.corp.example.com,registry.local
 
 An entry names a host and matches it together with every subdomain under it: `NO_PROXY=example.com` also sends `api.example.com` direct. A leading `.` or `*.` is accepted and means the same thing. An entry may carry a `:port`, and `*` bypasses everything.
 
-**CIDR ranges do not work.** An operating system bypass list often contains entries like `10.0.0.0/8` or `192.168.0.0/16`; copying those into `NO_PROXY` has no effect. Use host names or domain suffixes instead.
+IPv4 ranges such as `10.0.0.0/8` and `192.168.*` match literal IP addresses. For an intranet hostname, enter the name or its domain suffix. Use `<local>` for single-label names such as `llm`.
 
 You do not need to list `localhost` or `127.0.0.1`. DSH always bypasses loopback, because its own Web UI and local servers would otherwise route through the proxy and loop.
+
+For a custom OpenAI or Anthropic endpoint, use HTTPS when a proxy is required. Plain HTTP requires a direct connection to a loopback or private address. If your organization permits direct access, include the gateway name or IP address in the bypass list. Model requests reject redirects, so enter the final API address.
 
 ## Limits worth knowing
 

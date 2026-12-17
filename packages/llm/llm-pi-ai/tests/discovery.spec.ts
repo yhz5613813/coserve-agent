@@ -331,10 +331,10 @@ describe('draft-provider model discovery', () => {
   it('points at the credential for a rejected one, and only then', async () => {
     const ctx = await harness()
 
-    for (const status of [401, 403]) {
+    for (const [status, hint] of [[401, 'check the API key'], [403, 'check model access and network proxy rules']] as const) {
       const refused = await listingServer({ status, body: '{"error":"nope"}' })
       await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: refused.url, apiKey: 'wrong' }))
-        .rejects.toThrow(new RegExp(`answered ${status}; check the API key`))
+        .rejects.toThrow(new RegExp(`answered ${status}; ${hint}`))
     }
 
     // A server fault is not a credential problem, so it must not send the user

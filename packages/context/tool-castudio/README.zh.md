@@ -61,8 +61,8 @@ kind: "package-reference"
 
 一个工具 `cad_workbench`，带 `action` 判别字段：
 
-- `state` 读取工作台的实时视口状态：工作区标签、模型文件或演示几何体及加载状态、最多 200 个零件（含 id/名称/可见性）、选择、显示选项和相机。
-- `snapshot` 让服务把视口渲染为 PNG，写入项目 `artifacts/viewport/` 目录（服务仅保留最新 10 张），返回路径、尺寸与字节数；渲染结果会提示模型用 `read_image` 打开绝对路径。
+- `state` 读取工作台的实时视口状态：工作区标签、模型文件或演示几何体及加载状态、最多 200 个零件（含 id/名称/可见性）、选择、显示选项和相机。面向模型的文本逐行列出每个零件（`"名称" (id …)`，隐藏的标 `[hidden]`，超过 200 个时多一行 `…and N more`），使模型能为 `select`、`select_face`、`visible` 指定零件；其他动作只回报零件数量。
+- `snapshot` 让服务把视口渲染为 PNG，写入项目 `artifacts/viewport/` 目录（服务仅保留最新 10 张），返回路径、尺寸与字节数；渲染结果会提示模型用 `Read` 工具打开绝对路径。
 - `fit` 从 `iso`、`top`、`front` 或 `right` 框选模型。
 - `select` 按 id 或精确名称选择零件；`select_face` 选择零件上的一个 CAD 面；`visible` 显示或隐藏零件。
 - `options` 合并任意子集的 `edges`、`grid`、`ortho`、`section`（0–100）、`explode`（0–180）与 `mode`（`component`/`face`）。
@@ -146,7 +146,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每次调用渲染一条以 `CAD workbench "<名称>" (id <id>), part "<零件名称>" (<slug>)` 开头的文本结果。`state` 返回标签、模型主题与加载状态、网格总数（网格列表上限 200 行）、选择、显示选项和相机；命令类 action 在服务上报状态时返回 `… applied.` 加同一状态块；`snapshot` 返回 PNG 绝对路径、尺寸、字节数，并提示用 `read_image` 打开。失败渲染为 `Error: cad_workbench: …`，并附修正指引（打开工作台标签页、传 `project`、改用零件 id）。
+每次调用渲染一条以 `CAD workbench "<名称>" (id <id>), part "<零件名称>" (<slug>)` 开头的文本结果。`state` 返回标签、模型主题与加载状态、网格总数（网格列表上限 200 行）、选择、显示选项和相机；命令类 action 在服务上报状态时返回 `… applied.` 加同一状态块；`snapshot` 返回 PNG 绝对路径、尺寸、字节数，并提示用 `Read` 工具打开。失败渲染为 `Error: cad_workbench: …`，并附修正指引（打开工作台标签页、传 `project`、改用零件 id）。
 
 #### Token 影响
 
@@ -167,7 +167,7 @@ kind: "package-reference"
 - **命令仅限视图状态**——白名单不能编辑几何体、运行构建或触碰项目文件；参数化工作仍应使用各项目 HTTP API。
 - **零件解析仅支持精确匹配**——只接受 id 或精确名称；刻意不做子串或模糊匹配，让歧义的 CAD 名称显式失败而不是选错。
 - **每次调用单命令串行**——每次调用按顺序发起其请求，且工具未声明并发安全，因此执行器不会并行化重叠的 `cad_workbench` 调用。
-- **不内联图像**——`snapshot` 返回路径，模型须通过 `read_image` 打开；工具本身不内嵌图像内容。
+- **不内联图像**——`snapshot` 返回路径，模型须通过 `Read` 工具打开；工具本身不内嵌图像内容。
 
 <a id="dev-note"></a>
 ### 开发备注

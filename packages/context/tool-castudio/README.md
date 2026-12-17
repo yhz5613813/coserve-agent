@@ -61,8 +61,8 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
 
 One tool, `cad_workbench`, with an `action` discriminator:
 
-- `state` reads the workbench's live viewport state: workspace tab, model file or demonstration geometry with load status, up to 200 parts with id/name/visibility, selection, display options, and camera.
-- `snapshot` asks the service to render the viewport to a PNG under the project's `artifacts/viewport/` directory (the service keeps the newest 10) and returns its paths, dimensions, and byte count; the rendered result tells the model to open the absolute path with `read_image`.
+- `state` reads the workbench's live viewport state: workspace tab, model file or demonstration geometry with load status, up to 200 parts with id/name/visibility, selection, display options, and camera. The model-facing text lists each part on its own line (`"name" (id …)`, marked `[hidden]` when hidden, with an `…and N more` line past 200) so the model can name one for `select`, `select_face`, or `visible`; the other actions answer with the part count only.
+- `snapshot` asks the service to render the viewport to a PNG under the project's `artifacts/viewport/` directory (the service keeps the newest 10) and returns its paths, dimensions, and byte count; the rendered result tells the model to open the absolute path with the `Read` tool.
 - `fit` frames the model from `iso`, `top`, `front`, or `right`.
 - `select` picks a part by id or exact name; `select_face` picks one CAD face on a part; `visible` shows or hides a part.
 - `options` merges any subset of `edges`, `grid`, `ortho`, `section` (0–100), `explode` (0–180), and `mode` (`component`/`face`).
@@ -146,7 +146,7 @@ Prefix-stable while the definition and visibility are unchanged. Plugin lifecycl
 
 #### What the model sees
 
-Each call renders one text result headed `CAD workbench "<name>" (id <id>), part "<part name>" (<slug>)`. `state` returns the tab, model subject and load status, mesh totals with a 200-row listing cap, selection, display options, and camera; command actions return `… applied.` plus the same state block when the service reports one; `snapshot` returns the absolute PNG path, dimensions, byte count, and an instruction to open it with `read_image`. Failures render as `Error: cad_workbench: …` with correction guidance (open the workbench tab, pass `project`, use a part id).
+Each call renders one text result headed `CAD workbench "<name>" (id <id>), part "<part name>" (<slug>)`. `state` returns the tab, model subject and load status, mesh totals with a 200-row listing cap, selection, display options, and camera; command actions return `… applied.` plus the same state block when the service reports one; `snapshot` returns the absolute PNG path, dimensions, byte count, and an instruction to open it with the `Read` tool. Failures render as `Error: cad_workbench: …` with correction guidance (open the workbench tab, pass `project`, use a part id).
 
 #### Token effect
 
@@ -167,7 +167,7 @@ These limits define when the tool is a poor fit. They are current package constr
 - **Commands are view-state only** — the whitelist cannot edit geometry, run builds, or touch project files; the per-project HTTP API remains the surface for parametric work.
 - **Part resolution is exact** — ids or exact names only; substring or fuzzy matching is deliberately absent so ambiguous CAD names fail loudly instead of picking wrong.
 - **Single command in flight per call** — each invocation issues its requests sequentially and the tool declares no concurrency safety, so overlapping `cad_workbench` calls are not parallelized by the executor.
-- **No image attachment** — `snapshot` returns a path the model must open through `read_image`; the tool does not inline image content.
+- **No image attachment** — `snapshot` returns a path the model must open through the `Read` tool; the tool does not inline image content.
 
 <a id="dev-note"></a>
 ### Dev Note

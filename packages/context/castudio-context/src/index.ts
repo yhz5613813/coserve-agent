@@ -483,7 +483,7 @@ function renderViewport(viewport: CAStudioConnectedViewport): string {
   const part = state.part ?? { slug: 'default', name: 'default' }
   const files = part.slug === 'default' ? 'the workspace root' : `parts/${part.slug}/ under the workspace root`
   const lines = [
-    `- "${viewport.name}" — id ${viewport.id}, instance ${viewport.client.slice(0, 8)}, tab: ${WORKSPACE_LABELS[state.workspace] ?? state.workspace}`,
+    `- "${viewport.name}" — id ${viewport.id}, tab: ${WORKSPACE_LABELS[state.workspace] ?? state.workspace}`,
     `  Project / Part: "${viewport.name}" / "${part.name}" (${part.slug}) — part files are in ${files}; model paths are relative to it`,
     `  Model: ${renderModel(state.model)}`,
     `  Meshes: ${state.meshes.length} total${hidden > 0 ? `, ${hidden} hidden` : ''}`,
@@ -501,7 +501,7 @@ function renderViewport(viewport: CAStudioConnectedViewport): string {
  */
 function skillGuidePath(workspacePath: string): string {
   const separator = workspacePath.includes('\\') && !workspacePath.includes('/') ? '\\' : '/'
-  return [workspacePath.replace(/[\\/]+$/, ''), '.agents', 'skills', 'castudio', 'SKILL.md'].join(separator)
+  return [workspacePath.replace(/[\\/]+$/, ''), '.coserve', 'skills', 'castudio', 'SKILL.md'].join(separator)
 }
 
 /**
@@ -540,7 +540,7 @@ function renderState(
   return `A local CAStudio CAD service is running at ${origin}. ${listing}\n`
     + `Each project exposes a HTTP API at ${origin}/api/projects/<id> for parametric editing, builds, `
     + 'measurements, and structural and thermal simulation; project files live in the workspace path. '
-    + 'A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, '
+    + 'A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, '
     + 'structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project '
     + 'before CAD work. '
     + "Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint."

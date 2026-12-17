@@ -242,6 +242,19 @@ async function main() {
     if (!(await probePackage(envPy))) throw new Error('post-install probe failed; the environment is not usable');
   }
 
+  // Older builds used the same 0.2.0 version. Probe actual geometry before
+  // registering the environment. A missing feature must not erase an existing venv.
+  const surfaceCheck = [
+    'import cadflow as cad',
+    'with cad.Model() as model:',
+    '    if not hasattr(model, "smooth_fillet") or not hasattr(model, "blend_surface"):',
+    '        raise RuntimeError("Legacy CadFlow kernel: reinstall the bundled wheel with --force-reinstall --no-deps")',
+    '    rounded = model.smooth_fillet(model.box(12,12,12), 3.0)',
+    '    edges = rounded.continuity()["edges"]',
+    '    if not edges or any(e["level"] != "G2" for e in edges) or rounded.surface_quality()["issues"]:',
+    '        raise RuntimeError("CadFlow G2 surface verification failed")',
+  ].join('\n');
+  await run(envPy, ['-I', '-X', 'utf8', '-c', surfaceCheck], { label: 'CadFlow G2 surface check', timeout: PROBE_TIMEOUT_MS });
   await mkdir(dataDir, { recursive: true });
   // Stage inside the data dir so the atomic rename never crosses volumes.
   const staging = await mkdtemp(path.join(dataDir, '.parametric-runtime-'));

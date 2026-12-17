@@ -88,7 +88,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const result = await change;
     for (const project of await store.projects()) {
       const workspace = store.workspace(project.id);
-      const guide = path.join(workspace, '.agents', 'skills', 'castudio', 'SKILL.md');
+      const guide = path.join(workspace, '.coserve', 'skills', 'castudio', 'SKILL.md');
       if (await fs.stat(guide).then(s => s.isFile(), error => { if (error.code !== 'ENOENT') throw error; return false; })) await plugins.syncWorkspace(workspace);
     }
     return result;

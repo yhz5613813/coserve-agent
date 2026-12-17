@@ -501,6 +501,16 @@ function projectState(state: CAStudioViewportState): ProjectedState {
   }
 }
 
+/**
+ * One line per reported part (at most `MAX_PART_ROWS`) so the model can name a part to `select`, `select_face`
+ * or `visible`; a `state` read is the only result that lists them.
+ */
+function renderPartRows(state: ProjectedState): string[] {
+  const rows = state.parts.map(part => `  - ${part.name.length > 0 ? `"${part.name}"` : 'unnamed part'} (id ${part.id})${part.visible ? '' : ' [hidden]'}`)
+  const omitted = state.totalParts - state.parts.length
+  return omitted > 0 ? [...rows, `  - …and ${omitted} more`] : rows
+}
+
 /** Render the model-facing text for one canonical result. */
 function renderText(
   action: Action,
@@ -527,7 +537,8 @@ function renderText(
     : selection.name === '' ? `part id ${selection.meshId}` : `"${selection.name}" (${selection.meshId})`
   const lines = [
     `Model: ${subject} — ${status}`,
-    `Meshes: ${state.totalParts} total, ${state.hiddenParts} hidden (listing up to ${MAX_PART_ROWS})`,
+    `Meshes: ${state.totalParts} total, ${state.hiddenParts} hidden`,
+    ...(action === 'state' ? renderPartRows(state) : []),
     `Selection: ${selectionText}`,
     `Options: ortho ${state.options.ortho ? 'on' : 'off'}, section ${state.options.section}%, explode ${state.options.explode}, mode ${state.options.mode}`,
   ]
@@ -846,7 +857,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       + 'workspace (switch the model/parametric/structural/thermal tab), '
       + 'open (open a model file in the viewer, optionally switching to another part), '
       + 'and panel (expand or collapse the viewer, editor, files, or properties panel). '
-      + 'A CAD project holds parts: part "default" is the workspace root and every other part lives in parts/<slug>/. '
+      + 'A CAD project holds parts: part "default" is the workspace root and every other part lives in parts/{slug}/. '
       + 'Pass "partSlug" (from the "Project / Part" line of the CAStudio context) so a command only runs while the viewer shows that part; '
       + 'the service refuses it when the viewer shows a different part. Every result names the part the viewer shows. '
       + 'It only inspects and operates the view; geometry, colour and material edits go through the '
@@ -877,7 +888,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       },
       path: {
         type: 'string',
-        description: 'open only: model file path relative to the target part\'s workspace (the workspace root for part "default", parts/<slug>/ otherwise).',
+        description: 'open only: model file path relative to the target part\'s workspace (the workspace root for part "default", parts/{slug}/ otherwise).',
       },
       panel: {
         type: 'string',

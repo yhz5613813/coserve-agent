@@ -108,6 +108,14 @@ describe('shipped agent presets gate both shell tools by platform', () => {
 
   const definitions = presetRows.filter(row => row.name === '@deepseek-ai/dsh-agent-preset').map(row => row.config as import('@deepseek-ai/dsh-agent-preset-registry').PresetDefinition)
 
+  it('standard exposes file operations and search alongside the platform shell', () => {
+    const plugins = definitions.find(row => row.id === 'standard')!.plugins
+    expect(plugins).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' }),
+      expect.objectContaining({ id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search' }),
+    ]))
+  })
+
   it.each(['standard', 'ptc', 'cordis'])('preset %s gates its shell tool rows by platform', (preset) => {
     const entries: unknown = definitions.find(row => row.id === preset)!.plugins
     if (!Array.isArray(entries)) throw new TypeError(`preset ${preset} must parse to an entry array`)

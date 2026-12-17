@@ -12,7 +12,7 @@
 
 ## DSH 桌面集成
 
-桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.agents/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后使用桌面对话。DeepSeek 凭据和会话由 DSH 管理。
+桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.coserve/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后使用桌面对话。DeepSeek 凭据和会话由 DSH 管理。
 
 本地 AI CAD 与结构仿真工作台。通过对话、参数化源码和三维视图构建模型，在同一项目中完成 CAD 发布、结构分析、结果查看。
 
@@ -84,13 +84,13 @@ DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source
 - `GET /api/dsh/viewports` → 当前已连接（20 秒内有上报）的全部工作台，按最近上报时间倒序：`[{ id, name, workspacePath, ageMs, state }]`，`state` 为完整视口状态；未连接的项目不出现，供代理一次获取所有打开的工作台。
 - `snapshot` 指令把当前视口渲染为 PNG，写入项目 `artifacts/viewport/viewport-<UTC 时间戳>.png`，每个项目仅保留最新 10 张；响应返回工作区相对路径 `path`、绝对路径 `absolutePath`、字节数和宽高，可通过 `GET /api/projects/:id/file?path=<path>` 读取。
 
-视口状态与指令结果由打开的页面执行，服务端只负责转发、超时判定和截图落盘；状态只保存在内存中、不落盘，服务重启后需页面重新上报。关闭页面后 `connected` 在 20 秒内变为 false，此时应请用户打开 CAD 工作台标签页。多窗口同时打开时指令结果采用先到先得；接口沿用现有回环地址与来源检查，无额外身份验证。生成到项目 `.agents/skills/castudio/SKILL.md` 的技能文档包含全部指令的请求示例。
+视口状态与指令结果由打开的页面执行，服务端只负责转发、超时判定和截图落盘；状态只保存在内存中、不落盘，服务重启后需页面重新上报。关闭页面后 `connected` 在 20 秒内变为 false，此时应请用户打开 CAD 工作台标签页。多窗口同时打开时指令结果采用先到先得；接口沿用现有回环地址与来源检查，无额外身份验证。生成到项目 `.coserve/skills/castudio/SKILL.md` 的技能文档包含全部指令的请求示例。
 
 ## 散热器自动优化 Skill
 
 内置 [heatsink-optimization](resources/heatsink-optimization/SKILL.md) 指导有 Gmsh Python 源码的散热器依据实测结果调整几何、修复失败候选，并说明制造与网格风险。热仿真结果页点击“自动优化”后，每次设计提案自动携带技能全文与 SHA256；DSH 的原有消息日志保留实际输入，不需要手动调用技能。技能不新增工具权限，任务服务继续独立负责冻结工况、几何约束、预算、求解和复核。
 
-准备 CAD 项目时，同一技能会安装到 `.agents/skills/heatsink-optimization/SKILL.md`，供普通设计对话发现。已有项目在下次打开时补装；用户修改过的项目副本不覆盖。自动优化始终使用随安装分发的版本，项目副本修改不会改变自动任务。当前只使用任务内历史，不提供跨项目学习或模型训练。
+准备 CAD 项目时，同一技能会安装到 `.coserve/skills/heatsink-optimization/SKILL.md`，供普通设计对话发现。已有项目在下次打开时补装；用户修改过的项目副本不覆盖。自动优化始终使用随安装分发的版本，项目副本修改不会改变自动任务。当前只使用任务内历史，不提供跨项目学习或模型训练。
 
 ## 开发与验证
 

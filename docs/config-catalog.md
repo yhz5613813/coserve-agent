@@ -518,6 +518,13 @@ export interface ConnectionConfig {
   cookieMaxAgeDays?: number
   /** Maximum buffered JSON body for every `/api` request. Default: 300 MiB. */
   maxRequestBodyBytes?: number
+  /**
+   * Admit every browser that passes the Host/Origin fence without the printed
+   * launch token: the first index GET mints the session cookie. Only for
+   * deployments where network placement or a gateway already restricts access.
+   * Default: false.
+   */
+  openAccess?: boolean
 }
 
 /** Timing for generation readiness and automatic reconnection. */
@@ -602,7 +609,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-client-ui-castudio`
 
 - `inject`: `sessionController` · `subagents` · `jobs` · `agentPresets`
-- `source`: [`packages/client/ui-castudio/src/index.ts:23`](../packages/client/ui-castudio/src/index.ts)
+- `source`: [`packages/client/ui-castudio/src/index.ts:27`](../packages/client/ui-castudio/src/index.ts)
 
 ```ts config-catalog
 /** Deployment-owned local service and scheduling limits. */
@@ -656,6 +663,8 @@ export interface Config {
 ```ts config-catalog
 /** Public contact options and live device-local onboarding progress. */
 export interface Config extends ContactConfig {
+  /** Use the local identity (no cloud sign-in or onboarding) in the browser, as Desktop does. Default: false. */
+  localAccount: boolean
   /** Onboarding progress format version. */
   version: Volatile<1>
   /** Last accepted onboarding page. */
@@ -3003,6 +3012,8 @@ export interface Config {
   runnerFailureSignatures?: string[]
   /** Positive timeout for each functional probe; zero would mean unbounded to Node. */
   probeTimeoutMs?: number
+  /** Whether the built-in Windows runner registers the ACL diagnosis skill when a skill registry is mounted. */
+  aclDiagnosisSkill?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sandbox-local -->
@@ -3418,7 +3429,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-skill`
 
-- `source`: [`packages/skill/skill/src/index.ts:278`](../packages/skill/skill/src/index.ts)
+- `source`: [`packages/skill/skill/src/index.ts:272`](../packages/skill/skill/src/index.ts)
 
 ```ts config-catalog
 /** Skill registry configuration. */
@@ -3435,7 +3446,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-skill-filesystem`
 
 - `inject`: `skills`
-- `source`: [`packages/skill/skill-filesystem/src/index.ts:48`](../packages/skill/skill-filesystem/src/index.ts)
+- `source`: [`packages/skill/skill-filesystem/src/index.ts:47`](../packages/skill/skill-filesystem/src/index.ts)
 
 ```ts config-catalog
 /** Local filesystem skill provider configuration. */
@@ -3467,6 +3478,34 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-skill-filesystem -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-skill-manager -->
+<a id="deepseek-aidsh-skill-manager"></a>
+
+## `@deepseek-ai/dsh-skill-manager`
+
+- `source`: [`packages/skill/skill-manager/src/index.ts:32`](../packages/skill/skill-manager/src/index.ts)
+
+```ts config-catalog
+/** Skill manager configuration. */
+export interface Config extends UploadLimits {
+  /** DeepSeek Harness home; defaults to `$COSERVE_HOME` or `~/.coserve`, as in `dsh-skill-filesystem`. */
+  coserveHome?: string
+}
+
+/** Upload limits, all in files or decoded bytes. */
+export interface UploadLimits {
+  /** Most files one skill may hold. */
+  readonly maxFiles: number
+  /** Most decoded bytes across all files. */
+  readonly maxTotalBytes: number
+  /** Most decoded bytes of one file. */
+  readonly maxFileBytes: number
+  /** Most bytes of one ZIP archive. */
+  readonly maxArchiveBytes: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-skill-manager -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-skill-office -->
 <a id="deepseek-aidsh-skill-office"></a>
@@ -4125,7 +4164,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-tool-castudio`
 
 - `inject`: `tools`
-- `source`: [`packages/context/tool-castudio/src/index.ts:40`](../packages/context/tool-castudio/src/index.ts)
+- `source`: [`packages/context/tool-castudio/src/index.ts:42`](../packages/context/tool-castudio/src/index.ts)
 
 ```ts config-catalog
 /** CAStudio service scheduling bounds. Invalid values fail plugin load. */
@@ -5026,6 +5065,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | `@deepseek-ai/dsh-client-ui-sidebar-right` | — | [`packages/client/ui-sidebar-right/src/index.ts`](../packages/client/ui-sidebar-right/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-sidebar-terminal` | — | [`packages/client/ui-sidebar-terminal/src/index.ts`](../packages/client/ui-sidebar-terminal/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-skill` | — | [`packages/client/ui-skill/src/index.ts`](../packages/client/ui-skill/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-skill-manager` | — | [`packages/client/ui-skill-manager/src/index.ts`](../packages/client/ui-skill-manager/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-subagent` | — | [`packages/client/ui-subagent/src/index.ts`](../packages/client/ui-subagent/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-tool` | — | [`packages/client/ui-tool/src/index.ts`](../packages/client/ui-tool/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-user-questions` | — | [`packages/client/ui-user-questions/src/index.ts`](../packages/client/ui-user-questions/src/index.ts) |

@@ -32,7 +32,9 @@ export const zh = {
   serviceExitedReason: '服务进程意外退出。', serviceTimeout: '服务未在限定时间内就绪，可能是磁盘较慢或被杀毒软件拦截，请重试。',
   serviceUnreachable: '已配置的 CAStudio 地址没有响应。', serviceStopped: '服务已停止。',
 } as const
+/** Every message key of the workbench dictionaries. */
 export type StudioKey = keyof typeof zh
+/** English dictionary of the workbench; it has the same keys as the Chinese one. */
 export const en: Record<StudioKey, string> = {
   pinnedPart: 'Read-only reference', openRevision: 'Open referenced version', revisionId: 'Revision',
   projectParts: 'Project parts · read only', unpublished: 'Unpublished', stalePart: 'Part replaced or project mismatch. Choose again.',

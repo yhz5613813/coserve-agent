@@ -121,29 +121,6 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
           class="brandIdentity"
         >
           <span
-            class="brandMark"
-          >
-            <div
-              data-slot="sidebar.brand.mark"
-              style="display: contents;"
-            >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <svg
-                  aria-hidden="true"
-                  class="artwork"
-                  data-content="32bfa8a1"
-                  height="24"
-                  preserveAspectRatio="xMidYMid slice"
-                  viewBox="70 70 125 140"
-                  width="24"
-                />
-              </span>
-            </div>
-          </span>
-          <span
             class="brandName"
           >
             <div
@@ -286,7 +263,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
             <svg
               aria-hidden="true"
               class="artwork"
-              data-content="4341ab0b"
+              data-content="da655699"
               height="24"
               preserveAspectRatio="xMidYMid slice"
               viewBox="70 70 125 140"
@@ -395,29 +372,6 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
           aria-hidden="true"
           class="brandIdentity"
         >
-          <span
-            class="brandMark"
-          >
-            <div
-              data-slot="sidebar.brand.mark"
-              style="display: contents;"
-            >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <svg
-                  aria-hidden="true"
-                  class="artwork"
-                  data-content="c0921277"
-                  height="24"
-                  preserveAspectRatio="xMidYMid slice"
-                  viewBox="70 70 125 140"
-                  width="24"
-                />
-              </span>
-            </div>
-          </span>
           <span
             class="brandName"
           >
@@ -553,29 +507,6 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
           aria-hidden="true"
           class="brandIdentity"
         >
-          <span
-            class="brandMark"
-          >
-            <div
-              data-slot="sidebar.brand.mark"
-              style="display: contents;"
-            >
-              <span
-                class="copyVersion"
-                data-copy-version="true"
-              >
-                <svg
-                  aria-hidden="true"
-                  class="artwork"
-                  data-content="51459479"
-                  height="24"
-                  preserveAspectRatio="xMidYMid slice"
-                  viewBox="70 70 125 140"
-                  width="24"
-                />
-              </span>
-            </div>
-          </span>
           <span
             class="brandName"
           >

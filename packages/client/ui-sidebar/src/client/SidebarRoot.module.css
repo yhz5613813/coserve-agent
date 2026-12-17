@@ -69,10 +69,6 @@
   transform: translateY(1px);
 }
 
-:global([data-windows-titlebar]) .brandMark {
-  transform: translateX(1px);
-}
-
 :global([data-windows-titlebar]) .brandName {
   font-weight: 400;
 }
@@ -270,21 +266,13 @@
   cursor: default;
 }
 
-/* Mark and name are independent slots; the shell owns their shared baseline,
-   spacing, and height so either occupant can vary in width. */
+/* The expanded brand row holds the name slot alone; the shell owns its
+   baseline and height so any occupant can vary in width. */
 .brandIdentity {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   height: 24px;
   min-width: 0;
-}
-
-.brandMark {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .brandName {

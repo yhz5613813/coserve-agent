@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import koffi from 'koffi'
 
 import { resolvePwshPath } from '@deepseek-ai/dsh-pwsh-local'
 import { AclWriteGrant, tempWriteSid, workspaceWriteSid } from '../src/index.ts'
@@ -39,6 +40,8 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
   let secretFile!: string
   let escapeFile!: string
   let worldWritableDir!: string
+  let expectedCim: string
+  const cimProbe = "try{Get-CimInstance Win32_OperatingSystem -ErrorAction Stop|Out-Null;'CIM: OK'}catch{'CIM: DENIED'}"
   // The ambient-writable probe target: a subdirectory of C:\Users\Public.
   // INTERACTIVE/LOCAL are absent from BOTH restricting lists, so the Public
   // tree's INTERACTIVE grant must NOT satisfy the write check — the ambient
@@ -48,6 +51,9 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
   let publicProbeDir: string | undefined
 
   beforeAll(() => {
+    // Windows PowerShell 5.1 lacks Environment.IsPrivilegedProcess. Measure
+    // the caller's elevation independently of the confined PowerShell probe.
+    expectedCim = koffi.load('shell32.dll').func('int __stdcall IsUserAnAdmin()')() ? 'CIM: OK' : 'CIM: DENIED'
     scratchRoot = mkdtempSync(join(tmpdir(), 'dsh-acl-runner-'))
     writableDir = join(scratchRoot, 'writable')
     mkdirSync(writableDir)
@@ -74,6 +80,44 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     if (publicProbeDir !== undefined) rmSync(publicProbeDir, { recursive: true, force: true })
   })
 
+  it('isolates Windows PowerShell from a shared CP936 console without changing the parent', () => {
+    // Only the test parent changes its private console. The runner inherits it.
+    const parent = `
+      import koffi from ${JSON.stringify(import.meta.resolve('koffi'))}
+      import { spawnSync } from 'node:child_process'
+      const kernel = koffi.load('kernel32.dll')
+      kernel.func('int __stdcall FreeConsole()')()
+      if (!kernel.func('int __stdcall AllocConsole()')()) throw Error('AllocConsole')
+      if (!kernel.func('int __stdcall SetConsoleOutputCP(uint32)')(936)) throw Error('SetConsoleOutputCP')
+      const child = spawnSync(process.execPath, process.argv.slice(1), { encoding: 'utf8' })
+      if (child.error) throw child.error
+      process.stdout.write(JSON.stringify({
+        status: child.status, stdout: child.stdout.trim(), stderr: child.stderr,
+        parentCP: kernel.func('uint32 __stdcall GetConsoleOutputCP()')(),
+      }))
+    `
+    const result = spawnSync(process.execPath, [
+      '--input-type=module', '-e', parent, '--', '--import', 'tsx/esm', runnerEntry,
+      '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'read-only', '--',
+      join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      '-NoProfile', '-NonInteractive', '-Command', "Write-Output '中文孔板'",
+    ], { windowsHide: true, encoding: 'utf8', timeout: 30_000 })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({ status: 0, stdout: '中文孔板', stderr: '', parentCP: 936 })
+  }, 35_000)
+
+  it('runs PowerShell with piped output when the desktop runner starts without a console', () => {
+    const detach = `import koffi from ${JSON.stringify(import.meta.resolve('koffi'))}
+      koffi.load('kernel32.dll').func('int __stdcall FreeConsole()')()`
+    const result = spawnSync(process.execPath, [
+      '--import', 'tsx/esm', '--import', `data:text/javascript,${encodeURIComponent(detach)}`, runnerEntry,
+      '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'read-only', '--',
+      resolvePwshPath(), '-NoProfile', '-NonInteractive', '-Command', "Write-Output 'console-ready'",
+    ], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout.trim()).toBe('console-ready')
+  })
+
   it('workspace-write: the confined child writes granted directories only', () => {
     const probe = [
       "$ErrorActionPreference='SilentlyContinue';",
@@ -90,11 +134,11 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       // UAC-filtered caller's child fails the WMI namespace check
       // (0x80041003), while a privileged caller's enabled Administrators
       // group passes it. Label the outcome expected for the child's token.
-      "$elevated=[Environment]::IsPrivilegedProcess;try{Get-CimInstance Win32_OperatingSystem -ErrorAction Stop|Out-Null;$cim=$true}catch{$cim=$false};if($elevated -eq $cim){'CIM: PASS'}else{'CIM: FAIL'}",
+      cimProbe,
     ].join('')
     const result = runRunner([
       '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'workspace-write',
-      '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+      '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
     ])
     expect(result.status, `stderr: ${result.stderr}`).toBe(0)
     expect(result.stdout).toContain('LANGMODE: FullLanguage')
@@ -102,7 +146,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     expect(result.stdout).toContain('TEMP-WRITE: OK')
     expect(result.stdout).toContain('ESCAPE-WRITE: DENIED')
     expect(result.stdout).toContain('SECRET-READ: OK')
-    expect(result.stdout).toContain('CIM: PASS')
+    expect(result.stdout).toContain(expectedCim)
     expect(existsSync(escapeFile)).toBe(false)
     expect(existsSync(join(writableDir, 'child-wrote.txt'))).toBe(true)
   }, 30_000)
@@ -119,13 +163,11 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       // PowerShell's $null redirection discards without opening NUL — must keep working.
       'echo hi > $null;\'DOLLAR-NULL: OK\';',
       `try{Get-Content '${secretFile}' -ErrorAction Stop | Out-Null;'SECRET-READ: OK'}catch{'SECRET-READ: DENIED'};`,
-      // The same caller-token split holds under read-only: the probe labels
-      // whether CIM availability matches the child's privilege.
-      "$elevated=[Environment]::IsPrivilegedProcess;try{Get-CimInstance Win32_OperatingSystem -ErrorAction Stop|Out-Null;$cim=$true}catch{$cim=$false};if($elevated -eq $cim){'CIM: PASS'}else{'CIM: FAIL'}",
+      cimProbe,
     ].join('')
     const result = runRunner([
       '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'read-only',
-      '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+      '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
     ])
     expect(result.status, `stderr: ${result.stderr}`).toBe(0)
     expect(result.stdout).toContain('LANGMODE: ConstrainedLanguage')
@@ -134,7 +176,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     expect(result.stdout).toContain('NUL-WRITE: DENIED')
     expect(result.stdout).toContain('DOLLAR-NULL: OK')
     expect(result.stdout).toContain('SECRET-READ: OK')
-    expect(result.stdout).toContain('CIM: PASS')
+    expect(result.stdout).toContain(expectedCim)
     expect(existsSync(join(writableDir, 'readonly-child-wrote.txt'))).toBe(false)
   }, 30_000)
 
@@ -154,7 +196,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     ].join('')
     const result = runRunner([
       '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'workspace-write',
-      '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+      '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
     ])
     expect(result.status, `stderr: ${result.stderr}`).toBe(0)
     expect(result.stdout).toContain('DELETE-FILE: OK')
@@ -183,7 +225,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       const result = runRunner([
         '--workspace', seamWorkspace, '--temp', privateTemp, '--mode', 'workspace-write', '--write-sid', writeSid,
         '--temp-write-sid', privateTempSid,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
       ])
       expect(result.status, `stderr: ${result.stderr}`).toBe(0)
       // The runner granted nothing (only the caller's temp-SID grant
@@ -346,7 +388,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       ].join('')
       const downgraded = runRunner([
         '--workspace', writableDir, '--temp', isolatedTemp, '--mode', 'read-only',
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', downgradeProbe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', downgradeProbe,
       ])
       expect(downgraded.status, `stderr: ${downgraded.stderr}`).toBe(0)
       expect(downgraded.stdout).toContain('DOWNGRADE-WRITE: DENIED')
@@ -359,7 +401,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       const reupgraded = runRunner([
         '--workspace', writableDir, '--temp', privateTemp, '--mode', 'workspace-write', '--write-sid', writeSid,
         '--temp-write-sid', privateTempSid,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', reupgradeProbe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', reupgradeProbe,
       ])
       expect(reupgraded.status, `stderr: ${reupgraded.stderr}`).toBe(0)
       expect(reupgraded.stdout).toContain('REUPGRADE-WRITE: OK')
@@ -386,7 +428,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     for (const mode of ['read-only', 'workspace-write'] as const) {
       const result = runRunner([
         '--workspace', writableDir, '--temp', isolatedTemp, '--mode', mode,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
       ])
       expect(result.status, `stderr: ${result.stderr}`).toBe(0)
       expect(result.stdout, `mode: ${mode}`).toContain('PUBLIC-WRITE: DENIED')
@@ -421,7 +463,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       ].join('')
       const result = runRunner([
         '--workspace', writableDir, '--temp', isolatedTemp, '--mode', mode,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
       ])
       expect(result.status, `mode: ${mode}\nstderr: ${result.stderr}`).toBe(0)
       expect(result.stdout, `mode: ${mode}`).toContain('CMD-DEL: DENIED')
@@ -483,7 +525,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
       const result = runRunner([
         '--workspace', ownWorkspace, '--temp', ownTemp, '--mode', 'workspace-write',
         '--write-sid', ownWorkspaceSid, '--temp-write-sid', ownTempSid,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
       ])
       expect(result.status, `stderr: ${result.stderr}`).toBe(0)
       expect(result.stdout).toContain('ownWork: DELETED')
@@ -518,7 +560,7 @@ describe.skipIf(!isWin32 || !pwshAvailable())('windows-acl runner', () => {
     for (const mode of ['read-only', 'workspace-write'] as const) {
       const result = runRunner([
         '--workspace', writableDir, '--temp', isolatedTemp, '--mode', mode,
-        '--', 'pwsh', '/NoLogo', '/NonInteractive', '/NoProfile', '/Command', probe,
+        '--', resolvePwshPath(), '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe,
       ])
       expect(result.status, `mode: ${mode}\nstderr: ${result.stderr}`).toBe(0)
       expect(result.stdout, `mode: ${mode}`).toContain('CMD-NUL: OK')
@@ -557,7 +599,7 @@ TryOpen 'FILE' '${join(granted, 'file.txt')}'
 TryOpen 'NESTED-FILE' '${join(child, 'deep.txt')}'
 TryOpen 'DIRECTORY' '${child}'
 `
-      const result = spawnSync('pwsh', ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe], { encoding: 'utf8', timeout: 60_000 })
+      const result = spawnSync(resolvePwshPath(), ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command', probe], { encoding: 'utf8', timeout: 60_000 })
       expect(result.status, `stderr: ${result.stderr}`).toBe(0)
       expect(result.stdout).toContain('FILE: OK')
       expect(result.stdout).toContain('NESTED-FILE: OK')

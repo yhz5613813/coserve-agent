@@ -65,6 +65,7 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { checkModelEndpoint, modelFetch, networkFault } from './network.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
 
 /**
@@ -423,6 +424,8 @@ export class PiAiAdapter extends LlmAdapter {
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
     const vision = requiresLocalVision(options) ? this.visionOrigin(model) : undefined
+    const customTransport = model.api === 'openai-completions' || model.api === 'openai-responses' || model.api === 'anthropic-messages'
+    if (customTransport) checkModelEndpoint(model.baseUrl)
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -476,7 +479,7 @@ export class PiAiAdapter extends LlmAdapter {
         try {
           if (vision && localVisionOrigin(input instanceof Request ? input.url : String(input)) !== vision)
             throw new LlmError('CAD vision endpoint changed.', 'UNSUPPORTED_CONTENT')
-          const response = await globalThis.fetch(input, vision ? { ...init, redirect: 'error' } : init)
+          const response = await modelFetch(input, init)
           fetchFailure = undefined
           return response
         } catch (error) {
@@ -486,8 +489,8 @@ export class PiAiAdapter extends LlmAdapter {
       }
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
-        ...vision ? { fetch: requestFetch, transport: 'sse' as const }
-          : model.api === 'openai-completions' ? { fetch: requestFetch } : {},
+        ...customTransport || vision ? { fetch: requestFetch } : {},
+        ...vision ? { transport: 'sse' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
@@ -507,13 +510,15 @@ export class PiAiAdapter extends LlmAdapter {
           if (chunk.type === 'finish' && chunk.reason.kind === 'error' && fetchFailure !== undefined) {
             // The SDK replaces fetch failures with "Connection error." and pi-ai
             // drops their cause. Keep the original detail in the durable failure.
-            const detail = errorChain(fetchFailure)
+            const fault = networkFault(fetchFailure)
+            const detail = fault?.message ?? errorChain(fetchFailure)
             yield {
               ...chunk,
               reason: {
                 ...chunk.reason,
                 failure: {
                   ...chunk.reason.failure,
+                  ...fault ? { code: fault.code } : {},
                   message: `${chunk.reason.failure.message}: ${detail}`,
                 },
               },

@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import { resolvePwshPath } from '@deepseek-ai/dsh-pwsh-local'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -40,6 +41,17 @@ describe.skipIf(!isWin32 || !pwshAvailable())('pwsh-sandbox real ACL confinement
   let secretFile!: string
   let escapeFile!: string
   let executor!: SandboxPwshExecutor
+  let legacy!: SandboxPwshExecutor
+
+  async function createExecutor(pwshPath?: string) {
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(LocalSandboxProvider, {})
+    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: writableDir })
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(SandboxPwshExecutor, pwshPath ? { pwshPath } : {})
+    return ctx.shell as SandboxPwshExecutor
+  }
 
   beforeAll(async () => {
     // The workspace escape sits under the profile. A separate directory under
@@ -53,18 +65,48 @@ describe.skipIf(!isWin32 || !pwshAvailable())('pwsh-sandbox real ACL confinement
     writeFileSync(secretFile, 'top secret - must stay readable to prove the read boundary')
     escapeFile = join(scratchRoot, 'escaped.txt')
 
-    const ctx = new Context()
-    await ctx.plugin(LocalSandboxProvider, {})
-    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: writableDir })
-    await ctx.plugin(LocalSubprocessRuntime)
-    await ctx.plugin(SandboxPwshExecutor, {})
-    executor = ctx.shell as SandboxPwshExecutor
+    executor = await createExecutor()
+    legacy = await createExecutor(join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
   })
 
   afterAll(() => {
     rmSync(scratchRoot, { recursive: true, force: true })
     rmSync(outsideTempDir, { recursive: true, force: true })
   })
+
+  it('returns UTF-8 text with no language-mode diagnostics', async () => {
+    const result = await run(executor, executor.resolve({ command: "Write-Output '中文孔板'" }))
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr.text).toBe('')
+    expect(result.stdout.text.trim()).toBe('中文孔板')
+  }, 60_000)
+
+  it.each(['read-only', 'workspace-write'] as const)('Windows PowerShell 5.1 %s emits UTF-8 without a native pipe BOM', async (mode) => {
+    const reader = join(writableDir, 'stdin.cjs')
+    writeFileSync(reader, "console.log(require('node:fs').readFileSync(0).toString('hex'))")
+    const command = `$ExecutionContext.SessionState.LanguageMode; Write-Output '中文孔板'; '中文孔板' | & '${process.execPath}' '${reader}'`
+    const result = await run(legacy, legacy.resolve({ command, sandboxPolicy: { mode, workspaceRoot: writableDir } }))
+    expect(result.exitCode, result.stderr.text).toBe(0)
+    expect(result.stderr.text).toBe('')
+    expect(result.stdout.text.trim().split(/\r?\n/u)).toEqual([
+      mode === 'read-only' ? 'ConstrainedLanguage' : 'FullLanguage',
+      '中文孔板',
+      Buffer.from('中文孔板\r\n').toString('hex'),
+    ])
+  }, 60_000)
+
+  it.each([
+    "Write-Output x | Out-File -FilePath $target",
+    "[IO.File]::WriteAllText($target, 'x')",
+  ])('classifies localized Windows PowerShell access errors from %s', async (write) => {
+    const command = "[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::GetCultureInfo('zh-CN'); "
+      + `$target = '${escapeFile}'; ${write}`
+    const result = await run(legacy, legacy.resolve({ command }))
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr.text).toContain('UnauthorizedAccessException')
+    expect(result.sandbox?.denied).toBe(true)
+    expect(existsSync(escapeFile)).toBe(false)
+  }, 60_000)
 
   it('read-only: ordinary path writes denied, reads fine, partial and denial facts ride the result', async () => {
     const policy: SandboxExecutionPolicy = { mode: 'read-only', workspaceRoot: writableDir }

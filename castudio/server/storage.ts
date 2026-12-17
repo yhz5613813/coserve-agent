@@ -54,8 +54,8 @@ export const supportedModels = /\.(glb|gltf|stl|obj|step|stp|scadpkg|zip)$/i;
 export const ASSEMBLY_FILE = 'assembly.json';
 const excluded = new Set(['.git', '.pi', '.studio', '.venv', 'venv', 'node_modules', '__pycache__']);
 // .CATPart/.CATProduct are deliberately absent from supportedModels (kind 'file': no direct preview) but count as CAD for category purposes.
-const cadModels = /\.(step|stp|stl|glb|gltf|obj|scadpkg|CATPart|CATProduct)$/i;
-const bookkeeping = /^(AGENTS\.md|studio-[\w.-]+\.json|workflow-[\w.-]+\.json|geometry-check\.json|[\w.-]*manifest\.json|[\w.-]*\.bindings\.json|(job|published|state|run|program)\.json)$/i;
+const cadModels = /\.(step|stp|stl|glb|gltf|obj|scadpkg|FCStd|CATPart|CATProduct)$/i;
+const bookkeeping = /^(AGENTS\.md|CLAUDE\.md|studio-[\w.-]+\.json|workflow-[\w.-]+\.json|geometry-check\.json|[\w.-]*manifest\.json|[\w.-]*\.bindings\.json|(job|published|state|run|program)\.json)$/i;
 const shortId = (part: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part) ? part.slice(0, 8) : part;
 /** Role of a workspace file, derived from the layouts written by imports, builds, parametric publishes, simulations and studio services. */
 export function artifactCategory(relative: string): ArtifactCategory {
@@ -295,8 +295,9 @@ export class Store {
         if (entry.isSymbolicLink()) continue;
         const target = path.join(dir, entry.name);
         const relative = path.relative(root, target).split(path.sep).join('/');
-        if (entry.isDirectory()) { if (relative !== '.agents' && !excluded.has(entry.name)) await visit(target); continue; }
-        if (entry.isFile() && relative !== 'AGENTS.md') found.push(relative);
+        // `.coserve` and `CLAUDE.md` are the prepared skeleton, and `.claude` may still hold the link to its skills that an earlier build made; `.agents` and `AGENTS.md` are the skeleton older versions prepared.
+        if (entry.isDirectory()) { if (relative !== '.coserve' && relative !== '.claude' && relative !== '.agents' && !excluded.has(entry.name)) await visit(target); continue; }
+        if (entry.isFile() && relative !== 'CLAUDE.md' && relative !== 'AGENTS.md') found.push(relative);
       }
     };
     try { await visit(root); }

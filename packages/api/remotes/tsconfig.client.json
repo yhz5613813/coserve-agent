@@ -113,6 +113,9 @@
       "path": "../../document/office-to-pdf"
     },
     {
+      "path": "../../skill/skill-manager"
+    },
+    {
       "path": "../account-controller"
     },
     {
