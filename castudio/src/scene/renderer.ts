@@ -166,11 +166,23 @@ export class CadRenderer {
   fit(view: 'iso' | 'top' | 'front' | 'right' = 'iso') {
     const box = new THREE.Box3().setFromObject(this.model); if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
-    const aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
-    const radius = size.length() * 0.5, distance = radius / Math.sin(THREE.MathUtils.degToRad(17)) * Math.max(1, 1 / aspect) * 1.12;
+    const rect = this.host.getBoundingClientRect();
+    const width = Math.max(rect.width, 1), height = Math.max(rect.height, 1), aspect = width / height;
+    const panel = this.host.closest('.studio-surface')?.querySelector<HTMLElement>(
+      '.analysis-card:not([data-expanded]), .workbench[data-floating] > .wb-panel:not(.wb-viewer,.collapsed):not([hidden])');
+    const overlay = panel?.getBoundingClientRect();
+    let right = 0, bottom = 0;
+    if (overlay?.width && overlay.left < rect.right && overlay.top < rect.bottom) {
+      if (overlay.width > width * 0.85) bottom = Math.min(height * 0.85, rect.bottom - overlay.top + 8);
+      else right = Math.min(width * 0.85, rect.right - overlay.left + 8);
+    }
+    const scale = height / Math.min(width - right, height - bottom);
+    const radius = size.length() * 0.5, distance = radius / Math.sin(THREE.MathUtils.degToRad(17)) * scale * 1.12;
     const direction = view === 'top' ? new THREE.Vector3(0.001, 0, 1) : view === 'front' ? new THREE.Vector3(0, -1, 0.001) : view === 'right' ? new THREE.Vector3(1, 0, 0.001) : new THREE.Vector3(0.85, -1.3, 2.4);
     this.camera.position.copy(center).addScaledVector(direction.normalize(), distance); this.camera.near = Math.max(0.001, distance / 10000); this.camera.far = distance * 100;
-    if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1; }
+    if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * scale * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1; }
+    this.camera.setViewOffset(width, height, right / 2, bottom / 2, width, height);
+    this.needsRender = true;
     this.camera.updateProjectionMatrix(); this.controls.target.copy(center); this.controls.update();
   }
   snapshot() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }

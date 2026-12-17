@@ -1,7 +1,11 @@
 import { createServer, type Server } from 'node:http'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { cadScopes } from '@deepseek-ai/dsh-castudio-context'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -49,6 +53,8 @@ class FakeCAStudio {
   commandStatus = 200
   commandBody: unknown = { ok: true, state: VIEWPORT_STATE }
   requests: RecordedRequest[] = []
+  files: { path: string }[] = []
+  target = { id: 'p--plate', partId: 'part1', slug: 'plate', name: 'Plate', revision: null, dirty: false, draftWindows: [] as string[] }
 
   private constructor() {
     this.server = createServer((req, res) => {
@@ -71,6 +77,11 @@ class FakeCAStudio {
         }
         // The tool names the CAD instance in the query string; routing only looks at the path.
         const pathname = (req.url ?? '').split('?')[0] ?? ''
+        if (pathname === '/api/projects/p/target') return json(200, this.target)
+        if (pathname === '/api/optimizations/driver') return json(200, { available: true })
+        if (pathname === '/api/projects/p--plate/files') return json(200, this.files)
+        if (pathname === '/api/projects/p--plate/parameters') return json(200, { hash: 'params' })
+        if (pathname.startsWith('/api/projects/p--plate/')) return json(200, { id: 'run1' })
         if (req.method === 'GET' && /^\/api\/projects\/[^/]+\/viewport\/state$/.test(pathname)) {
           json(200, this.stateBody)
           return
@@ -142,6 +153,138 @@ function lastCommand(fake: FakeCAStudio): unknown {
 afterEach(async () => {
   await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   await Promise.all(fakes.splice(0).map(fake => fake.close()))
+})
+
+async function scopedPart(initialDirty = false) {
+  const fake = await fakeCAStudio()
+  const { ctx } = await mount({ url: fake.url })
+  const session = { id: 'session1', header: { cwd: '' } }
+  cadScopes.set(session, { project: 'p', target: { ...fake.target, dirty: initialDirty } })
+  const agent = { session } as NonNullable<Parameters<typeof executeModelToolFixture>[1]['agent']>
+  const call = (args: Record<string, unknown>) => executeModelToolFixture(ctx, {
+    agent, name: 'cad_part', callId: ToolCallId('part-call'), arguments: args, signal: SIGNAL,
+  })
+  return { fake, call }
+}
+
+describe('cad_part selected target', () => {
+  it('restricts a prepared offline workspace before any scope or conversation marker exists', async () => {
+    const { ctx } = await mount()
+    const cwd = await mkdtemp(join(tmpdir(), 'offline-cad-'))
+    try {
+      const dir = join(cwd, '.agents', 'skills', 'castudio')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'SKILL.md'), 'CAD')
+      const session = { header: { cwd } }
+      const check = (name: string) => ctx.waterfall('tools/pre-execute', { agent: { session }, name } as never, () => Promise.resolve(undefined as never))
+      expect(await check('shell')).toMatchObject({ kind: 'deny' })
+      expect(await check('write')).toMatchObject({ kind: 'deny' })
+      expect(await check('skill')).toBeUndefined()
+      expect(await check('todo_write')).toBeUndefined()
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the fresh draft state after a previously dirty window expires', async () => {
+    const { fake, call } = await scopedPart(true)
+    expect((await call({ action: 'start' })).isError).toBe(false)
+    expect(fake.requests.at(-1)?.url).toBe('/api/projects/p--plate/parametric/start')
+  })
+
+  it('never supplies a fabricated editor confirmation or overwrite token', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'publish_parametric', payload: '{"editor":{},"confirmFiles":"x"}' })
+    expect(fake.requests.at(-1)?.body).toEqual({ partId: 'part1', baseRevision: null, requestId: 'part-call' })
+  })
+
+  it('checks the driver read-only and scopes optimization tasks and deliveries to the selected part', async () => {
+    const { fake, call } = await scopedPart()
+    expect((await call({ action: 'optimization_delivery', run: '../other' })).isError).toBe(true)
+    await call({ action: 'optimization_driver' })
+    await call({ action: 'optimization_list' })
+    await call({ action: 'optimization_start', run: 'baseline', payload: '{"maxAttempts":3}' })
+    for (const action of ['optimization_status', 'optimization_cancel', 'optimization_resume', 'optimization_deliveries', 'optimization_delivery']) {
+      expect((await call({ action, run: 'task1' })).isError).toBe(false)
+    }
+    const base = '/api/projects/p--plate/optimizations'
+    expect(fake.requests.filter(r => !r.url.includes('/target?')).map(r => [r.method, r.url, r.body])).toEqual([
+      ['GET', '/api/optimizations/driver', undefined],
+      ['GET', base, undefined],
+      ['POST', base, { baselineRunId: 'baseline', policy: { maxAttempts: 3 } }],
+      ['GET', base + '/task1', undefined],
+      ['POST', base + '/task1/cancel', {}],
+      ['POST', base + '/task1/resume', {}],
+      ['GET', base + '/task1/deliveries', undefined],
+      ['POST', base + '/task1/deliveries', {}],
+    ])
+  })
+
+  it('identifies blocking draft windows before sending any command', async () => {
+    const { fake, call } = await scopedPart()
+    fake.target.dirty = true
+    fake.target.draftWindows = ['client / window1', 'client / window2']
+    const result = await call({ action: 'start' })
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('client / window1, client / window2')
+    expect(fake.requests.map(r => r.method)).toEqual(['GET'])
+  })
+
+  it('builds the only existing entry before first publication with saved source and parameters', async () => {
+    const { fake, call } = await scopedPart()
+    fake.files = [{ path: 'PLATE.py' }, { path: 'builds/old/other.py' }]
+    const result = await call({ action: 'build', expectedSource: 'old', candidate: 'new' })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'PLATE.py', expectedSource: 'old', expectedParameters: 'params', candidate: 'new', partId: 'part1', baseRevision: null } })
+  })
+
+  it('requires an explicit root filename on empty and sends null without reading parameters', async () => {
+    const { fake, call } = await scopedPart()
+    for (const source of ['', '../plate.py', 'parts/other/model.py']) {
+      expect((await call({ action: 'build', source, candidate: 'new' })).isError).toBe(true)
+    }
+    expect((await call({ action: 'build', source: 'PLATE.py', candidate: 'new' })).isError).toBe(false)
+    expect(fake.requests.filter(r => r.method === 'POST')).toEqual([{ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'PLATE.py', expectedSource: null, expectedParameters: null, candidate: 'new', partId: 'part1', baseRevision: null } }])
+    expect(fake.requests.some(r => r.url.includes('/parameters'))).toBe(false)
+  })
+
+  it('asks about ambiguous sources and refuses cross-part paths', async () => {
+    const { fake, call } = await scopedPart()
+    fake.files = [{ path: 'a.py' }, { path: 'b.py' }]
+    expect(JSON.stringify((await call({ action: 'build', expectedSource: 'old', candidate: 'new' })).content)).toContain('Ask the user')
+    expect((await call({ action: 'structural_inspect', source: 'parts/other/a.step' })).isError).toBe(true)
+    expect((await call({ action: 'publish', run: 'r', primaryModel: '../a.step' })).isError).toBe(true)
+    expect(fake.requests.every(r => r.method === 'GET')).toBe(true)
+  })
+
+  it('publishes a relative STEP without forwarding overwrite confirmation', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'publish', run: 'r', primaryModel: 'out/plate.step', payload: '{"confirmFiles":"x"}' })
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/builds/r/publish',
+      body: { partId: 'part1', baseRevision: null, primaryModel: 'out/plate.step' } })
+  })
+
+  it('routes editor, simulation and assembly commands to the selected part', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'template', template: 'plate' })
+    await call({ action: 'start' })
+    await call({ action: 'insert_cell', candidate: 'x=1' })
+    await call({ action: 'run_cells' })
+    await call({ action: 'thermal_inspect', source: 'a.step', payload: '{"units":"mm"}' })
+    await call({ action: 'structural_start', source: 'a.step', payload: '{"case":{}}' })
+    await call({ action: 'save_assembly', etag: 'old', payload: '{"version":1,"components":[]}' })
+    expect(fake.requests.filter(r => r.method !== 'GET').map(r => [r.method, r.url, r.body])).toEqual([
+      ['POST', '/api/projects/p--plate/parametric/template', { template: 'plate' }],
+      ['POST', '/api/projects/p--plate/parametric/start', {}],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/insert', { after: 'end', code: 'x=1', run: false }],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/run', {}],
+      ['POST', '/api/projects/p--plate/thermal/inspections', { source: 'a.step', units: 'mm' }],
+      ['POST', '/api/projects/p--plate/structural', { source: 'a.step', analysis: 'solid_static', case: {} }],
+      ['PUT', '/api/projects/p--plate/assembly', { etag: 'old', assembly: { version: 1, components: [] } }],
+    ])
+  })
 })
 
 describe('cad_workbench state and project selection', () => {

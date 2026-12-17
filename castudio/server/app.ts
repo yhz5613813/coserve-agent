@@ -45,7 +45,19 @@ export const healthRoute = (ready: () => boolean): express.RequestHandler => (_r
 
 export async function createApp(dataRoot: string, options: { viewport?: ViewportRouteOptions; projects?: string } = {}) {
   const store = new Store(dataRoot, options.projects); await store.init();
-  const history = new History(store);
+  const drafts = new Map<string, { partId: string; window: string; expires: number }>();
+  function draftWindows(partId?: string) {
+    const active: string[] = [];
+    for (const [key, draft] of drafts) {
+      if (draft.expires <= Date.now()) drafts.delete(key);
+      else if (draft.partId === partId) active.push(draft.window);
+    }
+    return active;
+  }
+  const history = new History(store, async id => {
+    const windows = draftWindows((await store.project(id)).partId);
+    if (windows.length) throw new HttpError(409, '窗口 ' + windows.join('、') + ' 有未保存源码，请先保存或关闭该窗口');
+  });
   const reviews = new Reviews(store, history);
   const parameters = new Parameters(store, history);
   const measurements = new Measurements(store, history);
@@ -212,7 +224,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     if (typeof requestId !== 'string' || !requestId || requestId.length > 128) throw new HttpError(400, '请提供请求编号');
     const restored = await modify(id, async () => {
       if ((await store.project(id)).partId !== partId || parametric.workerPort(id)) throw new HttpError(409, '请确认目标零件并关闭参数化编辑器');
-      return history.restorePublication(id, revision, baseRevision, requestId);
+      return history.restorePublication(id, revision, baseRevision, requestId, req.body.confirmFiles);
     });
     partsChanged(id); events.emit(id, 'artifacts_changed', {}); events.emit(id, 'history_changed', {});
     res.json(restored);
@@ -221,7 +233,6 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   // Host choices live with project metadata, outside the editable workspace.
   const targetPath = (id: string, client: string) => path.join(store.projectRoot(id), 'targets', createHash('sha256').update(client).digest('hex') + '.json');
   type Binding = { partId: string };
-  const drafts = new Map<string, string>();
   app.post('/api/projects/:id/target', async (req, res) => {
     const { sessionId, partId, part, revision } = req.body;
     if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');
@@ -238,8 +249,12 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.put('/api/projects/:id/draft', async (req, res) => {
     const { client, dirty } = req.body;
     if (!client || typeof client !== 'string' || typeof dirty !== 'boolean') throw new HttpError(400, '草稿状态无效');
-    const key = JSON.stringify([req.params.id, client]);
-    if (dirty) drafts.set(key, req.params.id); else drafts.delete(key);
+    const partId = (await store.project(req.params.id)).partId!;
+    if (req.body.partId !== undefined && req.body.partId !== partId) throw new HttpError(409, '草稿所属零件已更换');
+    const windowId = String(req.body.windowId ?? client);
+    const key = JSON.stringify([partId, client, windowId]);
+    if (dirty) drafts.set(key, { partId, window: client + ' / ' + windowId.slice(0, 8), expires: Date.now() + 120000 });
+    else drafts.delete(key);
     res.json({ ok: true });
   });
   app.get('/api/projects/:id/target', async (req, res) => {
@@ -250,8 +265,8 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const row = (await store.parts(req.params.id)).find(p => p.partId === binding.partId);
     if (!row) throw new HttpError(409, '原零件已失效，请重新选择');
     const target = await partStatus(row);
-    res.json({ ...target, revision: target.currentRevision ?? null,
-      dirty: [...drafts.values()].includes(row.id) });
+    const windows = draftWindows(row.partId);
+    res.json({ ...target, revision: target.currentRevision ?? null, dirty: windows.length > 0, draftWindows: windows });
   });
   app.post('/api/projects/:id/parts', async (req, res) => {
     const part = await store.createPart(req.params.id, String(req.body?.name ?? ''), req.body?.derivedFrom);
@@ -297,7 +312,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     if (typeof req.body.fingerprint !== 'string') throw new HttpError(400, '请先查看版本差异');
     const result = await modify(id, async () => {
       if (parametric.workerPort(id)) throw new HttpError(409, '请先关闭参数化编辑器');
-      const value = await history.restore(id, req.params.revision, req.body.fingerprint);
+      const value = await history.restore(id, req.params.revision, req.body.fingerprint, req.body.confirmFiles);
       await store.touch(id);
       return value;
     });
@@ -307,11 +322,6 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.get('/api/projects/:id/file', async (req, res) => {
     await store.project(req.params.id);
     const relative = String(req.query.path || '');
-    const current = (await history.publications(req.params.id))[0];
-    if (current?.formats.includes(relative)) {
-      res.type('application/octet-stream').send(await history.file(req.params.id, current.id, relative));
-      return;
-    }
     const file = await safePath(store.workspace(req.params.id), relative);
     if (String(req.query.text) === '1') {
       if (!/\.(py|ts|js|json|md|txt|yaml|toml)$/i.test(file)) throw new HttpError(400, '这个文件不是可编辑文本');
@@ -378,9 +388,9 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.use('/api', (_req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const error = err as Error & { status?: number; code?: string };
+    const error = err as Error & { status?: number; code?: string; confirmFiles?: string; models?: string[] };
     const status = error.code === 'ENOENT' ? 404 : error.code === 'LIMIT_FILE_SIZE' ? 413 : error.status || 500;
-    res.status(status).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '文件不能超过 128 MB' : error.message || '请求失败' });
+    res.status(status).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '文件不能超过 128 MB' : error.message || '请求失败', confirmFiles: error.confirmFiles, models: error.models });
   });
   return { optimizations, parametric, cadInspections, structural, app, store, plugins, events, history, builds, thermal,thermalEditor };
 }

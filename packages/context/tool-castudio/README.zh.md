@@ -9,6 +9,8 @@ kind: "package-reference"
 
 ## 概述
 
+用 `cad_part files` 查找 Python 入口。已有入口需提供保存的完整源码，无入口时指定根目录文件名和候选源码。多个 STEP 产物需通过 `primaryModel` 指定相对路径。工作区的 castudio 技能列出了参数化、仿真和装配操作。外部文件覆盖冲突需用户确认。
+
 选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。
 
 `dsh-tool-castudio` 为 agent 提供 `cad_workbench` 工具，用于操作用户在 CAStudio 中打开的 CAD 工作台。该工具读取哪些工作台在线，查看三维视口状态（模型、零件、选择、显示选项、相机），框选模型视角，按 id 或精确名称选择零件与 CAD 面，切换零件显隐，修改显示选项与工作区标签，并保存一张真实的视口 PNG，供 agent 再用 `read_image` 查看。它只与回环 CAStudio 服务通信并修改视图状态；唯一可能产生的文件是服务自身写入的快照 PNG。
@@ -49,7 +51,7 @@ kind: "package-reference"
 |---|---|---|
 | `url` | 环境变量 `COSERVE_CASTUDIO_URL`，然后 `http://127.0.0.1:4317` | CAStudio 服务来源；仅接受 http(s) 来源 |
 | `stateTimeoutMs` | `3000` | 工作台列表与逐项目状态读取的超时 |
-| `commandTimeoutMs` | `12000` | 单次视口命令的超时；高于服务自身 10 秒的应答窗口 |
+| `commandTimeoutMs` | `12000` | 单次命令的超时。省略时，启动优化和创建交付包允许 330000 毫秒，用于几何检查和压缩归档。 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-castudio)是已接受字段的完整来源。
 

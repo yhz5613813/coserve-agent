@@ -31,6 +31,7 @@ export function inside(root: string, candidate: string): boolean {
 /** Rejects (400) an empty, absolute or dot-segment path before any filesystem access. */
 export function checkRelative(relative: string) {
   if (!relative || relative.includes('\0') || /(^|[/\\])\.\.?([/\\]|$)/.test(relative) || path.isAbsolute(relative)) throw new HttpError(400, '无效文件路径');
+  if (relative.split(/[\\/]/).some(segment => /[. ]$/.test(segment))) throw new HttpError(400, '路径段不能以点或空格结尾');
 }
 export async function safePath(root: string, relative: string, mustExist = true): Promise<string> {
   checkRelative(relative);

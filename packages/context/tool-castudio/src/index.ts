@@ -17,12 +17,14 @@
  * @module @deepseek-ai/dsh-tool-castudio
  */
 
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
-  cadScopes, readTarget,
+  cadScopes,
   parseCAStudioViewportState,
   parseCAStudioViewports,
   resolveCAStudioOrigin,
@@ -61,6 +63,9 @@ const DEFAULT_STATE_TIMEOUT_MS = 3_000
 
 /** Default bound for one viewport command; above the service's own 10-second answer window. */
 const DEFAULT_COMMAND_TIMEOUT_MS = 12_000
+
+/** Delivery compression alone may take five minutes before the server hashes the archive. */
+const DEFAULT_OPTIMIZATION_TIMEOUT_MS = 330_000
 
 /** Cap on part rows inside one state result so a large model cannot flood the context. */
 const MAX_PART_ROWS = 200
@@ -587,24 +592,47 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const session = exec.agent?.session
+    // A prepared project remains restricted even on the first offline turn.
+    if (session && !cadScopes.has(session) && session.header.cwd) {
+      const skill = join(session.header.cwd, '.agents', 'skills', 'castudio', 'SKILL.md')
+      try {
+        if ((await stat(skill)).isFile()) cadScopes.set(session, { project: '', target: null })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
     if (session && cadScopes.has(session) && exec.name === 'read_image') {
       const route = session.requestHeader()?.config ?? exec.agent?.options
       const llm = ctx.get('llm')
       if (!llm || !route?.provider || !route.model) return { kind: 'deny', reason: 'Cannot verify CAD vision route.' }
       llm.assertLocalVision(route.provider, route.model)
     }
-    if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question'].includes(exec.name))
+    if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question', 'skill', 'todo_write'].includes(exec.name))
       return { kind: 'deny', reason: 'CAD writes and commands require cad_part and the session’s selected part.' }
     return next()
   })
   ctx.tools.register(defineTool({
     name: 'cad_part',
-    description: 'Operate only on the selected CAD target. build takes complete saved expectedSource and replacement candidate. Use status, inspect the candidate STEP, then publish with that run. Parametric actions use the target editor only. inspect takes stepPath, poll inspection with run. First read the face catalog, then reuse sourceHash with checks. Face numbers belong only to that STEP digest, never viewport indices.',
+    description: 'Operate only on the selected CAD target. Check files. Build with complete candidate and exact saved expectedSource. For a new root Python entry supply source and omit expectedSource. Ask before choosing among multiple entries. Poll status, inspect the candidate STEP, then publish with run and primaryModel for multiple STEPs. Never confirm overwrites. Poll inspection with run. Reuse sourceHash for checks. Face numbers belong only to that STEP digest. See castudio skill for editor, simulation and assembly actions.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['build', 'status', 'publish', 'parametric', 'cells', 'edit_cell', 'publish_parametric', 'inspect', 'inspection', 'features'] },
+      action: { type: 'string', required: true, enum: [
+        'files', 'build', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
+        'publish_parametric', 'inspect', 'inspection', 'features', 'assembly', 'save_assembly',
+        'thermal_schema', 'thermal_inspect', 'thermal_inspection', 'thermal_surface', 'thermal_resolve', 'thermal_validate',
+        'thermal', 'thermal_start', 'thermal_status', 'thermal_cancel', 'thermal_publish',
+        'structural', 'structural_inspect', 'structural_start', 'structural_status', 'structural_cancel',
+        'optimization_driver', 'optimization_list', 'optimization_start', 'optimization_status', 'optimization_cancel',
+        'optimization_resume', 'optimization_delivery', 'optimization_deliveries',
+      ] },
+      source: { type: 'string', description: 'Python entry for build or target-relative STEP/STL for simulation.' },
+      primaryModel: { type: 'string', description: 'Exact relative STEP artifact path from build status.' },
+      template: { type: 'string', enum: ['blank', 'plate', 'cylinder'] },
+      after: { type: 'string' }, name: { type: 'string' }, etag: { type: 'string' },
+      payload: { type: 'string', description: 'JSON object with simulation settings, optimization policy fields for optimization_start, or assembly document for save_assembly.' },
       stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
       checks: { type: 'string', description: 'JSON array of {kind,a,b,target,tolerance,evidence,toleranceSource}. a,b are face numbers. diameter(a), axis_distance, axis_angle (degrees), gap (minimum), alignment (signed bbox centre b-a along axis x/y/z), profile (distance on ray from origin along direction, both xyz triples), tangent (normal angle in degrees at shared ray hit). Lengths mm. Include feature, view, page region and datum in evidence. Omit unknown targets or tolerances.' },
-      expectedSource: { type: 'string' }, candidate: { type: 'string' }, run: { type: 'string' },
+      expectedSource: { type: 'string' }, candidate: { type: 'string' },
+      run: { type: 'string', description: 'Run or inspection id. For optimization_start use the baseline thermal run id. For optimization status, cancellation, resume and deliveries use the task id.' },
       cell: { type: 'string' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
     },
     output: {
@@ -616,13 +644,34 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const scope = session && cadScopes.get(session)
       if (!session || !scope?.target) throw new Error('Select a CAD write target first.')
       const target = scope.target
-      const live = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
-      if (!live || live.partId !== target.partId || live.revision !== target.revision || live.dirty || target.dirty)
-        throw new Error('CAD target changed or has an unsaved draft. Review before continuing.')
+      const binding = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(scope.project) + '/target?client=' + encodeURIComponent(String(session.id)), {
+        signal: exec.signal, timeoutMs: stateTimeoutMs,
+      })
+      if (!binding.ok) throw new Error('CAD target unavailable or replaced. Select the part again.')
+      const live: unknown = await binding.json()
+      if (!live || typeof live !== 'object' || !('id' in live) || live.id !== target.id
+        || !('partId' in live) || live.partId !== target.partId || !('revision' in live) || live.revision !== target.revision
+        || !('dirty' in live) || typeof live.dirty !== 'boolean')
+        throw new Error('CAD target changed. Review before continuing.')
+      if (live.dirty) {
+        const windows = 'draftWindows' in live && Array.isArray(live.draftWindows) ? live.draftWindows.join(', ') : ''
+        throw new Error('Unsaved CAD draft. Review before continuing.' + (windows ? ' Windows: ' + windows : ''))
+      }
       const baseline = { partId: target.partId, baseRevision: target.revision }
+      let base = '/api/projects/' + encodeURIComponent(target.id) + '/'
       let route: string
       let body: object | undefined
+      const runId = () => {
+        if (!args.run || !/^[a-zA-Z0-9_-]+$/.test(args.run)) throw new Error('Invalid CAD run')
+        return args.run
+      }
+      const settings = () => {
+        const data = JSON.parse(args.payload ?? '{}')
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Expected a JSON object')
+        return data
+      }
       switch (args.action) {
+        case 'files': route = 'files'; break
         case 'features':
           if (!target.revision) throw new Error('No published revision. Read the current source.')
           route = 'publications/' + encodeURIComponent(target.revision) + '/features'
@@ -637,25 +686,63 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           route = 'cad-inspections/' + args.run
           break
         case 'build': {
-          if (!target.primarySource || args.expectedSource === undefined || !args.candidate) throw new Error('An existing entry, expectedSource and candidate are required.')
-          const parameters = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(target.id) + '/parameters?source=' + encodeURIComponent(target.primarySource), {
-            signal: exec.signal, timeoutMs: stateTimeoutMs,
-          })
-          if (!parameters.ok) throw new Error(await parameters.text())
-          const { hash } = await parameters.json()
+          if (!args.candidate?.trim()) throw new Error('Provide the complete candidate source.')
+          let source = target.primarySource
+          let creating = false
+          if (!source) {
+            if (target.revision) throw new Error('Published entry unavailable. Review the selected part.')
+            const files = await caStudioFetch(origin, base + 'files', { signal: exec.signal, timeoutMs: stateTimeoutMs })
+            if (!files.ok) throw new Error(await files.text())
+            const paths = (await files.json() as { path: string }[]).map(file => file.path).filter(path => /^[^/\\]+\.py$/i.test(path))
+            if (paths.length > 1 && !paths.includes(args.source ?? '')) throw new Error('Ask the user which entry to use: ' + paths.join(', '))
+            creating = !paths.length
+            source = args.source ?? paths[0]
+            if (!source || (creating && (/^[.]|[\\/:]|[ _-]v\d+\.py$/i.test(source) || !/\.py$/i.test(source))))
+              throw new Error('Provide a simple new root Python filename in source.')
+            if (!creating && !paths.includes(source)) throw new Error('Use the existing entry: ' + paths.join(', '))
+          }
+          if (args.source && source !== args.source) throw new Error('Use the published entry: ' + source)
+          let hash = null
+          if (creating) {
+            if (args.expectedSource !== undefined) throw new Error('New entry requires omitted expectedSource.')
+          } else {
+            if (args.expectedSource === undefined) throw new Error('Read ' + source + ' and provide its exact expectedSource.')
+            const parameters = await caStudioFetch(origin, base + 'parameters?source=' + encodeURIComponent(source), {
+              signal: exec.signal, timeoutMs: stateTimeoutMs,
+            })
+            if (!parameters.ok) throw new Error(await parameters.text())
+            hash = (await parameters.json()).hash
+          }
           route = 'builds'
           body = {
-            ...baseline, expectedParameters: hash, source: target.primarySource,
-            expectedSource: args.expectedSource, candidate: args.candidate, engine: args.engine,
+            ...baseline, expectedParameters: hash, source,
+            expectedSource: args.expectedSource ?? null, candidate: args.candidate, engine: args.engine,
           }
           break
         }
         case 'publish':
         case 'status':
-          if (!args.run || !/^[a-zA-Z0-9_-]+$/.test(args.run)) throw new Error('Invalid CAD run')
-          route = 'builds/' + args.run
-          if (args.action === 'publish') { route += '/publish'; body = baseline }
+          route = 'builds/' + runId()
+          if (args.action === 'publish') {
+            if (args.primaryModel !== undefined
+              && (!/\.(step|stp)$/i.test(args.primaryModel) || /[\\:]|(^|\/)\.{0,2}(\/|$)/.test(args.primaryModel)))
+              throw new Error('Use a relative STEP artifact path.')
+            route += '/publish'
+            body = { ...baseline, primaryModel: args.primaryModel }
+          }
           break
+        case 'template':
+          if (!args.template) throw new Error('Choose a template.')
+          route = 'parametric/template'
+          body = { template: args.template }
+          break
+        case 'start': route = 'parametric/start'; body = {}; break
+        case 'insert_cell':
+          if (!args.candidate) throw new Error('Provide cell code in candidate.')
+          route = 'parametric/agent/cells/insert'
+          body = { after: args.after ?? 'end', name: args.name, code: args.candidate, run: false }
+          break
+        case 'run_cells': route = 'parametric/agent/cells/run'; body = {}; break
         case 'parametric': route = 'parametric'; break
         case 'cells': route = 'parametric/agent/cells'; break
         case 'edit_cell':
@@ -667,10 +754,68 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           route = 'parametric/publish'
           body = { ...baseline, requestId: String(exec.callId) }
           break
+        case 'assembly': route = 'assembly'; break
+        case 'save_assembly':
+          if (!args.etag || !args.payload) throw new Error('Read assembly first and provide etag and payload.')
+          route = 'assembly'
+          body = { etag: args.etag, assembly: settings() }
+          break
+        case 'thermal_schema': base = '/api/'; route = 'thermal/schema'; break
+        case 'thermal':
+        case 'structural': route = args.action; break
+        case 'thermal_inspect':
+        case 'thermal_start':
+        case 'structural_inspect':
+        case 'structural_start': {
+          const { source } = args
+          if (!source || /[\\:]|(^|\/)\.{0,2}(\/|$)|^parts\//i.test(source)) throw new Error('Use a model path inside the selected part.')
+          const data = settings()
+          if (args.action === 'thermal_inspect' || args.action === 'thermal_start') {
+            route = args.action === 'thermal_inspect' ? 'thermal/inspections' : 'thermal'
+            body = {
+              source, units: data.units, expectedHash: data.expectedHash, config: data.config,
+              inspectionId: data.inspectionId, surfaceHash: data.surfaceHash,
+            }
+          } else {
+            route = args.action === 'structural_inspect' ? 'structural/inspect' : 'structural'
+            body = { source, analysis: 'solid_static', case: data.case }
+          }
+          break
+        }
+        case 'thermal_inspection': route = 'thermal/inspections/' + runId(); break
+        case 'thermal_surface': route = 'thermal/inspections/' + runId() + '/surface'; break
+        case 'thermal_resolve':
+        case 'thermal_validate': {
+          const data = settings()
+          route = 'thermal/inspections/' + runId() + (args.action === 'thermal_resolve' ? '/resolve' : '/validate')
+          body = args.action === 'thermal_resolve' ? { selection: data.selection, surfaceHash: data.surfaceHash } : { config: data.config }
+          break
+        }
+        case 'thermal_status': route = 'thermal/' + runId(); break
+        case 'thermal_cancel': route = 'thermal/' + runId() + '/cancel'; body = {}; break
+        case 'thermal_publish': route = 'thermal/' + runId() + '/publish'; body = {}; break
+        case 'structural_status': route = 'structural/' + runId(); break
+        case 'structural_cancel': route = 'structural/' + runId() + '/cancel'; body = {}; break
+        case 'optimization_driver': base = '/api/'; route = 'optimizations/driver'; break
+        case 'optimization_list': route = 'optimizations'; break
+        case 'optimization_start':
+          route = 'optimizations'
+          body = { baselineRunId: runId(), policy: settings() }
+          break
+        case 'optimization_status': route = 'optimizations/' + runId(); break
+        case 'optimization_cancel': route = 'optimizations/' + runId() + '/cancel'; body = {}; break
+        case 'optimization_resume': route = 'optimizations/' + runId() + '/resume'; body = {}; break
+        case 'optimization_delivery':
+        case 'optimization_deliveries':
+          route = 'optimizations/' + runId() + '/deliveries'
+          if (args.action === 'optimization_delivery') body = {}
+          break
         default: throw new Error('Unsupported CAD operation')
       }
-      const response = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(target.id) + '/' + route, {
-        method: body ? 'POST' : 'GET', body, signal: exec.signal, timeoutMs: commandTimeoutMs,
+      const response = await caStudioFetch(origin, base + route, {
+        method: args.action === 'save_assembly' ? 'PUT' : body ? 'POST' : 'GET', body, signal: exec.signal,
+        timeoutMs: args.action === 'optimization_delivery' || args.action === 'optimization_start'
+          ? config.commandTimeoutMs ?? DEFAULT_OPTIMIZATION_TIMEOUT_MS : commandTimeoutMs,
       })
       const result = await response.text()
       if (!response.ok) throw new Error(result)

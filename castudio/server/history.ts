@@ -18,7 +18,7 @@ const metadata = ({ entries, ...revision }: Snapshot): Revision => revision;
 
 // Revision data lives outside the Agent workspace. Blobs are immutable and deduplicated.
 export class History {
-  constructor(readonly store: Store) {}
+  constructor(readonly store: Store, private readonly checkDrafts?: (id: string) => Promise<void>) {}
   private root(id: string) { return path.join(this.store.projectRoot(id), 'history'); }
   private blob(id: string, hash: string) {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new HttpError(400, '无效历史摘要');
@@ -177,8 +177,22 @@ export class History {
     }
     return { revision, primarySource: publication.primarySource, nodes };
   }
+  /** Confirmation covers only the observed files, bytes and base revision. */
+  async checkOutputs(id: string, names: string[], confirmation?: string, snapshot?: Entry[]) {
+    const current = (await this.publications(id))[0];
+    const prior = current && await this.read(id, current.id);
+    const entries = snapshot ?? await this.scan(id, false);
+    const conflicts = entries.filter(e => (names.includes(e.path) || current?.formats.includes(e.path))
+      && (!current?.formats.includes(e.path) || prior?.entries.find(old => old.path === e.path)?.hash !== e.hash));
+    if (!conflicts.length) return;
+    const confirmFiles = digest(JSON.stringify([id, current?.id, conflicts]));
+    if (confirmFiles !== confirmation) {
+      const detail = conflicts.map(e => e.path + ' (' + e.size + ' B)').join('、');
+      throw Object.assign(new HttpError(409, '磁盘文件与发布记录不同或已有同名文件：' + detail + '。确认后将先保存到历史，再替换或移出当前目录。'), { confirmFiles });
+    }
+  }
   async publish(id: string, spec: Omit<Publication, 'id' | 'createdAt' | 'formats'>, outputs: Map<string, Buffer>,
-    base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>) {
+    base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>, confirmation?: string) {
     const list = await this.publications(id), previous = list[0];
     const duplicate = list.find(p => p.requestId === spec.requestId);
     if (duplicate) {
@@ -191,20 +205,21 @@ export class History {
     for (const old of previous?.formats ?? []) if (!outputs.has(old)) changes.set(old, null);
     const backup = await this.snapshot(id, '切换修订前', 'before-restore');
     const before = await this.read(id, backup.id);
-    const prior = previous && await this.read(id, previous.id);
-    for (const name of changes.keys()) {
-      const existing = before.entries.find(e => e.path === name);
-      if ((outputs.has(name) || previous?.formats.includes(name)) && existing?.hash !== prior?.entries.find(e => e.path === name && previous.formats.includes(name))?.hash)
-        throw new HttpError(409, '目标文件已有独立内容，请检查 ' + name);
-      await safePath(this.store.workspace(id), name, false);
-    }
+    await this.checkOutputs(id, formats, confirmation, before.entries);
     await check?.();
+    await this.checkDrafts?.(id);
+    // The editor can save while the asynchronous baseline checks are running.
+    for (const name of changes.keys()) {
+      const file = await safePath(this.store.workspace(id), name, false);
+      const actual = await fs.readFile(file).then(digest, error => { if (error.code === 'ENOENT') return undefined; throw error; });
+      if (actual !== before.entries.find(e => e.path === name)?.hash) throw new HttpError(409, '确认期间磁盘文件已变化，请重新检查 ' + name);
+    }
     const journal = path.join(this.root(id), 'pending.json');
     await jsonWrite(journal, { backup: backup.id, paths: [...changes.keys()], requestId: spec.requestId });
     try {
       for (const [name, bytes] of changes) {
         const file = await safePath(this.store.workspace(id), name, false);
-        if (!bytes) { await fs.unlink(file); continue; }
+        if (!bytes) { await fs.rm(file, { force: true }); continue; }
         await fs.mkdir(path.dirname(file), { recursive: true });
         const tmp = path.join(path.dirname(file), '.studio-publish-' + randomUUID());
         await fs.writeFile(tmp, bytes);
@@ -223,7 +238,7 @@ export class History {
     } finally { await this.recover(id); }
   }
   /** Restore only owned sources and outputs. Independent files and newer archives stay in place. */
-  async restorePublication(id: string, revision: string, base: string, requestId: string) {
+  async restorePublication(id: string, revision: string, base: string, requestId: string, confirmation?: string) {
     const list = await this.publications(id), current = list[0], target = list.find(p => p.id === revision);
     const duplicate = list.find(p => p.requestId === requestId);
     if (duplicate) {
@@ -238,17 +253,18 @@ export class History {
     return this.publish(id, { requestId, restoredFrom: revision, archive: target.archive, primarySource: target.primarySource, sources: target.sources }, outputs, base, edits, async () => {
       const { changes } = await this.compare(id, current.id);
       if (changes.some(c => current.sources.includes(c.path) || edits.has(c.path))) throw new HttpError(409, '存在未发布源码，请先保存并发布');
-    });
+    }, confirmation);
   }
-  async restore(id: string, revision: string, expectedFingerprint: string) {
+  async restore(id: string, revision: string, expectedFingerprint: string, confirmation?: string) {
     await this.recover(id);
     const target = await this.read(id, revision), comparison = await this.compare(id, revision);
+    await this.checkDrafts?.(id);
     if (comparison.fingerprint !== expectedFingerprint) throw new HttpError(409, '项目已发生变化，请刷新差异后再恢复');
     const releases = await this.publications(id);
     if (releases.length) {
       if (!releases.some(p => p.id === revision)) throw new HttpError(409, '请从发布历史恢复，内部检查点可单独读取文件');
       const backup = await this.snapshot(id, '恢复发布前', 'before-restore');
-      await this.restorePublication(id, revision, releases[0].id, randomUUID());
+      await this.restorePublication(id, revision, releases[0].id, randomUUID(), confirmation);
       return { backup, restored: metadata(target) };
     }
     const backup = await this.snapshot(id, `恢复前 · ${target.label}`, 'before-restore');

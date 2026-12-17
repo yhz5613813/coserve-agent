@@ -6,6 +6,7 @@ from OCP.BRepLProp import BRepLProp_SLProps
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.GeomAbs import GeomAbs_Cylinder
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+from OCP.TopAbs import TopAbs_REVERSED
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Lin, gp_Pnt, gp_Dir
 
@@ -17,8 +18,9 @@ def unit(x):
     return v / np.linalg.norm(v)
 
 
-def angle(a, b):
-    return math.degrees(math.atan2(np.linalg.norm(np.cross(a, b)), abs(np.dot(a, b))))
+def angle(a, b, *, oriented=False):
+    dot = np.dot(a, b)
+    return math.degrees(math.atan2(np.linalg.norm(np.cross(a, b)), dot if oriented else abs(dot)))
 
 
 def measure(faces, records, check):
@@ -48,10 +50,15 @@ def measure(faces, records, check):
         distance, first = hit(a)
         if kind == "profile":
             return distance
-        other, second = hit(face_id("b"))
+        b = face_id("b")
+        other, second = hit(b)
         if abs(distance - other) > 1e-7 or not first.IsNormalDefined() or not second.IsNormalDefined():
             raise ValueError("No regular common seam point")
-        return angle(first.Normal().Coord(), second.Normal().Coord())
+        # Surface derivatives omit the topological orientation of the face.
+        def normal(i, props):
+            n = np.asarray(props.Normal().Coord())
+            return -n if faces[i].Orientation() == TopAbs_REVERSED else n
+        return angle(normal(a, first), normal(b, second), oriented=True)
     b = face_id("b")
     if kind == "gap":
         gap = BRepExtrema_DistShapeShape(faces[a], faces[b])
@@ -72,7 +79,9 @@ def measure(faces, records, check):
         return angle(u, v)
     delta = np.subtract(records[b]["origin_mm"], records[a]["origin_mm"])
     normal = np.cross(u, v)
-    if np.linalg.norm(normal) < 1e-12:
+    # Within 0.01 degrees, use B's reference point on the axis. The infinite
+    # lines can intersect far outside the parts despite a local offset.
+    if np.linalg.norm(normal) <= math.sin(math.radians(0.01)):
         return np.linalg.norm(np.cross(delta, u))
     return abs(np.dot(delta, unit(normal)))
 

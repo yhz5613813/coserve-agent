@@ -503,14 +503,28 @@ export default function App() {
     else sessionStorage.removeItem(draftKey(project));
   }, [sourcePath, sourceText, savedText]);
   const draftQueue = useRef(Promise.resolve());
+  const [windowId] = useState(() => crypto.randomUUID());
   useEffect(() => {
-    if (!embedding.client || !project) return;
+    if (!project || !sourceDirty) return;
     const url = 'api/projects/' + encodeURIComponent(project.id) + '/draft';
-    const body = JSON.stringify({ client: embedding.client, dirty: sourceDirty });
-    draftQueue.current = draftQueue.current.then(async () => {
-      await apiRequest(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
-    }).catch(error => notify(error.message));
-  }, [sourceDirty, project?.id, embedding.client]);
+    const send = (dirty: boolean) => {
+      const body = JSON.stringify({ client: embedding.client || '本地', windowId, partId: project.partId, dirty });
+      draftQueue.current = draftQueue.current.then(async () => {
+        await apiRequest(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: true, signal: AbortSignal.timeout(10000) });
+      }).catch(error => notify(error.message));
+    };
+    send(true);
+    const timer = setInterval(() => send(true), 30000);
+    const leave = () => send(false), resume = () => send(true);
+    window.addEventListener('pagehide', leave);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', leave);
+      window.removeEventListener('pageshow', resume);
+      send(false);
+    };
+  }, [sourceDirty, project?.id, project?.partId, embedding.client, windowId]);
   // The editor's target follows the viewer: a model's source is whatever its build manifest names, otherwise there is none.
   const filePathsKey = files.map(f => f.path).join('\n');
   const publishedPart = parts.find(p => p.partId === project?.partId && asset && p.formats?.includes(asset.path));

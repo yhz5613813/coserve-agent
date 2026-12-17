@@ -4,9 +4,36 @@ import type { ReviewDocument, ReviewNote } from '../shared/types';
 import type { BuildRun, RuntimeProbe } from '../shared/types';
 import type { ParameterState } from '../shared/parameters';
 import type { Measurement, MeasurementDocument } from '../shared/measurements';
+function publicationChoice(message: string, choices: string[]): Promise<string> {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'studio-publication-choice';
+    const label = document.createElement('p');
+    label.textContent = message;
+    dialog.append(label);
+    for (const choice of ['', ...choices]) {
+      const button = document.createElement('button');
+      button.textContent = choice || '取消';
+      button.onclick = () => dialog.close(choice);
+      dialog.append(button);
+    }
+    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue); };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || `请求失败 (${response.status})`); }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 409 && typeof init?.body === 'string' && (body.confirmFiles || body.models)) {
+      const choice = await publicationChoice(body.error, body.models ?? ['保存磁盘版本并继续']);
+      if (!choice) throw new Error('已取消，原文件未替换');
+      const selection = body.models ? { primaryModel: choice } : { confirmFiles: body.confirmFiles };
+      return request<T>(url, { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...selection }) });
+    }
+    throw new Error(body.error || `请求失败 (${response.status})`);
+  }
   return response.json();
 }
 /** CATIA converter state from GET api/cad-convert/status: not installed -> installed:false; probe failure -> installed:true with code/message; otherwise version and license flags. */

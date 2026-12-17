@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+Use `cad_part files` to identify the Python entry. Build from its exact saved source or supply a new root filename and candidate when no entry exists. For multiple STEPs select the relative `primaryModel` path before publication. The generated castudio skill lists scoped notebook, simulation and assembly actions. External overwrite conflicts require user review.
+
 For a selected part, `cad_part features` reads the published Python annotations. `inspect` reads a workspace STEP or a build artifact selected by `run`. Poll with `inspection` and the inspection id. Use the returned SHA-256 for follow-up face checks. Face numbers apply only to those bytes.
 
 `dsh-tool-castudio` gives the agent a `cad_workbench` tool for the CAD workbench the user has open in CAStudio. The tool reads which workbenches are live, inspects the three.js viewport state (model, parts, selection, display options, camera), frames the model, selects parts and CAD faces by id or exact name, toggles part visibility, changes display options and the workspace tab, and saves a real viewport PNG the agent can then view with `read_image`. It talks only to the loopback CAStudio service and changes view state; the only file produced is the snapshot PNG the service itself writes.
@@ -49,7 +51,7 @@ Every field is optional; the plugin resolves the service origin from `url`, then
 |---|---|---|
 | `url` | env `COSERVE_CASTUDIO_URL`, then `http://127.0.0.1:4317` | CAStudio service origin; only http(s) origins load |
 | `stateTimeoutMs` | `3000` | Timeout for the workbench list and per-project state reads |
-| `commandTimeoutMs` | `12000` | Timeout for one viewport command; above the service's own 10-second answer window |
+| `commandTimeoutMs` | `12000` | Command timeout. When omitted, optimization start and delivery creation allow 330000 ms for geometry checks and archive compression. |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-castudio) is the exhaustive source for the accepted fields.
 

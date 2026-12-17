@@ -190,6 +190,10 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
       }
       const prog=await program(id);if(!prog)throw new HttpError(422,'请先创建参数化程序');
       const template=templates[prog.template];
+      const part=(await store.parts(rootOf(id))).find(p=>p.id===id)!;
+      const stem=releases[0]?.archive.startsWith('parametric/') ? path.parse(releases[0].formats[0]).name
+        : /^[a-zA-Z0-9_-]+$/.test(part.name) ? part.name : path.parse(prog.entry).name;
+      await history.checkOutputs(id,[stem+'.step',stem+'.scadpkg'],q.body?.confirmFiles);
       await history.snapshot(id,'参数化 CAD 发布前');
       const rid=randomUUID(),root=workspace(id),output=path.join(root,'exports',rid);
       await safePath(root,prog.entry);
@@ -220,7 +224,6 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           const step=`${prog.template}.step`;
           const stepFile=path.join(output,step),bytes=await fs.readFile(stepFile);
           if(!manifest||manifest.source_sha256!==sha256(bytes))throw Error('CAD 与构建记录不匹配');
-          const part=(await store.parts(rootOf(id))).find(p=>p.id===id)!;
           const named=Buffer.from(namedPartStep(bytes.toString('utf8'),part.name));
           await fs.writeFile(stepFile,named);
           manifest.source_sha256=sha256(named);await jsonWrite(path.join(output,template.record),manifest);
@@ -228,8 +231,6 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           const published={template:prog.template,source:archive+'/'+step,preview:archive+'/'+prog.template+'.scadpkg',manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:false};
           const preview=await fs.readFile(await safePath(output,prog.template+'.scadpkg'));
           if(!preview.length)throw Error('缺少预览包');
-          const stem=releases[0]?.archive.startsWith('parametric/') ? path.parse(releases[0].formats[0]).name
-            : /^[a-zA-Z0-9_-]+$/.test(part.name) ? part.name : path.parse(prog.entry).name;
           const formats=new Map([[stem+'.step',named],[stem+'.scadpkg',preview]]);
           const sources=Object.keys(frozen).map(name=>'parametric/'+name.split(path.sep).join('/'));
           const edits=new Map([['parametric/published.json',Buffer.from(JSON.stringify(published))]]);
@@ -237,7 +238,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
             if(w&&!await editorSettled(w))throw Error('编辑器存在未保存内容');
             abort.signal.throwIfAborted();
             if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');
-          });
+          },q.body?.confirmFiles);
           job.published=published;job.revision=revision.id;
         }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
         finally{

@@ -60,6 +60,15 @@ test('PLATE publishes eleven revisions in place, rejects stale writes and restor
       const run = await f.builds.start(f.id, 'PLATE.py', source, undefined, 'cadflow', candidate);
       assert.equal((await finish(f.builds, f.id, run.id)).state, 'succeeded');
       assert.equal(await fs.readFile(entry, 'utf8'), source);
+      if (i === 1) await fs.unlink(path.join(f.workspace, 'PLATE.step'));
+      if (i === 2) {
+        await fs.writeFile(path.join(f.workspace, 'PLATE.step'), 'external CAD edit');
+        let confirmFiles = '';
+        await assert.rejects(f.builds.publish(f.id, run.id), (error: Error & { confirmFiles: string }) => !!(confirmFiles = error.confirmFiles));
+        assert.equal(await fs.readFile(entry, 'utf8'), source);
+        assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.step'), 'utf8'), 'external CAD edit');
+        await f.builds.publish(f.id, run.id, false, { confirmFiles });
+      }
       await f.builds.publish(f.id, run.id);
       await f.builds.publish(f.id, run.id);
       source = candidate;
@@ -78,6 +87,22 @@ test('PLATE publishes eleven revisions in place, rejects stale writes and restor
     assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.FCStd'), 'utf8'), 'old');
     assert.match(await fs.readFile(entry, 'utf8'), /FCStd/);
     await assert.rejects(f.history.restorePublication(f.id, list[1].id, list[0].id, 'stale'), /修订已变化/);
+  } finally { await f.cleanup(); }
+});
+
+test('first build creates a single entry only on publish and selects one STEP before archiving', async () => {
+  const f = await fixture();
+  try {
+    const code = 'from pathlib import Path\nfor n in ("inner","outer"): Path(n+".step").write_text("#1=MANIFOLD_SOLID_BREP("+n+")")';
+    const run = await f.builds.start(f.id, 'PLATE.py', null, null, 'cadflow', code);
+    assert.equal((await finish(f.builds, f.id, run.id)).state, 'succeeded');
+    await assert.rejects(f.builds.publish(f.id, run.id), /主 STEP/);
+    await assert.rejects(fs.access(path.join(f.workspace, 'builds', run.id)));
+    await assert.rejects(fs.access(path.join(f.workspace, 'PLATE.py')));
+    await f.builds.publish(f.id, run.id, false, { primaryModel: 'outer.step' });
+    assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.py'), 'utf8'), code);
+    assert.match(await fs.readFile(path.join(f.workspace, 'PLATE.step'), 'utf8'), /outer/);
+    await assert.rejects(f.builds.start(f.id, 'other.py', null, null, 'cadflow', code), /已有主入口/);
   } finally { await f.cleanup(); }
 });
 

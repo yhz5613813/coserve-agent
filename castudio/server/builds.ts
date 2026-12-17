@@ -60,20 +60,24 @@ export class Builds {
     try {
       const record = await this.store.project(project); await this.history.recover(project);
       if (target?.partId !== undefined && target.partId !== record.partId) throw new HttpError(409, '零件已更换');
-      if (typeof source !== 'string' || !/\.py$/i.test(source) || typeof expectedSource !== 'string') throw new HttpError(400, '请选择已保存的 Python 源码');
+      const creating = expectedSource === null && typeof candidate === 'string';
+      if (typeof source !== 'string' || !/\.py$/i.test(source) || (!creating && typeof expectedSource !== 'string')) throw new HttpError(400, '请选择已保存的 Python 源码');
       if (foreignTopLevel(project).has(source.split(/[\\/]/)[0].toLowerCase())) throw new HttpError(409, '请在目标零件中构建源码');
-      const file = await safePath(this.store.workspace(project), source), stat = await fs.stat(file);
-      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new HttpError(413, '源码文件超过 2 MB');
-      const bytes = await fs.readFile(file);
-      if (bytes.toString('utf8') !== expectedSource) throw new HttpError(409, '源码已变化，请刷新并保存后构建');
-      const parameters = await new Parameters(this.store, this.history).read(project, source);
+      const file = await safePath(this.store.workspace(project), source, !creating);
+      if (creating && (/^[.]|[\\/]|[ _-]v\d+\.py$/i.test(source) || (await fs.readdir(this.store.workspace(project))).some(n => /\.py$/i.test(n))))
+        throw new HttpError(409, '请使用已有主入口或指定唯一的新源码文件名');
+      const stat = creating ? null : await fs.stat(file);
+      if (stat && (!stat.isFile() || stat.size > 2 * 1024 * 1024)) throw new HttpError(413, '源码文件超过 2 MB');
+      const bytes = creating ? null : await fs.readFile(file);
+      if ((bytes?.toString('utf8') ?? null) !== expectedSource) throw new HttpError(409, '源码已变化，请刷新并保存后构建');
+      const parameters = creating ? { hash: null, document: null } : await new Parameters(this.store, this.history).read(project, source);
       if ((expectedParameters ?? null) !== parameters.hash) throw new HttpError(409, '参数已变化，请重新载入参数后构建');
       const runtime = engine === 'gmsh'
         ? await jsonRead<{executable?: string}>(path.join(this.store.root, 'thermal-runtime.json'), {})
         : await this.runtime.config();
       const executable = runtime.executable;
       if (typeof executable !== 'string' || !executable || /[\0\r\n]/.test(executable) || (engine === 'gmsh' && !path.isAbsolute(executable))) throw new HttpError(422, '请先配置 Gmsh 热几何 Python 解释器的绝对路径');
-      const run: BuildRun = { id: randomUUID(), source, sourceHash: digest(bytes), executable, engine, createdAt: new Date().toISOString(), state: 'preparing', log: '', truncated: false, artifacts: [] };
+      const run: BuildRun = { id: randomUUID(), source, sourceHash: bytes ? digest(bytes) : '', executable, engine, createdAt: new Date().toISOString(), state: 'preparing', log: '', truncated: false, artifacts: [] };
       const current = (await this.history.publications(project))[0];
       run.baseRevision = current?.id ?? null;
       if (target?.baseRevision !== undefined && run.baseRevision !== target.baseRevision) throw new HttpError(409, '当前修订已变化');
@@ -96,10 +100,10 @@ export class Builds {
       const before = await this.history.snapshot(project, `构建 ${run.source} 前`); run.revision = before.id;
       const workspace = this.workspace(project, run.id);
       const originals = new Map((await this.history.materialize(project, before.id, workspace, signal)).map(e => [e.path, e.hash]));
-      if (originals.get(run.source) !== run.sourceHash) throw new Error('源码在构建准备期间发生变化，请重试');
+      if ((originals.get(run.source) ?? '') !== run.sourceHash) throw new Error('源码在构建准备期间发生变化，请重试');
       if ((originals.get(parameterPath(run.source)) ?? null) !== (run.parameters?.hash ?? null)) throw new Error('参数在构建准备期间发生变化，请重新载入后重试');
       signal.throwIfAborted(); run.state = 'running'; await this.persist(project, run);
-      const entry = await safePath(workspace, run.source);
+      const entry = await safePath(workspace, run.source, !!run.sourceHash);
       if (candidate !== undefined) {
         await fs.writeFile(entry, candidate);
         originals.set(run.source, run.candidateHash!);
@@ -151,7 +155,7 @@ export class Builds {
     if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, '构建产物已变化');
     const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, '构建产物已变化'); return bytes;
   }
-  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null }) {
+  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string }) {
     const release = this.store.acquire(project);
     const staging = path.join(this.root(project, id), 'publish');
     try {
@@ -159,6 +163,9 @@ export class Builds {
       if (scope?.partId !== undefined && scope.partId !== (await this.store.project(project)).partId) throw new HttpError(409, '零件已更换');
       if (scope?.baseRevision !== undefined && scope.baseRevision !== run.baseRevision) throw new HttpError(409, '构建基线与修改目标不符');
       if (run.state !== 'succeeded' || !run.artifacts.length) throw new HttpError(409, '构建没有可保存的成功产物');
+      const steps = run.artifacts.map(a => a.path).filter(name => /\.(step|stp)$/i.test(name));
+      if (!archiveOnly && steps.length > 1 && !run.publishedRevision && !steps.includes(scope?.primaryModel ?? ''))
+        throw Object.assign(new HttpError(409, '请选择主 STEP 模型'), { models: steps });
       const prefix = `builds/${id}`, target = await safePath(this.store.workspace(project), prefix, false);
       if (run.artifacts.some(a => a.path === 'studio-build-manifest.json')) throw new HttpError(409, '构建产物使用了保留的 studio-build-manifest.json 文件名');
       const finalize = async () => {
@@ -176,6 +183,7 @@ export class Builds {
         const outputs = new Map<string, Buffer>(), edits = new Map<string, Buffer>();
         const stem = path.posix.basename(run.source, path.posix.extname(run.source));
         for (const artifact of run.artifacts) {
+          if (steps.length > 1 && steps.includes(artifact.path) && artifact.path !== scope?.primaryModel) continue;
           if (!/\.(step|stp|fcstd|scadpkg|stl|glb|obj)$/i.test(artifact.path)) continue;
           const ext = path.extname(artifact.path).toLowerCase().replace('.stp', '.step').replace('.fcstd', '.FCStd');
           const name = stem + ext;
@@ -190,11 +198,12 @@ export class Builds {
           edits.set(run.source, bytes);
         }
         const sources = await this.history.sourcePaths(project, run.revision!, parameterPath(run.source));
+        if (!run.sourceHash) sources.push(run.source);
         const publication = await this.history.publish(project, { requestId: id, primarySource: run.source, sources, archive: prefix }, outputs, run.baseRevision ?? null, edits, async () => {
           const { changes } = await this.history.compare(project, run.revision!);
           if (changes.some(c => sources.includes(c.path) || c.path === parameterPath(run.source) || (/\.py$/i.test(c.path) && !/^(builds|parametric)\//.test(c.path))))
             throw new HttpError(409, '构建后源码或参数已变化，请重新构建');
-        });
+        }, scope?.confirmFiles);
         run.publishedRevision = publication.id;
         await this.persist(project, run);
         // Clients show the published CAD (STEP first) without the user picking it from the file list.

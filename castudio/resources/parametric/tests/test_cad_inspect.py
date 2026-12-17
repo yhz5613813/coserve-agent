@@ -13,14 +13,16 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cad_inspect as cad
+from feature_checks import measure
 from OCP.BRep import BRep_Builder
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCP.TopAbs import TopAbs_SHELL
-from OCP.TopoDS import TopoDS_Compound
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.TopoDS import TopoDS, TopoDS_Compound
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt
 
 
 def box(x=2, y=3, z=4, shift=0):
@@ -52,6 +54,23 @@ def write_step(shape, path, unit="MM"):
 
 
 class CadInspectionTests(unittest.TestCase):
+    def test_nearly_parallel_offset_axes(self):
+        for degrees in (0.001, 5.7e-8):
+            with self.subTest(degrees=degrees):
+                theta = math.radians(degrees)
+                records = [dict(axis=(0, 0, 1), origin_mm=(0, 0, 0)),
+                           dict(axis=(-math.sin(theta), 0, math.cos(theta)), origin_mm=(10, 0, 0))]
+                distance = measure([None, None], records, dict(kind="axis_distance", a=0, b=1))
+                self.assertAlmostEqual(distance, 10)
+
+    def test_tangent_fold_uses_oriented_normals(self):
+        plane = gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
+        left = BRepBuilderAPI_MakeFace(plane, -1, 0, -1, 1).Face()
+        right = BRepBuilderAPI_MakeFace(plane, 0, 1, -1, 1).Face()
+        check = dict(kind="tangent", a=0, b=1, origin=[0, 0, 1], direction=[0, 0, -1])
+        self.assertAlmostEqual(measure([left, right], [], check), 0)
+        self.assertAlmostEqual(measure([left, TopoDS.Face_s(right.Reversed())], [], check), 180)
+
     def test_plate_side_profiles_are_checked_independently(self):
         # The right upright is deliberately shorter. All dimensions are fixture data.
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse

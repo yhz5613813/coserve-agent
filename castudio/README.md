@@ -1,5 +1,7 @@
 # CAStudio
 
+首版构建可发送 `expectedSource: null`、根目录中的新 `.py` 文件名和 `candidate`，发布成功后才创建源码。多个 STEP 由 `primaryModel` 指定主产物的构建相对路径。当前文件下载读取磁盘内容，历史下载读取修订快照。发布或恢复时，缺失的输出可重建，磁盘改写或已有同名文件会返回 409。界面展示冲突，用户确认后用响应中的 `confirmFiles` 重试，服务端复核文件内容并保存恢复前快照。每个窗口有未保存源码时每 30 秒续期，连续 120 秒无心跳后释放占用。
+
 零件的 `id` 用于路径，`partId` 标识本次登记。同名创建返回原件，显式派生需另取名称并传入来源 `derivedFrom`（原件的 `partId`）。`GET /api/projects/:id/part-suggestions` 只列出待确认的目录、版本后缀零件和文件。
 
 普通构建可在 `expectedSource` 之外传入 `candidate`，成功发布才替换原入口。参数化发布可传入 `requestId` 和 `baseRevision`。两条路径的模型修订按新到旧列在 `GET /api/projects/:id/publications`，普通保存仍记入内部历史。用 `GET .../history/:revision/file?path=...` 读取该版文件。关闭参数化编辑器后向 `POST .../publications/:revision/restore` 提交 `partId`、`baseRevision` 和唯一的 `requestId`，恢复结果会新增一版。

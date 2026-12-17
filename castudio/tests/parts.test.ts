@@ -88,7 +88,7 @@ test('deleting an empty part removes its folder; deleting an empty root removes 
   } finally { await cleanup(); }
 });
 
-test('session targets reject foreign identities, stale revisions and retargeting, and see drafts across sessions', async () => {
+test('session targets reject foreign identities, stale revisions and retargeting, and see drafts across sessions', async t => {
   const f = await appFixture();
   try {
     const root = await f.store.createProject('assy'), a = await f.store.createPart(root.id, 'PLATE'), b = await f.store.createPart(root.id, 'B');
@@ -105,6 +105,15 @@ test('session targets reject foreign identities, stale revisions and retargeting
       assert.equal(target.partId, a.partId);
       assert.equal(target.dirty, dirty);
     }
+    const now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now);
+    await f.send(a.id + '/draft', 'PUT', { client: 'second', windowId: 'left', dirty: true });
+    await f.send(a.id + '/draft', 'PUT', { client: 'second', windowId: 'right', dirty: false });
+    assert.deepEqual((await (await f.send(url + '?client=first', 'GET')).json()).draftWindows, ['second / left']);
+    clock.mock.mockImplementation(() => now + 120001);
+    assert.equal((await (await f.send(url + '?client=first', 'GET')).json()).dirty, false);
+    clock.mock.restore();
+    for (const segment of ['parts.', 'parts ']) assert.equal((await f.send(root.id + '/file', 'PUT', { path: segment + '/x/a.py', text: 'no' })).status, 400);
     await f.store.deletePart(root.id, a.slug);
     await f.store.createPart(root.id, 'PLATE');
     assert.equal((await f.send(url + '?client=first', 'GET')).status, 409);
@@ -122,6 +131,44 @@ async function appFixture() {
   const send = (url: string, method: string, body?: unknown) => fetch(`${base}/${url}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
   return { store, send, emitted, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); } };
 }
+
+test('legacy and externally edited outputs require byte-specific confirmation, missing outputs rebuild', async () => {
+  const f = await appFixture();
+  try {
+    const part = await f.store.createProject('PLATE'), id = part.id, history = new History(f.store);
+    const file = path.join(f.store.workspace(id), 'PLATE.step');
+    await fs.writeFile(path.join(f.store.workspace(id), 'PLATE.py'), 'source');
+    await fs.writeFile(file, 'legacy');
+    const publish = (confirm?: string) => history.publish(id, { requestId: 'first', archive: 'builds/test', primarySource: 'PLATE.py', sources: ['PLATE.py'] },
+      new Map([['PLATE.step', Buffer.from('new')]]), null, undefined, undefined, confirm);
+    let confirmation = '';
+    await assert.rejects(publish(), (e: Error & { confirmFiles: string }) => !!(confirmation = e.confirmFiles));
+    assert.equal(await fs.readFile(file, 'utf8'), 'legacy');
+    const first = await publish(confirmation);
+    const url = id + '/publications/' + first.id + '/restore';
+    const body = { partId: part.partId, baseRevision: first.id, requestId: 'restore' };
+    await fs.writeFile(file, 'external');
+    assert.equal(await (await f.send(id + '/file?path=PLATE.step', 'GET')).text(), 'external');
+    const conflict = await f.send(url, 'POST', body);
+    assert.equal(conflict.status, 409);
+    const { confirmFiles } = await conflict.json();
+    assert.ok(confirmFiles);
+    await fs.writeFile(file, 'changed again');
+    const stale = await f.send(url, 'POST', { ...body, confirmFiles });
+    assert.equal(stale.status, 409);
+    const confirmed = { ...body, confirmFiles: (await stale.json()).confirmFiles };
+    await f.send(id + '/draft', 'PUT', { client: 'another', dirty: true });
+    assert.equal((await f.send(url, 'POST', confirmed)).status, 409);
+    await f.send(id + '/draft', 'PUT', { client: 'another', dirty: false });
+    const restored = await f.send(url, 'POST', confirmed);
+    assert.equal(restored.status, 200);
+    const backup = (await history.list(id))[1];
+    assert.equal((await history.file(id, backup.id, 'PLATE.step')).toString(), 'changed again');
+    await fs.unlink(file);
+    assert.equal((await f.send(url, 'POST', { ...body, requestId: 'rebuild', baseRevision: (await restored.json()).id })).status, 200);
+    assert.equal(await fs.readFile(file, 'utf8'), 'new');
+  } finally { await f.cleanup(); }
+});
 
 test('part list, download and restore bind to the registered PLATE and its current revision', async () => {
   const f = await appFixture();
@@ -170,7 +217,7 @@ test('the part list reports updatedAt, published and the latest structural and t
     const response = await f.send(`${root.id}/parts`, 'GET');
     assert.equal(response.status, 200);
     const parts = await response.json() as { slug: string; updatedAt: string; published: boolean; structural?: string; thermal?: string }[];
-    assert.deepEqual(parts.map(p => [p.slug, p.published, p.structural, p.thermal]), [['default', true, undefined, undefined], ['shaft', true, undefined, 'succeeded'], ['gear', false, 'failed', undefined]]);
+    assert.deepEqual(parts.map(p => [p.slug, p.published, p.structural, p.thermal]).sort(), [['default', true, undefined, undefined], ['gear', false, 'failed', undefined], ['shaft', true, undefined, 'succeeded']]);
     const record = await f.store.project(b.id), gear = parts.find(p => p.slug === 'gear')!;
     assert.ok(Number.isFinite(Date.parse(gear.updatedAt)) && gear.updatedAt >= record.updatedAt);
     assert.equal((await f.send(`${a.id}/parts`, 'GET')).status, 400);
@@ -181,11 +228,12 @@ test('renaming a part changes only its display name and keeps names unique', asy
   const f = await appFixture();
   try {
     const root = await f.store.createProject('装配'), a = await f.store.createPart(root.id, 'shaft'), b = await f.store.createPart(root.id, 'gear');
+    const before = await f.store.parts(root.id);
     const ok = await f.send(`${root.id}/parts/shaft`, 'PATCH', { name: '  主轴  ' });
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { id: a.id, slug: 'shaft', name: '主轴' });
     assert.ok(f.emitted.includes(`${root.id}:parts_changed`));
-    assert.deepEqual((await f.store.parts(root.id)).map(p => [p.slug, p.name]), [['default', '默认零件'], ['shaft', '主轴'], ['gear', 'gear']]);
+    assert.deepEqual(await f.store.parts(root.id), before.map(p => p.id === a.id ? { ...p, name: '主轴' } : p));
     assert.equal((await f.send(`${root.id}/parts/shaft`, 'PATCH', { name: '主轴' })).status, 200);
     assert.equal((await f.send(`${root.id}/parts/gear`, 'PATCH', { name: '主轴' })).status, 409);
     assert.equal((await f.send(`${root.id}/parts/gear`, 'PATCH', { name: '默认零件' })).status, 409);
@@ -209,6 +257,7 @@ test('deleting a part moves only its folder and record to trash, where it can be
     await write(path.join(rootWs, 'model.step'), 'root'); await write(path.join(aWs, 'shaft.step'), 'shaft'); await write(path.join(bWs, 'gear.step'), 'gear');
     await new History(f.store).snapshot(a.id, 'v1');
     await f.send(`${root.id}/parts/shaft`, 'PATCH', { name: '主轴' });
+    const beforeDelete = await f.store.parts(root.id);
     f.emitted.length = 0;
 
     const refusedDefault = await f.send(`${root.id}/parts/default`, 'DELETE');
@@ -238,7 +287,7 @@ test('deleting a part moves only its folder and record to trash, where it can be
     assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'record', 'project.json'), 'utf8')).name, '主轴');
     assert.equal((await fs.readdir(path.join(dir, 'record', 'history'))).includes('index.json'), true);
     await fs.rename(path.join(dir, 'workspace'), aWs); await fs.rename(path.join(dir, 'record'), f.store.projectRoot(a.id));
-    assert.deepEqual((await f.store.parts(root.id)).map(p => [p.slug, p.name]), [['default', '默认零件'], ['shaft', '主轴'], ['gear', 'gear']]);
+    assert.deepEqual(await f.store.parts(root.id), beforeDelete);
     assert.equal(await fs.readFile(path.join(aWs, 'shaft.step'), 'utf8'), 'shaft');
     assert.equal((await new History(f.store).list(a.id)).length, 1);
   } finally { await f.cleanup(); }

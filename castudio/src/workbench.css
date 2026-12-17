@@ -1,5 +1,8 @@
 /* Four role-fixed panels on the model page; placement comes from workbench-layout.ts. */
 /* A hidden model stage stays laid out (see theme.css) so viewport captures keep the canvas size. */
+.studio-publication-choice{max-width:min(420px,85vw);padding:20px;border:1px solid var(--line);border-radius:14px;color:var(--text);background:var(--embed-bg,#fff);overflow-wrap:anywhere}
+.studio-publication-choice::backdrop{background:#17233855}
+.studio-publication-choice button{padding:8px 12px;margin:4px;border:1px solid var(--line);border-radius:8px}
 .model-workspace{position:relative}
 .studio-surface,.studio-secondary:not([hidden]),.analysis-card{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
 .studio-surface[data-analysis] .workbench[data-floating] :is(.wb-tools,.wb-panel:not(.wb-viewer),.model-overlay){display:none}

@@ -79,7 +79,18 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(text, /DSH is the sole conversation/);
     const workflow = await fs.readFile(path.join(prepared.workspacePath, '.agents/skills/castudio/SKILL.md'), 'utf8');
     assert.match(workflow, /engine: 'gmsh'/);
+    assert.match(workflow, /PLATE\.py.*expectedSource/);
+    assert.match(workflow, /primaryModel.*Never supply confirmFiles/);
+    assert.match(workflow, /insert_cell.*run_cells/);
+    assert.match(workflow, /thermal_start.*structural_start/);
+    assert.match(workflow, /save_assembly.*etag/);
     assert.match(workflow, /baselineRunId/);
+    assert.match(workflow, /optimization_driver and optimization_list/);
+    assert.match(workflow, /optimization_start.*baselineRunId/);
+    assert.match(workflow, /optimization_status.*optimization_cancel.*optimization_resume/);
+    assert.match(workflow, /optimization_deliveries.*optimization_delivery/);
+    assert.match(workflow, /publish_parametric.*worker is stopped.*Never fabricate editor confirmation/);
+    assert.doesNotMatch(workflow, /workflow-result\.json|workflow-delivery\.json/);
     assert.match(workflow, /deliveries/);
     assert.match(workflow, /archive.sha256/);
     assert.match(workflow, /selected.kind/);
