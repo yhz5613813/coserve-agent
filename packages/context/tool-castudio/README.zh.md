@@ -9,6 +9,8 @@ kind: "package-reference"
 
 ## 概述
 
+先用 `cad_part relations` 读取关系，再提交返回的 `version`、具名 `anchors` 和有向 `offsets`（B 减 A，毫米），附依据和公差来源。每次替换对应的 STEP 或装配关系集，修改或省略已有偏移时需提供 `changeReason`。当前会话通过工具发布候选或保存装配时，系统复测已登记关系。STEP 按射线首次命中表面测量，装配使用给定的局部点坐标。
+
 用 `cad_part files` 查找 Python 入口。已有入口需提供保存的完整源码，无入口时指定根目录文件名和候选源码。多个 STEP 产物需通过 `primaryModel` 指定相对路径。工作区的 castudio 技能列出了参数化、仿真和装配操作。外部文件覆盖冲突需用户确认。
 
 选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。

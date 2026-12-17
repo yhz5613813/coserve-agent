@@ -249,7 +249,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
     return result
 
 
-def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None, checks=None):
+def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None, checks=None, anchors=None):
     output = Path(output)
     disk_path(output).mkdir(parents=True, exist_ok=True)
     if any(disk_path(output / name).exists() for name in
@@ -257,6 +257,12 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
         raise FileExistsError("Inspection output already exists; use a new output directory")
     metadata, model = load_step(source)
     summary = summarize_model(model, units_confirmed=bool(metadata["input_units"]))
+    if anchors is not None:
+        from feature_checks import locate_anchors
+        if not summary["material_valid"] or not metadata["input_units"]:
+            raise ValueError("Cannot verify relations without a valid solid and units")
+        points = locate_anchors(model.root, anchors)
+        disk_path(output / "anchors-out.json").write_text(json.dumps(points, allow_nan=False), encoding="utf8")
     result = {"schema_version": 1, "method": "occt-brep-v1",
               "units": {"length": "mm", "area": "mm2", "volume": "mm3"},
               "source": metadata, "summary": summary}
@@ -279,9 +285,11 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--baseline")
     parser.add_argument("--checks")
+    parser.add_argument("--anchors")
     args = parser.parse_args()
     checks = json.loads(disk_path(args.checks).read_text(encoding="utf8")) if args.checks else None
-    inspect(args.source, args.output, args.baseline, checks)
+    anchors = json.loads(disk_path(args.anchors).read_text(encoding="utf8")) if args.anchors else None
+    inspect(args.source, args.output, args.baseline, checks, anchors)
     print("CAD inspection complete: inspection.json", flush=True)
 
 

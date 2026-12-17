@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+Read `cad_part relations` before registering offsets. Submit the returned `version`, named `anchors` and signed `offsets` (B minus A in mm), including evidence and tolerance sources. Each update replaces the corresponding STEP or assembly set. Supply `changeReason` for changed or omitted offsets. The harness checks registered constraints on candidate publication or assembly save in that session. STEP rays measure the first surface hit. Assembly points are supplied local coordinates, not inferred features.
+
 Use `cad_part files` to identify the Python entry. Build from its exact saved source or supply a new root filename and candidate when no entry exists. For multiple STEPs select the relative `primaryModel` path before publication. The generated castudio skill lists scoped notebook, simulation and assembly actions. External overwrite conflicts require user review.
 
 For a selected part, `cad_part features` reads the published Python annotations. `inspect` reads a workspace STEP or a build artifact selected by `run`. Poll with `inspection` and the inspection id. Use the returned SHA-256 for follow-up face checks. Face numbers apply only to those bytes.

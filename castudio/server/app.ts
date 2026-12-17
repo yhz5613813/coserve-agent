@@ -18,6 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { Store, safePath, scanArtifacts, foreignTopLevel, isPartId, rootOf, HttpError, jsonRead, jsonWrite } from './storage.js';
 import { assemblyRoutes } from './assembly.js';
+import { targetPath, validateRelations, type Binding } from './relations.js';
 import type { Part, PartRunStatus } from '../shared/types.js';
 import { Events } from './events.js';
 import { watchWorkspace } from './watch.js';
@@ -231,18 +232,16 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.get('/api/projects/:id/parts', async (req, res) => res.json(await Promise.all((await store.parts(req.params.id)).map(partStatus))));
   // Host choices live with project metadata, outside the editable workspace.
-  const targetPath = (id: string, client: string) => path.join(store.projectRoot(id), 'targets', createHash('sha256').update(client).digest('hex') + '.json');
-  type Binding = { partId: string };
   app.post('/api/projects/:id/target', async (req, res) => {
     const { sessionId, partId, part, revision } = req.body;
     if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');
     const row = (await store.parts(req.params.id)).find(p => p.partId === partId && p.slug === part);
     if (!row || ((await partStatus(row)).currentRevision ?? null) !== revision) throw new HttpError(409, '零件或修订已变化');
     await modify(req.params.id, async () => {
-      const file = targetPath(req.params.id, sessionId);
+      const file = targetPath(store, req.params.id, sessionId);
       const previous = await jsonRead<Binding | null>(file, null);
       if (previous && previous.partId !== partId) throw new HttpError(409, '此会话已有修改目标，请在新会话选择其他零件');
-      await jsonWrite(file, { partId });
+      if (!previous) await jsonWrite(file, { partId });
     });
     res.json({ ok: true });
   });
@@ -260,13 +259,37 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.get('/api/projects/:id/target', async (req, res) => {
     if (typeof req.query.client !== 'string' || !req.query.client) throw new HttpError(400, '缺少会话');
     await store.project(req.params.id);
-    const binding = await jsonRead<Binding | null>(targetPath(req.params.id, req.query.client), null);
+    const binding = await jsonRead<Binding | null>(targetPath(store, req.params.id, req.query.client), null);
     if (!binding) return res.json(null);
     const row = (await store.parts(req.params.id)).find(p => p.partId === binding.partId);
     if (!row) throw new HttpError(409, '原零件已失效，请重新选择');
     const target = await partStatus(row);
     const windows = draftWindows(row.partId);
-    res.json({ ...target, revision: target.currentRevision ?? null, dirty: windows.length > 0, draftWindows: windows });
+    res.json({ ...target, revision: target.currentRevision ?? null, dirty: windows.length > 0, draftWindows: windows,
+      relationVersion: binding.relationVersion ?? 0, relations: binding.relations });
+  });
+  app.post('/api/projects/:id/relations', async (req, res) => {
+    const { sessionId, partId, baseRevision, version, relations } = req.body;
+    if (!sessionId || typeof sessionId !== 'string') throw new HttpError(400, '缺少约束会话');
+    const mode = validateRelations(relations);
+    const id = req.params.id;
+    const result = await modify(id, async () => {
+      const file = targetPath(store, id, sessionId);
+      const current = await jsonRead<Binding | null>(file, null);
+      if (!current || current.partId !== partId || (await store.project(id)).partId !== partId
+        || ((await history.publications(id))[0]?.id ?? null) !== baseRevision || (current.relationVersion ?? 0) !== version)
+        throw new HttpError(409, '修改目标、修订或约束已变化');
+      const previous = current.relations?.[mode];
+      const reason = typeof req.body.changeReason === 'string' && req.body.changeReason.trim();
+      if (previous && !reason && previous.offsets.some(old =>
+        !relations.offsets.some((next: typeof old) => next.a === old.a && next.b === old.b && next.axis === old.axis
+          && next.evidence === old.evidence && next.mm === old.mm && next.tolerance === old.tolerance && next.toleranceSource === old.toleranceSource)))
+        throw new HttpError(409, '遗漏或修改了已有约束，请保留原项或提供明确的修改依据 changeReason');
+      const updated = { ...current, relations: { ...current.relations, [mode]: relations }, relationVersion: version + 1 };
+      await jsonWrite(file, updated);
+      return updated;
+    });
+    res.json(result);
   });
   app.post('/api/projects/:id/parts', async (req, res) => {
     const part = await store.createPart(req.params.id, String(req.body?.name ?? ''), req.body?.derivedFrom);

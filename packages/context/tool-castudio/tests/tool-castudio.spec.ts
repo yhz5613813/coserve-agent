@@ -168,6 +168,18 @@ async function scopedPart(initialDirty = false) {
 }
 
 describe('cad_part selected target', () => {
+  it('pins the live relation set on both publication paths and assembly edits', async () => {
+    const { fake, call } = await scopedPart()
+    Object.assign(fake.target, { relationVersion: 3, relations: { step: { offsets: [] } } })
+    expect((await call({ action: 'relations' })).isError).toBe(false)
+    expect((await call({ action: 'relations', payload: '{"version":2}' })).isError).toBe(true)
+    const relationPin = { sessionId: 'session1', version: 3 }
+    for (const args of [{ action: 'publish', run: 'r' }, { action: 'publish_parametric' }, { action: 'save_assembly', etag: 'a', payload: '{}' }]) {
+      expect((await call(args)).isError).toBe(false)
+      expect(fake.requests.at(-1)?.body).toMatchObject({ relationPin })
+    }
+  })
+
   it('restricts a prepared offline workspace before any scope or conversation marker exists', async () => {
     const { ctx } = await mount()
     const cwd = await mkdtemp(join(tmpdir(), 'offline-cad-'))

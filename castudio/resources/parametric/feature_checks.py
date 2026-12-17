@@ -6,7 +6,7 @@ from OCP.BRepLProp import BRepLProp_SLProps
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.GeomAbs import GeomAbs_Cylinder
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
-from OCP.TopAbs import TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_IN, TopAbs_REVERSED
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Lin, gp_Pnt, gp_Dir
 
@@ -21,6 +21,22 @@ def unit(x):
 def angle(a, b, *, oriented=False):
     dot = np.dot(a, b)
     return math.degrees(math.atan2(np.linalg.norm(np.cross(a, b)), dot if oriented else abs(dot)))
+
+
+def locate_anchors(shape, anchors):
+    """Reacquire the first surface along each datum ray on the new B-rep."""
+    probe = IntCurvesFace_ShapeIntersector()
+    probe.Load(shape, 1e-7)
+    points = []
+    for anchor in anchors:
+        ray = gp_Lin(gp_Pnt(*anchor["point"]), gp_Dir(*unit(anchor["direction"])))
+        probe.Perform(ray, 0., 1e10)
+        if not probe.IsDone() or not probe.NbPnt() or probe.State(1) != TopAbs_IN:
+            raise ValueError(f'{anchor["name"]}: ray missed or hit a boundary')
+        if probe.NbPnt() > 1 and probe.WParameter(2) - probe.WParameter(1) <= 1e-7:
+            raise ValueError(f'{anchor["name"]}: overlapping surfaces')
+        points.append(probe.Pnt(1).Coord())
+    return points
 
 
 def measure(faces, records, check):

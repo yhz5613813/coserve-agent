@@ -238,7 +238,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
             if(w&&!await editorSettled(w))throw Error('编辑器存在未保存内容');
             abort.signal.throwIfAborted();
             if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');
-          },q.body?.confirmFiles);
+          },q.body?.confirmFiles,q.body?.relationPin);
           job.published=published;job.revision=revision.id;
         }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
         finally{

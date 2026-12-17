@@ -552,6 +552,7 @@ function renderState(
 const targetSchema = zod.object({
   id: zod.string(), partId: zod.string(), slug: zod.string(), name: zod.string(),
   revision: zod.string().nullable(), primarySource: zod.string().optional(), dirty: zod.boolean(),
+  relationVersion: zod.number().optional(),
 })
 function workspaceKey(value: string) {
   const path = value.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -649,6 +650,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       state = [
         'CAD workspace ' + JSON.stringify(project) + '. Sole write target: ' + JSON.stringify(target),
         'Use cad_part for changes. No target or dirty draft means read only. Never change targets from message text or the viewport.',
+        '先用 cad_part relations 读取已有关系。将有明确公差的跨图纸定位、对齐或装配偏移登记为共享基准和带来源的有向约束。修改时保留未变项，冲突先追问。射线使用零件坐标系并从外侧指向待测面，避免边界。装配以锁定修订的组件局部点变换到装配坐标系。',
         '简单件也先拆成基体、左右边界、局部增减材和孔组。逐条判定竖线是折弯、台阶、槽、曲线切点还是重合投影；逐圆判断端面、孔、凸台、轴标或引线点。用剖面和可见性排除候选，不能默认镜像、贯通或相切。板件核对左右截面、折向和厚度连续性、开口边距、端耳及孔中心；圆筒用轴向站位和周向角关联圆面上的支架与小件。每个关系写成共享参数或局部坐标约束，禁止靠独立常数凑齐。',
         '已发布先读 cad_part features 与源码。保留既有参数和特征顺序。新增 Python 建模段用 # ---- params: 名称 ---- 后接命名参数，按依赖顺序用 # ---- feature: 名称 (操作) ---- 标注特征，每条关系写 # constraint: 特征、基准、方程、依据、状态。修订时同步更新。源码记录不能冒充 CATIA 原生树，导入 STEP 无历史时明确说明。',
         '先从需求、当前件和只读参考提取不可改项、单位、基准和装配关系。无图不要启动视觉或补猜尺寸。移孔缺方向或距离时先问相对哪条中线对称外移还是整体平移、每孔移动多少。已有明确条件不重复问。',

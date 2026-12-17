@@ -90,6 +90,14 @@ class CadInspectionTests(unittest.TestCase):
         results = cad.inspect(source, self.root / "profile", checks=checks)["features"]["checks"]
         self.assertEqual([r["status"] for r in results], ["pass", "fail", "fail"])
         self.check_vector([r["deviation"] for r in results], [0, -1, -1])
+        anchors = [dict(name=name, point=[x, 4, 12], direction=[0, 0, -1])
+                   for name, x in [("left", 1), ("right", 29)]]
+        cad.inspect(source, self.root / "rays", anchors=anchors)
+        points = json.loads((self.root / "rays" / "anchors-out.json").read_text())
+        self.check_vector(points[0], [1, 4, 8])
+        self.check_vector(points[1], [29, 4, 7])
+        with self.assertRaisesRegex(ValueError, "missing"):
+            cad.inspect(source, self.root / "miss", anchors=[dict(anchors[0], name="missing", point=[40, 4, 12])])
 
     def test_offset_bore_and_section(self):
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut

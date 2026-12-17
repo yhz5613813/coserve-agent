@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FileChange, Revision, RevisionComparison, RevisionFileDiff, RevisionKind } from '../shared/types.js';
 import { foreignTopLevel, HttpError, jsonRead, jsonWrite, safePath, Store } from './storage.js';
+import { checkStep, type RelationPin } from './relations.js';
 
 type Entry = { path: string; hash: string; size: number };
 type Snapshot = Revision & { entries: Entry[] };
@@ -192,7 +193,7 @@ export class History {
     }
   }
   async publish(id: string, spec: Omit<Publication, 'id' | 'createdAt' | 'formats'>, outputs: Map<string, Buffer>,
-    base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>, confirmation?: string) {
+    base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>, confirmation?: string, pin?: RelationPin) {
     const list = await this.publications(id), previous = list[0];
     const duplicate = list.find(p => p.requestId === spec.requestId);
     if (duplicate) {
@@ -201,6 +202,7 @@ export class History {
     }
     if ((previous?.id ?? null) !== base) throw new HttpError(409, '当前修订已变化，请重新构建');
     const formats = [...outputs.keys()];
+    const measurements = await checkStep(this.store, id, outputs, pin);
     const changes = new Map<string, Buffer | null>([...outputs, ...edits]);
     for (const old of previous?.formats ?? []) if (!outputs.has(old)) changes.set(old, null);
     const backup = await this.snapshot(id, '切换修订前', 'before-restore');
@@ -232,7 +234,7 @@ export class History {
         const expected = bytes === undefined ? before.entries.find(e => e.path === name)?.hash : bytes && digest(bytes);
         if (saved.entries.find(e => e.path === name)?.hash !== (expected ?? undefined)) throw new HttpError(409, '发布中途文件变化 ' + name);
       }
-      const publication = { ...spec, formats, id: revision.id, createdAt: revision.createdAt };
+      const publication = { ...spec, formats, id: revision.id, createdAt: revision.createdAt, ...(measurements && { measurements }) };
       await jsonWrite(path.join(this.root(id), 'publications.json'), [publication, ...list]);
       return publication;
     } finally { await this.recover(id); }

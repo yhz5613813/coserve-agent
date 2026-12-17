@@ -617,7 +617,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     parameters: {
       action: { type: 'string', required: true, enum: [
         'files', 'build', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
-        'publish_parametric', 'inspect', 'inspection', 'features', 'assembly', 'save_assembly',
+        'publish_parametric', 'inspect', 'inspection', 'features', 'assembly', 'save_assembly', 'relations',
         'thermal_schema', 'thermal_inspect', 'thermal_inspection', 'thermal_surface', 'thermal_resolve', 'thermal_validate',
         'thermal', 'thermal_start', 'thermal_status', 'thermal_cancel', 'thermal_publish',
         'structural', 'structural_inspect', 'structural_start', 'structural_status', 'structural_cancel',
@@ -628,7 +628,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       primaryModel: { type: 'string', description: 'Exact relative STEP artifact path from build status.' },
       template: { type: 'string', enum: ['blank', 'plate', 'cylinder'] },
       after: { type: 'string' }, name: { type: 'string' }, etag: { type: 'string' },
-      payload: { type: 'string', description: 'JSON object with simulation settings, optimization policy fields for optimization_start, or assembly document for save_assembly.' },
+      payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, then register the complete set before modelling: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Include drawing, page, view and datum or confirmed user request. Repeat constraints from different views. Never invent tolerance.' },
       stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
       checks: { type: 'string', description: 'JSON array of {kind,a,b,target,tolerance,evidence,toleranceSource}. a,b are face numbers. diameter(a), axis_distance, axis_angle (degrees), gap (minimum), alignment (signed bbox centre b-a along axis x/y/z), profile (distance on ray from origin along direction, both xyz triples), tangent (normal angle in degrees at shared ray hit). Lengths mm. Include feature, view, page region and datum in evidence. Omit unknown targets or tolerances.' },
       expectedSource: { type: 'string' }, candidate: { type: 'string' },
@@ -658,6 +658,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         throw new Error('Unsaved CAD draft. Review before continuing.' + (windows ? ' Windows: ' + windows : ''))
       }
       const baseline = { partId: target.partId, baseRevision: target.revision }
+      const version = 'relationVersion' in live ? live.relationVersion : undefined
+      const relationPin = version === undefined ? undefined : { sessionId: String(session.id), version }
       let base = '/api/projects/' + encodeURIComponent(target.id) + '/'
       let route: string
       let body: object | undefined
@@ -672,6 +674,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       switch (args.action) {
         case 'files': route = 'files'; break
+        case 'relations': {
+          if (version === undefined) throw new Error('This service does not support relationship checks.')
+          if (!args.payload) return { result: JSON.stringify({ version, ...('relations' in live ? live.relations as object : {}) }) }
+          const plan = settings()
+          if (plan.version !== version) throw new Error('Read the latest relations and retain existing constraints.')
+          route = 'relations'
+          body = {
+            ...baseline, sessionId: String(session.id), version, changeReason: plan.changeReason,
+            relations: { anchors: plan.anchors, offsets: plan.offsets },
+          }
+          break
+        }
         case 'features':
           if (!target.revision) throw new Error('No published revision. Read the current source.')
           route = 'publications/' + encodeURIComponent(target.revision) + '/features'
@@ -728,7 +742,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               && (!/\.(step|stp)$/i.test(args.primaryModel) || /[\\:]|(^|\/)\.{0,2}(\/|$)/.test(args.primaryModel)))
               throw new Error('Use a relative STEP artifact path.')
             route += '/publish'
-            body = { ...baseline, primaryModel: args.primaryModel }
+            body = { ...baseline, primaryModel: args.primaryModel, relationPin }
           }
           break
         case 'template':
@@ -752,13 +766,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           break
         case 'publish_parametric':
           route = 'parametric/publish'
-          body = { ...baseline, requestId: String(exec.callId) }
+          body = { ...baseline, requestId: String(exec.callId), relationPin }
           break
         case 'assembly': route = 'assembly'; break
         case 'save_assembly':
           if (!args.etag || !args.payload) throw new Error('Read assembly first and provide etag and payload.')
           route = 'assembly'
-          body = { etag: args.etag, assembly: settings() }
+          body = { etag: args.etag, assembly: settings(), relationPin }
           break
         case 'thermal_schema': base = '/api/'; route = 'thermal/schema'; break
         case 'thermal':

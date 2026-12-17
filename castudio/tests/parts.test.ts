@@ -132,6 +132,46 @@ async function appFixture() {
   return { store, send, emitted, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); } };
 }
 
+test('directed offsets survive target refresh, reject contradictory drawings and guard rotated assembly anchors', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('Drawing'), part = await f.store.createPart(root.id, 'support');
+    const history = new History(f.store), sessionId = 'cad-owner';
+    const target = { sessionId, partId: root.partId, part: 'default', revision: null };
+    const bind = () => f.send(root.id + '/target', 'POST', target);
+    assert.equal((await bind()).status, 200);
+    const register = (version: number, anchors: object[], offsets: object[]) => f.send(root.id + '/relations', 'POST',
+      { sessionId, partId: root.partId, baseRevision: null, version, relations: { anchors, offsets } });
+    const anchors = ['A','B','C'].map((name,i) => ({ name, point: [i,20,0], direction: [0,-1,0] }));
+    const offset = (a: string, b: string, mm: number, evidence: string) => ({ a,b,mm,evidence,axis:'y',tolerance:0.01,toleranceSource:'fixture' });
+    const chain = [offset('A','B',2,'front'),offset('B','C',3,'section')];
+    assert.equal((await register(0, anchors, [{ ...chain[0], axis: 'x' }])).status, 400);
+    assert.equal((await register(0, anchors, [...chain,offset('C','A',-6,'sheet 2')])).status, 409);
+    assert.equal((await register(0, anchors, [...chain,offset('C','A',-5,'sheet 2')])).status, 200);
+    assert.equal((await register(1, anchors, chain)).status, 409);
+    assert.equal((await bind()).status, 200);
+    assert.equal((await register(0, anchors, chain)).status, 409);
+    await assert.rejects(history.publish(root.id, { requestId:'x', primarySource:'p.py', sources:[], archive:'builds/x' },
+      new Map([['p.stl',Buffer.from('no step')]]), null, undefined, undefined, undefined, { sessionId, version:1 }), /未生成 STEP/);
+    const release = await history.publish(part.id, { requestId:'a', primarySource:'p.py', sources:[], archive:'builds/a' },
+      new Map([['p.step',Buffer.from('published')]]), null);
+    const local = ['A','B'].map((name,i) => ({ name, component:name, partId:part.partId, revision:release.id, path:'p.step', point:[i,0,0] }));
+    assert.equal((await register(1, local, [offset('A','B',1,'assembly')])).status, 200);
+    const data = await (await f.send(root.id + '/target?client=' + sessionId, 'GET')).json();
+    assert.equal(data.relations.step.offsets.length, 3);
+    const url = root.id + '/assembly';
+    const save = async (angle: number, version = 2) => f.send(url, 'PUT', {
+      etag:(await (await f.send(url, 'GET')).json()).etag, relationPin: { sessionId, version },
+      assembly:{ version:1, components:local.map(a => ({ id:a.name, part:part.slug, path:a.path, position:[0,0,0], rotation:[0,0,angle] })) },
+    });
+    assert.equal((await save(90, 1)).status, 409);
+    assert.equal((await save(-90)).status, 409);
+    assert.equal((await save(90)).status, 200);
+    await write(path.join(f.store.workspace(part.id),'p.step'),'external edit');
+    assert.equal((await save(90)).status, 409);
+  } finally { await f.cleanup(); }
+});
+
 test('legacy and externally edited outputs require byte-specific confirmation, missing outputs rebuild', async () => {
   const f = await appFixture();
   try {

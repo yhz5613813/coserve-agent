@@ -155,7 +155,7 @@ export class Builds {
     if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, '构建产物已变化');
     const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, '构建产物已变化'); return bytes;
   }
-  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string }) {
+  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string; relationPin?: import('./relations.js').RelationPin }) {
     const release = this.store.acquire(project);
     const staging = path.join(this.root(project, id), 'publish');
     try {
@@ -203,7 +203,7 @@ export class Builds {
           const { changes } = await this.history.compare(project, run.revision!);
           if (changes.some(c => sources.includes(c.path) || c.path === parameterPath(run.source) || (/\.py$/i.test(c.path) && !/^(builds|parametric)\//.test(c.path))))
             throw new HttpError(409, '构建后源码或参数已变化，请重新构建');
-        }, scope?.confirmFiles);
+        }, scope?.confirmFiles, scope?.relationPin);
         run.publishedRevision = publication.id;
         await this.persist(project, run);
         // Clients show the published CAD (STEP first) without the user picking it from the file list.

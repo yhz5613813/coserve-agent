@@ -10,6 +10,7 @@ import type { Assembly, AssemblyComponent, AssemblyView } from '../shared/types.
 import { partSlugPattern } from '../shared/viewport.js';
 import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
 import type { History } from './history.js';
+import { checkAssembly } from './relations.js';
 import type { Events } from './events.js';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -135,6 +136,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       await history.recover(id);
       // The etag covers the file text only, so a damaged assembly.json can still be replaced.
       if (digest(await text(id) ?? '') !== req.body.etag) throw new HttpError(409, '装配已被其他操作修改，请刷新后重试');
+      await checkAssembly(history, id, assembly, req.body.relationPin);
       await history.snapshot(id, '修改装配前');
       await jsonWrite(await safePath(store.workspace(id), ASSEMBLY_FILE, false), assembly);
       await store.touch(id); await history.snapshot(id, '修改装配');
