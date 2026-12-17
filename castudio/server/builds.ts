@@ -6,6 +6,7 @@ import { Store, HttpError, jsonRead, jsonWrite, foreignTopLevel, safePath, suppo
 import { History } from './history.js';
 import { Runtime } from './runtime.js';
 import { Parameters, parameterPath } from './parameters.js';
+import { parameterEdits } from '../shared/source-parameters.js';
 import { runProcess } from './process.js';
 import type { Events } from './events.js';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -85,6 +86,7 @@ export class Builds {
         if (typeof candidate !== 'string' || Buffer.byteLength(candidate) > 2_000_000) throw new HttpError(400, '候选源码无效');
         if (current && current.primarySource !== source) throw new HttpError(409, '请修改原主入口 ' + current.primarySource);
         run.candidateHash = digest(Buffer.from(candidate));
+        run.edits = parameterEdits(bytes?.toString('utf8') ?? '', candidate);
       }
       if (parameters.document && parameters.hash) run.parameters = { path: parameters.path, hash: parameters.hash, values: parameters.document.parameters.map(({ name, value, unit }) => ({ name, value, unit })) };
       await this.persist(project, run);

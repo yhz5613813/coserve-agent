@@ -9,4 +9,6 @@ import './reviews.css';
 import './builds.css';
 import './theme.css';
 import './dsh-workspace.css';
+import './inspector.css';
+import './studio.css';
 createRoot(document.getElementById('root')!).render(<App/>);

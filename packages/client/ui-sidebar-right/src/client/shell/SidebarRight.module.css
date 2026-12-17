@@ -79,6 +79,23 @@
   }
 }
 
+/* The docked panel is a rounded surface beside the main column: ui-layout
+   publishes the gap that separates them, and the inline width leaves it out. */
+.panel[data-sidebar-right-panel='push'] {
+  top: var(--dsh-frame-panel-gap);
+  right: var(--dsh-frame-panel-gap);
+  bottom: var(--dsh-frame-panel-gap);
+  border-radius: var(--dsw-radius-lg);
+}
+
+.panel[data-sidebar-right-panel='push'][data-sidebar-right-open] {
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+:global([data-windows-titlebar]) .panel[data-sidebar-right-panel='push'] {
+  top: 0;
+}
+
 .panel[data-sidebar-right-panel='fullscreen'] {
   --dsh-dockkit-dock-layer: 40;
 }
@@ -111,6 +128,13 @@
 
 :global([data-platform='darwin']) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='1']) {
   --dsh-dockkit-strip-inline-start: 10px;
+}
+
+/* The strip steps down to the traffic lights, which sit level with the surfaces' headers. */
+:global([data-platform='darwin']) .panel[data-sidebar-right-panel='fullscreen'][data-sidebar-right-open] {
+  box-sizing: border-box;
+  padding-top: var(--dsh-frame-panel-gap);
+  background: var(--dsw-alias-bg-base);
 }
 
 /* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop

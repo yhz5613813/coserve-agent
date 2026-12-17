@@ -1,0 +1,55 @@
+/** A numeric literal declared in a `# ---- params ----` cell, or on a line carrying a `# ui:` comment. */
+export type SourceParameter = {
+  name: string; label: string; value: number; unit?: string;
+  /** Zero-based line of the assignment and the column range of its literal. */
+  line: number; start: number; end: number;
+  min?: number; max?: number; step?: number;
+};
+export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string };
+
+const assignment = /^(\s*([A-Za-z_]\w*)\s*=\s*(?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=\s*(?:$|#|,|\)))(.*)$/;
+const option = (text: string, key: string) => new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([-+.\\deE]+))`).exec(text)?.slice(1).find(v => v !== undefined);
+const numeric = (text: string | undefined) => text === undefined || !text.trim() || !Number.isFinite(Number(text)) ? undefined : Number(text);
+
+/** Reads editable parameters without running the source; computed values and strings are left out. */
+export function sourceParameters(text: string): SourceParameter[] {
+  const found: SourceParameter[] = [];
+  let inParams = false;
+  for (const [line, content] of text.split(/\r?\n/).entries()) {
+    const marker = /^\s*# ---- (params|feature)\b/.exec(content);
+    if (marker) { inParams = marker[1] === 'params'; continue; }
+    if (/^(@|def |class )/.test(content)) { inParams = false; continue; }
+    const match = assignment.exec(content);
+    if (!match) continue;
+    const [, head, name, literal, rest] = match, ui = /#\s*ui:\s*(.+)$/.exec(rest)?.[1];
+    if (!inParams && !ui) continue;
+    const range = ui ? /^(?:slider|number)\(\s*([-+.\deE]+)\s*,\s*([-+.\deE]+)/.exec(ui) : null;
+    const note = ui ? undefined : /#\s*(.+)$/.exec(rest)?.[1];
+    found.push({
+      name, label: (ui && option(ui, 'label')) || note || name, value: Number(literal), unit: (ui && option(ui, 'unit')) || option(rest.split('#')[0], 'unit'),
+      line, start: head.length, end: head.length + literal.length,
+      min: numeric(range?.[1] ?? (ui && option(ui, 'min'))), max: numeric(range?.[2] ?? (ui && option(ui, 'max'))), step: numeric(ui && option(ui, 'step')),
+    });
+  }
+  return found;
+}
+
+/** Replaces literals in place; every other character, including line endings, stays as it was. Integers stay integers and decimals stay decimals. */
+export function withSourceValues(text: string, values: Record<string, number>): string {
+  const lines = text.split('\n');
+  for (const p of sourceParameters(text)) {
+    const next = values[p.name];
+    if (next === undefined || next === p.value) continue;
+    if (!Number.isFinite(next)) throw new Error(`${p.label}：请输入数值`);
+    const literal = lines[p.line].slice(p.start, p.end), written = String(next);
+    lines[p.line] = lines[p.line].slice(0, p.start) + (/[.eE]/.test(literal) && Number.isInteger(next) && !written.includes('e') ? `${written}.0` : written) + lines[p.line].slice(p.end);
+  }
+  return lines.join('\n');
+}
+
+/** What a candidate source changes among the declared parameters. */
+export function parameterEdits(before: string, after: string): ParameterEdit[] {
+  const old = new Map(sourceParameters(before).map(p => [p.name, p.value]));
+  return sourceParameters(after).filter(p => old.get(p.name) !== p.value)
+    .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }) }));
+}

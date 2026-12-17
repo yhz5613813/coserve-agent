@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type MutableRefObject} from 'react';
-import {LoaderCircle} from 'lucide-react';
+import {LoaderCircle,Thermometer} from 'lucide-react';
+import {StageCard,StageRows} from './Stage';
 import {request} from '../api';
 import type {Artifact} from '../../shared/types';
 import type {ThermalRun,ThermalConfig} from '../../shared/thermal';
@@ -54,7 +55,14 @@ export function ThermalPanel({projectId,partName,files,currentModel,busy,changed
   const act=async(fn:()=>Promise<void>)=>{setWorking(true);setError('');try{await fn();}catch(reason){setError((reason as Error).message);}finally{setWorking(false);}};
   const reuse=(row:ThermalRun)=>{editor.current?.reuse(row);setStep(1);};
   const shown=step===5&&!optimizable||step===4&&!runs.length?3:step;
+  const output=shown===4?run:undefined,figures=output&&summary;
+  const [badge,tone]=!output?['待计算',undefined] as const:pending?['计算中','busy'] as const:output.state!=='succeeded'?[labels[output.state],'fail'] as const:output.stale?['旧版结果',undefined] as const:['已完成','pass'] as const;
   return <div className="thermal-panel ui-stack">
+    {active&&<StageCard icon={<Thermometer/>} title="热分析输出" badge={badge} tone={tone}><StageRows rows={[
+      ['分析',output&&(output.config.analysis_mode==='steady'?'稳态':`瞬态 ${String(output.config.duration_s??60)} s`)],
+      [output&&!output.result?'最新帧最高':'最高温度',figures&&`${figures.maximum_C.toFixed(2)} °C`],
+      [output&&!output.result?'最新帧最低':'最低温度',figures&&`${figures.minimum_C.toFixed(2)} °C`],
+    ]}/></StageCard>}
     <Steps label="热仿真步骤">
       <ThermalCaseEditor ref={editor} projectId={projectId} partName={partName} files={files} currentModel={currentModel} visible={active} step={shown} onStep={setStep} busy={busy||computing} pose={pose} unsaved={unsaved} changed={changed}
         onDraft={(source,config)=>setContext({source,config})} onRun={record=>{setSelected(record.id);setRuns(old=>[record,...old]);setStep(4);}}/>
@@ -66,8 +74,7 @@ export function ThermalPanel({projectId,partName,files,currentModel,busy,changed
           {modified&&<p className="ui-hint warn">工况已修改，本结果对应上次计算。</p>}
           {run.error&&<div className="ui-actions"><p role="alert" className="form-error">仿真未完成：{firstLine(run.error)}</p><button className="button" disabled={working||busy||computing} title="用当前工况重新运行" onClick={()=>void act(()=>editor.current!.rerun())}>重试</button><button className="text-button" disabled={working||computing} title="把这条记录的工况载入编辑器，从第 1 步开始修改" onClick={()=>reuse(run)}>以此工况修改</button></div>}
           {run.previewError&&<p role="alert" className="form-error">{run.previewError}</p>}
-          {summary&&<div className="ui-metrics"><div><span>{run.result?'最低':'最新帧最低'}</span><strong>{summary.minimum_C.toFixed(2)} <small>°C</small></strong></div><div><span>{run.result?'最高':'最新帧最高'}</span><strong>{summary.maximum_C.toFixed(2)} <small>°C</small></strong></div><div><span>保存帧</span><strong>{summary.frames}</strong></div></div>}
-          {(run.preview||run.result)?<ThermalViewer key={run.id} projectId={projectId} run={run} pose={pose}/>:pending&&<Empty icon={<LoaderCircle className="spin" size={20}/>} text={run.state==='queued'?'等待设计编辑结束后启动求解器。':'首个温度帧保存后显示温度场。'}/>}
+          {(run.preview||run.result)?active&&<ThermalViewer key={run.id} projectId={projectId} run={run} pose={pose}/>:pending&&<Empty icon={<LoaderCircle className="spin" size={20}/>} text={run.state==='queued'?'等待设计编辑结束后启动求解器。':'首个温度帧保存后显示温度场。'}/>}
           {run.result&&<div className="ui-actions">
             <button className="button primary" disabled={working||busy||computing} onClick={()=>void act(async()=>{
               const saved=await request<{path:string}>(base+'/'+run.id+'/publish',send('POST',{}));await changed();

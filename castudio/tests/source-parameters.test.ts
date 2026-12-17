@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
+
+const source = `import math
+SCALE = 3
+def _():
+    # ---- params: 板件 ----
+    thickness = 12
+    length = 120.0  # 板长
+    WIDTH = 60.0  # ui: slider(40, 90, step=5, unit="mm", label="宽度")
+    radius = cad.var("radius", 25.0, comment="r", unit="mm")  # ui: slider(5, 60, step=1, label="Radius")
+    area = length * 2
+    name = "a"
+
+def _(thickness):
+    # ---- feature: 拉伸 ----
+    depth = 4
+    LOOSE = 7  # ui: number(1, 9)
+`;
+test('reads literals of params cells and ui lines only', () => {
+  assert.deepEqual(sourceParameters(source).map(p => [p.name, p.label, p.value, p.min, p.max, p.step, p.unit]), [
+    ['thickness', 'thickness', 12, undefined, undefined, undefined, undefined],
+    ['length', '板长', 120, undefined, undefined, undefined, undefined],
+    ['WIDTH', '宽度', 60, 40, 90, 5, 'mm'],
+    ['radius', 'Radius', 25, 5, 60, 1, 'mm'],
+    ['LOOSE', 'LOOSE', 7, 1, 9, undefined, undefined],
+  ]);
+});
+test('writes values in place and reports the difference', () => {
+  const next = withSourceValues(source.replaceAll('\n', '\r\n'), { thickness: 14, length: 130, radius: 26.5 });
+  assert.equal(next, source.replaceAll('\n', '\r\n').replace('thickness = 12', 'thickness = 14').replace('length = 120.0', 'length = 130.0').replace('25.0, comment', '26.5, comment'));
+  assert.deepEqual(parameterEdits(source, next), [
+    { name: 'thickness', label: 'thickness', from: 12, to: 14 }, { name: 'length', label: '板长', from: 120, to: 130 },
+    { name: 'radius', label: 'Radius', from: 25, to: 26.5, unit: 'mm' },
+  ]);
+  assert.equal(withSourceValues(source, { thickness: 12 }), source);
+  assert.throws(() => withSourceValues(source, { thickness: NaN }), /请输入数值/);
+});

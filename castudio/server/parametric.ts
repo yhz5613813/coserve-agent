@@ -27,8 +27,8 @@ const templates:Record<string,{entry:string;record:string;created:string}>={
   blank:{entry:'blank.py',record:'blank.build.json',created:'创建空白参数化程序'},
 };
 const sha256=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-/** `finished(id, open)` runs after a publish of project `id` has recorded its final job state; `open` is the published preview on success. */
-export function parametricRoutes(app:Express, store:Store, history:History, finished:(id:string,open?:string)=>void=()=>{}) {
+/** `finished(id, open)` runs after a publish of project `id` has recorded its final job state; `open` is the published preview on success. `progress` runs when a publish starts and before a cell command is forwarded. */
+export function parametricRoutes(app:Express, store:Store, history:History, finished:(id:string,open?:string)=>void=()=>{}, progress:(id:string,operation:string)=>void=()=>{}) {
   const workers=new Map<string,Worker>(), starting=new Map<string,Promise<Worker>>();
   const builds=new Map<string,AbortController>();
   const jobStates=new Map<string,any>();
@@ -148,6 +148,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
     if(builds.has(String(q.params.id)))throw new HttpError(409,'正在发布 CAD，请稍候');
     const pending=starting.get(String(q.params.id));if(pending)await pending;
     const w=workers.get(String(q.params.id));if(!w||w.ended||!w.ready)throw new HttpError(409,'请先打开参数化建模');
+    if(q.method==='POST')progress(String(q.params.id),operation);
     const response=await fetch(`http://127.0.0.1:${w.port}/api/${operation}`,{method:q.method,headers:{'Content-Type':'application/json'},body:q.method==='POST'?JSON.stringify(q.body):undefined,signal:AbortSignal.timeout(q.method==='POST'?60*60*1000:120000)});
     r.status(response.status).type(response.headers.get('content-type')||'application/json').send(Buffer.from(await response.arrayBuffer()));
   });
@@ -246,6 +247,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           finally{job.state=finalState;jobStates.delete(id);builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
         }
       };
+      progress(id,'publish');
       void task().catch(error=>console.error('参数化发布记录保存失败',error));r.status(202).json(job);
     }catch(e){jobStates.delete(id);builds.delete(id);release();throw e;}
   });

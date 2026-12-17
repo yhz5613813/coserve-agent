@@ -51,13 +51,15 @@ function harness(overrides: { selectFaceResult?: boolean; snapshot?: string | nu
     visible: (id, visible) => { calls.push(`visible:${id}:${visible}`); },
     locateReview: () => ({}),
     measure: () => Promise.reject(new Error('unused')),
+    field: () => {},
+    refresh: () => {},
+    engine: () => null,
   };
   const deps: ViewportBridgeDeps = {
     handle, meshes: currentMeshes,
     setOptions: update => { currentOptions = typeof update === 'function' ? update(currentOptions) : update; },
     setMeshes: update => { currentMeshes = typeof update === 'function' ? update(currentMeshes) : update; },
     openWorkspace: mode => { calls.push(`workspace:${mode}`); },
-    revealViewer: () => { calls.push('reveal-viewer'); },
     openModel: async (path, part) => { calls.push(`open:${part ?? '-'}:${path}`); return path === 'missing.step' ? '未找到模型 missing.step' : null; },
     setPanel: (panel, state) => { calls.push(`panel:${panel}:${state}`); },
     buildState: () => buildViewportState(input({ meshes: currentMeshes, options: currentOptions })),
@@ -94,7 +96,7 @@ test('open switches part and model through the page, reveals the viewer, and rep
   assert.deepEqual(opened.state?.part, { slug: 'shaft', name: '轴' });
   assert.deepEqual(await applyViewportCommand({ action: 'open', path: 'missing.step' }, h.deps), { ok: false, error: '未找到模型 missing.step' });
   assert.equal((await applyViewportCommand({ action: 'panel', panel: 'editor', state: 'collapse' }, h.deps)).ok, true);
-  assert.deepEqual(h.calls, ['open:shaft:shaft.step', 'reveal-viewer', 'open:-:missing.step', 'panel:editor:collapse']);
+  assert.deepEqual(h.calls, ['open:shaft:shaft.step', 'open:-:missing.step', 'panel:editor:collapse']);
   assert.equal('part' in buildViewportState(input()), false);
   h.deps.buildState = () => buildViewportState(input({ modelPath: 'wrong.step' }));
   assert.equal((await applyViewportCommand({ action: 'open', path: 'shaft.step', part: 'shaft' }, h.deps)).ok, false);
@@ -117,7 +119,7 @@ test('applyViewportCommand snapshot returns the data URL without switching the w
   const result = await applyViewportCommand({ action: 'snapshot' }, h.deps);
   assert.equal(result.ok, true);
   assert.equal(result.snapshot, 'data:image/png;base64,iVBORw0KGgo=');
-  assert.deepEqual(h.calls, ['reveal-viewer']);
+  assert.deepEqual(h.calls, []);
   const empty = harness({ snapshot: null });
   empty.deps.buildState = () => buildViewportState(input());
   assert.deepEqual(await applyViewportCommand({ action: 'snapshot' }, empty.deps), { ok: false, error: '视口截图失败' });

@@ -101,7 +101,8 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   deliveryRoutes(app,new Deliveries(store,optimizations,history,builds,thermal));
   // Part statuses (GET parts) derive from publishes and runs, so their completion refreshes the root's part list.
   const partsChanged=(id:string)=>events.emit(rootOf(id),'parts_changed',{});
-  const parametric=parametricRoutes(app,store,history,(id,open)=>{partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});});
+  const parametric=parametricRoutes(app,store,history,(id,open)=>{events.emit(id,'parametric_changed',{});partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});},
+    (id,operation)=>events.emit(id,'parametric_changed',{operation}));
   const cadInspections=cadInspectionRoutes(app,store,history,{builds,changed:id=>events.emit(id,'artifacts_changed',{})});
   const structural=structuralRoutes(app,store,partsChanged);
   assemblyRoutes(app,store,history,events);

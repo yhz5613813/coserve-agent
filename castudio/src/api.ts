@@ -55,8 +55,8 @@ export const api = {
   probeRuntime: (executable: string) => request<RuntimeProbe>('api/runtime/probe', json('POST', { executable })),
   saveRuntime: (executable: string) => request<RuntimeProbe>('api/runtime', json('PUT', { executable })),
   builds: (id: string) => request<BuildRun[]>(`api/projects/${id}/builds`),
-  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null }) => {
-    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
+  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null }, candidate?: string) => {
+    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, candidate, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
   },
   parameters: (id: string, source: string) => request<ParameterState>(`api/projects/${id}/parameters?source=${encodeURIComponent(source)}`),
   saveParameters: (id: string, source: string, hash: string, values: Record<string, number>) => request<ParameterState>(`api/projects/${id}/parameters`, json('PUT', { source, hash, values })),

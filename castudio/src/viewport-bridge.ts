@@ -50,8 +50,6 @@ export type ViewportBridgeDeps = {
   setOptions: (update: ViewOptions | ((old: ViewOptions) => ViewOptions)) => void;
   setMeshes: (update: MeshInfo[] | ((old: MeshInfo[]) => MeshInfo[])) => void;
   openWorkspace: (mode: ViewportState['workspace']) => void;
-  /** Expands a collapsed viewer panel so the canvas has its real size before capture. */
-  revealViewer: () => void;
   /** Shows `path` of part `part` (current part when omitted); resolves to an error message when it cannot. */
   openModel: (path: string, part?: string) => Promise<string | null>;
   setPanel: (panel: ViewportPanel, state: 'expand' | 'collapse') => void;
@@ -82,9 +80,8 @@ export async function applyViewportCommand(command: ViewportCommand, deps: Viewp
         break;
       case 'options': deps.setOptions(old => ({ ...old, ...command.options })); break;
       case 'workspace': deps.openWorkspace(command.workspace); break;
-      // The model stage stays laid out behind other pages, so a capture never switches the user's page.
-      case 'snapshot': deps.revealViewer(); break;
-      case 'open': { const error = await deps.openModel(command.path, command.part); if (error) return { ok: false, error }; deps.revealViewer(); break; }
+      case 'snapshot': break;
+      case 'open': { const error = await deps.openModel(command.path, command.part); if (error) return { ok: false, error }; break; }
       case 'panel': deps.setPanel(command.panel, command.state); break;
       default: return { ok: false, error: '未知视口指令' };
     }

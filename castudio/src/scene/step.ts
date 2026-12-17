@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { studioMetal } from './studio-look';
 
 export type StepQuality = 'draft' | 'standard' | 'fine';
 export type StepFace = { first: number; last: number; color?: number[] | null };
@@ -20,9 +21,9 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
   if (!result.success || !result.meshes?.length || !result.root || !/^[a-f0-9]{64}$/.test(sourceHash)) throw new Error('STEP 解析结果无效');
   const materials = new Map<string, THREE.MeshStandardMaterial>();
   const material = (color?: number[] | null) => {
-    const rgb = color?.length === 3 && color.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? color : [0.68, 0.73, 0.79];
-    const key = rgb.join(','); let mat = materials.get(key);
-    if (!mat) { mat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), metalness: 0.15, roughness: 0.45, side: THREE.DoubleSide }); materials.set(key, mat); }
+    const rgb = color?.length === 3 && color.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? color : undefined;
+    const key = rgb?.join(',') ?? ''; let mat = materials.get(key);
+    if (!mat) { mat = rgb ? new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), metalness: 0.4, roughness: 0.42, side: THREE.DoubleSide }) : studioMetal(); materials.set(key, mat); }
     return mat;
   };
   const geometries: THREE.BufferGeometry[] = [];

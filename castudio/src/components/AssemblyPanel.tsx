@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
 import type { Artifact, AssemblyComponent, AssemblyView, Part } from '../../shared/types';
 import { api } from '../api';
 import { Numeric } from './Numeric';
@@ -9,7 +8,7 @@ const axes = ['X', 'Y', 'Z'] as const;
 const componentFile = (f: Artifact) => f.category === 'cad' && /\.(step|stp|glb|stl)$/i.test(f.name);
 
 /** Component list of the current part's assembly.json. Every edit is saved at once (PUT with the last etag); `revision` reloads the list after the file changed. */
-export function AssemblyPanel({ projectId, parts, revision, close }: { projectId: string; parts: Part[]; revision: number; close: () => void }) {
+export function AssemblyPanel({ projectId, parts, revision }: { projectId: string; parts: Part[]; revision: number }) {
   const [view, setView] = useState<AssemblyView | null>(null), [error, setError] = useState(''), [working, setWorking] = useState(false);
   const [addPart, setAddPart] = useState('default'), [candidates, setCandidates] = useState<Artifact[]>([]), [addPath, setAddPath] = useState('');
   useEffect(() => { let live = true; void api.assembly(projectId).then(v => { if (live) setView(v); }, e => { if (live) setError((e as Error).message); }); return () => { live = false; }; }, [projectId, revision]);
@@ -35,7 +34,7 @@ export function AssemblyPanel({ projectId, parts, revision, close }: { projectId
     void save([...components, { id: `c${n}`, part: addPart, path: addPath, name: same ? `${target!.name} ${same + 1}` : target!.name, position: [0, 0, 0], rotation: [0, 0, 0] }]);
   };
   return <div className="assembly-panel ui-stack">
-    <div className="ui-actions"><strong>装配</strong><span className="ui-hint">{components.length} 个组件 · assembly.json</span><span className="ui-spacer"/><button className="icon-button" aria-label="关闭装配面板" title="关闭装配面板" onClick={close}><X size={14}/></button></div>
+    <div className="ui-actions"><strong>装配</strong><span className="ui-hint">{components.length} 个组件 · assembly.json</span></div>
     {error && <p role="alert" className="form-error">{error}</p>}
     {components.map(c => <details key={c.id} className="ui-disclosure">
       <summary>{c.name || c.path.split('/').pop()}{c.missing && <span className="ui-chip">缺失</span>}{c.visible === false && <span className="ui-chip">隐藏</span>}</summary>

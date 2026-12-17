@@ -1,0 +1,47 @@
+import { useSyncExternalStore } from 'react';
+
+/** Triangle mesh of one part; `faces` are its CAD faces as triangle ranges, in the importer's order. */
+export type MorphShape = { positions: ArrayLike<number>; index: ArrayLike<number> | null; faces?: readonly { first: number; last: number }[] };
+
+/**
+ * Where each vertex of `after` starts so that it grows out of `before`. CAD faces are matched by order, which a rebuild
+ * of the same program keeps; a face with another tessellation is stretched between the bounds of both versions.
+ */
+export function morphStarts(before: MorphShape, after: MorphShape): Float32Array {
+  const starts = Float32Array.from(after.positions);
+  const whole = (shape: MorphShape) => [{ first: 0, last: (shape.index?.length ?? shape.positions.length / 3) / 3 - 1 }];
+  const matched = before.faces && after.faces && before.faces.length === after.faces.length;
+  const old = matched ? before.faces! : whole(before), next = matched ? after.faces! : whole(after);
+  const vertices = (shape: MorphShape, face: { first: number; last: number }) => {
+    const found = new Set<number>();
+    for (let corner = face.first * 3; corner < (face.last + 1) * 3; corner++) found.add(shape.index ? shape.index[corner] : corner);
+    return [...found].sort((a, b) => a - b);
+  };
+  const range = (shape: MorphShape, ids: number[], axis: number) => {
+    let low = Infinity, high = -Infinity;
+    for (const id of ids) { const v = shape.positions[id * 3 + axis]; low = Math.min(low, v); high = Math.max(high, v); }
+    return [low, high];
+  };
+  next.forEach((face, i) => {
+    const from = vertices(before, old[i]), to = vertices(after, face);
+    if (!from.length || !to.length) return;
+    if (from.length === to.length) {
+      to.forEach((id, k) => { for (let axis = 0; axis < 3; axis++) starts[id * 3 + axis] = before.positions[from[k] * 3 + axis]; });
+      return;
+    }
+    for (let axis = 0; axis < 3; axis++) {
+      const [a, b] = range(before, from, axis), [c, d] = range(after, to, axis);
+      for (const id of to) starts[id * 3 + axis] = d - c < 1e-9 ? a : a + (after.positions[id * 3 + axis] - c) / (d - c) * (b - a);
+    }
+  });
+  return starts;
+}
+
+/** Progress of the shape change on screen, shared by the sliders, the dimensions and the progress pill so they all move together. */
+let current: number | null = null;
+const listeners = new Set<() => void>();
+export function reportMorph(progress: number | null) { current = progress; listeners.forEach(notify => notify()); }
+const subscribe = (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify); }; };
+/** From 0 to 1 while a new version replaces the old one, otherwise null. */
+export const useMorph = () => useSyncExternalStore(subscribe, () => current);
+export const useMorphing = () => useSyncExternalStore(subscribe, () => current !== null);

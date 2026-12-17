@@ -1,0 +1,185 @@
+/* The studio: one canvas for the model, a card on the right, a drawer on the left and small cards beside the model.
+   Text 14px, secondary 13px, icons 18px. Everything floats, so the lower right corner stays free for the axis widget. */
+.studio{
+  --wb-line:var(--embed-border);--wb-head:var(--embed-panel);--wb-muted:var(--embed-muted);--wb-text:var(--embed-text);
+  --pi-pass:#1d8a4e;--pi-fail:#c23a2c;--pi-busy:#6b3fc4;--pi-info:#2a639b;
+  --card:var(--embed-bg);--card-shadow:0 1px 2px #1521340a,0 6px 22px #15213414;--gap:14px;--card-width:340px;--drawer-width:0px
+}
+.studio[data-theme=dark]{--pi-pass:#63cf93;--pi-fail:#f0877a;--pi-busy:#b89bf5;--pi-info:#8dbdea;--card-shadow:0 1px 2px #0006,0 8px 26px #00000059}
+[data-tone=pass]{--pi-tone:var(--pi-pass)}
+[data-tone=fail]{--pi-tone:var(--pi-fail)}
+[data-tone=busy]{--pi-tone:var(--pi-busy)}
+[data-tone=info]{--pi-tone:var(--pi-info)}
+.studio.embedded-workspace{--embed-surface:#f3f4f2;flex-direction:column;font-size:14px}
+.studio.embedded-workspace[data-theme=dark]{--embed-surface:#1f2123}
+.studio-appbar{display:flex;align-items:center;gap:12px;height:48px;padding:0 var(--gap);border-bottom:1px solid var(--wb-line)}
+.studio-pinned{position:absolute;inset:0;z-index:100;display:grid;grid-template-rows:auto 1fr;background:var(--embed-bg)}
+.studio-pinned>header{display:flex;align-items:center;gap:12px;padding:8px var(--gap)}
+
+.studio-stage{container:stage/size;position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--embed-surface)}
+.studio-stage>.viewports{position:absolute;inset:0;display:flex}
+.studio-stage .viewport{flex:1;min-width:0;min-height:0}
+.studio-stage .compare .viewport+.viewport{border-left:1px solid var(--wb-line)}
+.studio-stage .viewport-label{top:auto;bottom:88px;left:50%;translate:-50% 0;padding:7px 14px;border-radius:20px;background:var(--card);box-shadow:var(--card-shadow);font-size:14px;white-space:nowrap}
+.studio-stage .compare .viewport:first-child .axis-widget{display:none}
+.stage-layer{position:absolute;inset:0;pointer-events:none}
+.thermal-stage,.thermal-stage>.thermal-canvas{position:absolute;inset:0;pointer-events:auto;background:var(--embed-surface)}
+.thermal-stage canvas{display:block;touch-action:none}
+.thermal-stage>.stage-tools{position:absolute;z-index:4;bottom:var(--gap);left:50%;translate:-50% 0}
+.studio-stage:has(.thermal-stage) .stage-foot{display:none}
+
+/* Surfaces. */
+:is(.studio-card,.studio-drawer,.stage-card,.stage-tools,.stage-pill,.stage-values:not(:empty),.part-switcher){background:var(--card);border:1px solid var(--wb-line);border-radius:14px;box-shadow:var(--card-shadow);color:var(--wb-text)}
+.studio-card,.studio-drawer{position:absolute;z-index:6;top:var(--gap);display:flex;flex-direction:column;overflow:hidden}
+.studio-card{right:var(--gap);width:min(var(--card-width),calc(100% - 2*var(--gap)));max-height:calc(100% - var(--gap) - 122px)}
+.studio-card:not([data-open]){width:auto}
+.studio-card:has(.structural-panel,.thermal-panel){--card-width:380px}
+.studio-drawer{left:var(--gap);bottom:var(--gap);width:var(--drawer-width)}
+.studio-drawer[hidden],.studio-card-body[hidden],.studio [hidden]{display:none!important}
+.studio-stage[data-drawer]{--drawer-width:min(440px,calc(100cqw - 2*14px))}
+.studio-stage[data-drawer=parametric]{--drawer-width:min(680px,56cqw)}
+:is(.studio-card,.studio-drawer)>header{display:flex;align-items:center;gap:4px;flex-shrink:0;height:50px;padding:0 10px}
+:is(.studio-card[data-open],.studio-drawer)>header{border-bottom:1px solid var(--wb-line)}
+.studio :is(.studio-card,.studio-drawer)>header>strong{padding:0 6px;font-size:15px;font-weight:600;white-space:nowrap}
+.studio-card>header>strong{flex:1}
+.studio-drawer>header>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wb-muted);font-size:13px}
+.studio .studio-card .icon-button[aria-pressed=true]{background:var(--embed-active);color:var(--wb-text)}
+.studio.embedded-workspace :is(.icon-button,.tool-button){width:34px;min-width:34px;height:34px;border-radius:9px}
+.studio.embedded-workspace :is(.icon-button,.tool-button,.part-picker,.stage-card,.stage-pill,.ui-menu-item) svg{width:18px;height:18px;stroke-width:1.75}
+.studio.embedded-workspace :is(.button,.text-button) svg{width:16px;height:16px}
+.studio.embedded-workspace :is(.button,.text-button){height:32px;min-height:32px;padding:0 11px;border-radius:8px;font-size:13px}
+.studio-card-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.studio-drawer>:is(.files-dock,.source-dock,.workspace-content){flex:1;height:auto;max-height:none;min-height:0;overflow:auto;border:0}
+.studio-drawer>.source-dock{display:flex;flex-direction:column;overflow:hidden}
+.studio.embedded-workspace .workspace-content{padding:12px;background:transparent}
+.studio-card .workspace-content{overflow:visible}
+.studio.embedded-workspace .ui-menu-item{min-height:34px;font-size:14px;border-radius:8px}
+.studio .ui-popover{padding:6px;border-radius:12px;background:var(--card);box-shadow:var(--card-shadow)}
+
+/* Part menu and the cards that explain what is selected or computed. */
+.stage-side{position:absolute;z-index:5;top:var(--gap);left:var(--gap);width:min(286px,calc(100% - 2*var(--gap)));max-height:calc(100% - 100px);display:flex;flex-direction:column;align-items:flex-start;gap:10px;pointer-events:none}
+.stage-side>*{pointer-events:auto}
+.studio-stage[data-drawer] .stage-side{left:calc(var(--drawer-width) + 2*var(--gap))}
+.stage-cards{display:flex;flex-direction:column;gap:10px;width:100%;min-height:0;overflow-y:auto;border-radius:14px}
+.stage-cards{scrollbar-width:none}
+.stage-cards:empty{display:none}
+.stage-card{display:flex;flex-direction:column;gap:4px;flex-shrink:0;padding:12px 14px;box-shadow:none}
+.stage-card>header{display:flex;align-items:center;gap:9px;min-height:26px}
+.stage-card>header>svg{color:var(--wb-muted)}
+.studio .stage-card>header>strong{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.4;font-weight:600}
+.studio.embedded-workspace .stage-card>header .icon-button{width:26px;min-width:26px;height:26px;margin-right:-4px}
+.stage-card dl{display:flex;flex-direction:column;margin:0}
+.stage-card dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:5px 0}
+.stage-card dt{flex-shrink:0;color:var(--wb-muted)}
+.stage-card dd{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere;font:500 14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--pi-tone,var(--wb-text))}
+.stage-card>p{margin:2px 0;font-size:13px;line-height:1.5;color:var(--wb-muted);overflow-wrap:anywhere}
+.stage-card>.button{align-self:flex-start;margin-top:4px}
+.stage-card>input[type=range]{width:100%;margin:8px 0 2px}
+.studio .stage-face{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--wb-muted)}
+.studio.embedded-workspace .stage-face input{width:72px;margin-left:auto;text-align:right}
+.stage-scale{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding-top:6px;font:500 13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--wb-text)}
+/* Same 18 bands as fieldColor() in scene/solid-field.ts. */
+.stage-scale>i{flex-basis:100%;height:14px;border-radius:5px;background:linear-gradient(90deg,#000080,#00f 12.5%,#0080ff 25%,#0ff 37.5%,#80ff80 50%,#ff0 62.5%,#ff8000 75%,#f00 87.5%,#800000);mask:repeating-linear-gradient(90deg,#000 0 calc(100%/18 - 1px),#0009 calc(100%/18 - 1px) calc(100%/18))}
+.studio-note{margin:0;padding:10px 14px;border-radius:12px;background:var(--card);color:var(--wb-muted)}
+.studio-note[role=alert]{color:var(--pi-fail)}
+.part-switcher{display:flex;align-items:center;gap:4px;max-width:100%;padding:5px;color:var(--wb-muted)}
+.studio .part-picker{display:flex;align-items:center;gap:9px;max-width:100%;height:36px;padding:0 10px;border-radius:10px}
+.part-picker:is(:hover,.selected){background:var(--embed-hover)}
+.part-picker svg{flex-shrink:0;color:var(--wb-muted)}
+.studio .part-picker strong{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:600}
+.studio.embedded-workspace .part-switcher input{flex:1;width:170px;height:34px;font-size:14px}
+.part-switcher.confirming{flex-wrap:wrap;gap:8px;padding:12px 14px}
+.part-switcher .part-error{color:var(--pi-fail)}
+
+/* Foot of the canvas: main dimensions, live progress and the view tools. */
+/* Values, tools and axis widget in three columns: the outer two are equal, so the tools sit in the middle. */
+.stage-foot{position:absolute;z-index:4;inset:auto var(--gap) var(--gap);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:12px;pointer-events:none}
+.stage-foot :is(.stage-tools,.stage-pill,.stage-values){pointer-events:auto}
+.studio-stage[data-drawer] .stage-foot{left:calc(var(--drawer-width) + 2*var(--gap))}
+.stage-values{display:flex;justify-self:start;max-width:100%;min-width:0;height:46px;overflow:hidden}
+.stage-values:empty{display:none}
+.stage-values>span{display:flex;align-items:center;gap:9px;padding:0 14px;white-space:nowrap;color:var(--wb-muted);transition:color 200ms}
+.stage-values>span+span{border-left:1px solid var(--wb-line)}
+.stage-values b{font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--wb-text)}
+.stage-values>[data-busy] b{color:var(--pi-busy)}
+.stage-center{display:flex;flex-direction:column;align-items:center;gap:10px;grid-column:2;min-width:0}
+.stage-tools{display:flex;align-items:center;gap:2px;height:46px;padding:0 5px}
+.stage-tools>i{width:1px;height:20px;margin:0 4px;background:var(--wb-line)}
+.studio.embedded-workspace .stage-tools .tool-button:has(>span){width:auto;padding:0 11px;gap:7px;font-size:14px}
+.stage-tools .tool-button>span{font-size:14px}
+.stage-pill{display:flex;align-items:center;gap:9px;max-width:min(100%,520px);min-height:40px;padding:0 16px;border-radius:20px}
+.stage-pill>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stage-pill>svg{flex-shrink:0;color:var(--pi-tone,var(--wb-muted))}
+.stage-pill>span>span{margin-left:12px}
+.stage-pill b{margin-left:7px;font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.stage-pill>button:not(.icon-button){padding:4px 10px;margin-right:-8px;border-radius:14px;background:var(--embed-active);font-size:13px;white-space:nowrap}
+.studio-stage .viewport-notice{top:auto;bottom:126px;left:50%;translate:-50% 0;transform:none;width:max-content;max-width:80%;padding:8px 16px;border-radius:20px;background:var(--card);box-shadow:var(--card-shadow);font-size:14px}
+.studio-stage .axis-widget{right:var(--gap);bottom:var(--gap);transform:scale(1.25);transform-origin:100% 100%}
+.axis-widget button{font-size:12px}
+.axis-widget .axis-x{background:#f3d4cf;color:#a33a2a!important}
+.axis-widget .axis-y{background:#d3e8cd;color:#3b7430!important}
+.axis-widget .axis-z{background:#cfe1f2;color:#2a639b!important}
+.axis-widget i,.axis-widget i:is(:before,:after){background:#7d8589}
+.studio.embedded-workspace .toast{bottom:76px}
+
+/* Files and source. */
+.file-panel{display:flex;flex-direction:column;min-height:100%}
+.file-filters{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;background:var(--card);border-bottom:1px solid var(--wb-line)}
+.file-system-toggle{display:inline-flex;align-items:center;gap:5px;margin-left:auto;font-size:13px;white-space:nowrap;color:var(--wb-muted)}
+.file-group h3{display:flex;gap:6px;margin:0;padding:10px 14px 4px;font-size:13px;color:var(--wb-muted)}
+a.artifact-name{text-decoration:none;color:inherit}
+.artifact-name>span{display:flex;align-items:baseline;gap:8px;min-width:0}
+.artifact-name>span>strong{flex:0 1 auto;min-width:48px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.artifact-name>span>small{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.studio.embedded-workspace .source-bar{display:flex;flex-wrap:wrap;gap:6px;height:auto;padding:8px 12px}
+.studio.embedded-workspace .source-bar select{flex:1 1 140px;height:32px;font-size:13px}
+.no-source{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:16px;color:var(--wb-muted)}
+.load-row{padding:8px 10px;border-radius:10px;border-left:3px solid var(--role)}
+.load-row[data-active]{background:color-mix(in srgb,var(--role) 12%,transparent)}
+.studio-publication-choice{max-width:min(420px,85vw);padding:20px;border:1px solid var(--line);border-radius:14px;color:var(--text);background:var(--embed-bg,#fff);overflow-wrap:anywhere}
+.studio-publication-choice::backdrop{background:#17233855}
+.studio-publication-choice button{padding:8px 12px;margin:4px;border:1px solid var(--line);border-radius:8px}
+
+/* Less room: dimensions move above the tools, then card and drawer become sheets above the axis widget. */
+@container stage (max-width:1180px){
+  .stage-values{position:absolute;left:0;bottom:58px}
+  .stage-foot:has(.stage-pill) .stage-values{display:none}
+}
+@container stage (max-width:760px){
+  .studio-card{top:auto;left:var(--gap);bottom:122px;width:auto;max-height:46%}
+  .studio-card:not([data-open]){left:auto;top:var(--gap);bottom:auto}
+  .studio-drawer{top:var(--gap);bottom:122px;width:auto;right:var(--gap)}
+  .studio-stage:is([data-drawer],[data-compare]) :is(.stage-side,.studio-card[data-open]){display:none}
+  .studio-card[data-open]>header{height:46px}
+  .stage-side{max-height:calc(54% - 140px);overflow-y:auto}
+  .stage-values{display:none}
+  .studio-stage[data-drawer] .stage-foot{left:var(--gap)}
+  .stage-tools .tool-button>span{display:none}
+  .studio.embedded-workspace .stage-tools .tool-button:has(>span){width:34px;padding:0}
+  .studio.embedded-workspace .thermal-stage .tool-button>span{display:inline}
+  .studio.embedded-workspace .thermal-stage .stage-tools .tool-button{width:auto;padding:0 8px}
+  .studio-stage .compare{flex-direction:column}
+  .studio-stage .compare .viewport+.viewport{border-left:0;border-top:1px solid var(--wb-line)}
+}
+@container stage (max-width:470px){
+  .stage-foot{display:flex;justify-content:center;right:120px}
+  .thermal-stage>.stage-tools{left:calc(50% - 53px)}
+}
+@keyframes studio-reveal{from{opacity:0;translate:0 6px}to{opacity:1;translate:0 0}}
+@media(prefers-reduced-motion:no-preference){
+  :is(.studio-drawer,.stage-card,.studio-card-body>div,.studio .ui-popover){animation:studio-reveal 180ms cubic-bezier(.2,.8,.2,1)}
+  .stage-pill{animation:studio-reveal 180ms cubic-bezier(.2,.8,.2,1)}
+}
+
+/* Analysis steps read as sections of the card. */
+.studio.embedded-workspace a.button{text-decoration:none}
+.studio.embedded-workspace .studio-card .workspace-content{padding:0}
+.studio-card :is(.assembly-panel,.structural-panel>.form-error,.thermal-panel>.form-error){margin:12px 14px}
+.studio-card .ui-steps{gap:0}
+.studio-card .ui-step,.studio-card .ui-step.current{border:0;border-radius:0;background:none}
+.studio-card .ui-step+.ui-step{border-top:1px solid var(--wb-line)}
+.studio .studio-card .ui-step-head{min-height:48px;padding:0 16px;gap:11px;font-size:14px}
+.studio .studio-card .ui-step-head>strong{font-size:15px;font-weight:600}
+.studio-card .ui-step-num{width:22px;height:22px}
+.studio-card .ui-step-body{padding:2px 16px 16px}
+.studio.embedded-workspace .studio-card-body :is(input:not([type=checkbox],[type=radio],[type=range]),select){height:32px}
