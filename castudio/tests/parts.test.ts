@@ -21,21 +21,28 @@ test('a part lives under parts/<slug> of its root and is listed after the defaul
   try {
     const root = await store.createProject('减速器');
     const [a, b, c] = await Promise.all([store.createPart(root.id, 'Gear Box'), store.createPart(root.id, 'Gear Box'), store.createPart(root.id, '端盖')]);
-    assert.deepEqual([a.slug, b.slug, c.slug], ['gear-box', 'gear-box-2', 'part']);
+    assert.deepEqual([a.slug, b.slug, c.slug], ['gear-box', 'gear-box', 'part']);
+    assert.equal(a.partId, b.partId);
     assert.equal(a.id, `${root.id}--gear-box`);
     assert.equal(store.workspace(a.id), path.join(store.workspace(root.id), 'parts', 'gear-box'));
-    assert.deepEqual((await store.parts(root.id)).map(p => p.slug), ['default', 'gear-box', 'gear-box-2', 'part']);
+    assert.deepEqual((await store.parts(root.id)).map(p => p.slug), ['default', 'gear-box', 'part']);
     assert.deepEqual((await store.projects()).map(p => p.id), [root.id]);
-    assert.equal((await store.records()).length, 4);
+    assert.equal((await store.records()).length, 3);
     await assert.rejects(store.parts(a.id), /零件下不能再列出零件/);
     assert.equal((await store.createPart(root.id, 'default')).slug, 'part-2');
-    // Folders the Agent creates directly become parts; invalid names stay plain folders.
+    // Discovery alone has no write authority.
     await fs.mkdir(path.join(store.workspace(root.id), 'parts', 'housing'), { recursive: true });
     await fs.mkdir(path.join(store.workspace(root.id), 'parts', 'Bad_Name'), { recursive: true });
     const listed = await store.parts(root.id);
-    assert.deepEqual(listed.find(p => p.slug === 'housing'), { id: `${root.id}--housing`, slug: 'housing', name: 'housing' });
+    assert.equal(listed.find(p => p.slug === 'housing'), undefined);
+    assert.ok((await store.suggestions(root.id)).unregistered.includes('housing'));
     assert.equal(listed.some(p => p.slug === 'Bad_Name'), false);
-    assert.equal((await store.createPart(root.id, 'housing')).slug, 'housing-2');
+    await assert.rejects(store.createPart(root.id, 'housing'), /未登记/);
+    await assert.rejects(store.createPart(root.id, 'Gear Box V2'), /派生/);
+    const variant = await store.createPart(root.id, 'Gear Box V2', a.partId);
+    assert.equal(variant.derivedFrom, a.partId);
+    await store.deletePart(root.id, a.slug);
+    assert.notEqual((await store.createPart(root.id, a.name)).partId, a.partId);
   } finally { await cleanup(); }
 });
 
@@ -92,6 +99,35 @@ async function appFixture() {
   const send = (url: string, method: string, body?: unknown) => fetch(`${base}/${url}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
   return { store, send, emitted, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); } };
 }
+
+test('part list, download and restore bind to the registered PLATE and its current revision', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('assembly');
+    const part = await f.store.createPart(root.id, 'PLATE');
+    const history = new History(f.store), workspace = f.store.workspace(part.id);
+    await fs.writeFile(path.join(workspace, 'PLATE.py'), 'original');
+    await fs.mkdir(path.join(workspace, 'builds', 'old'), { recursive: true });
+    await fs.writeFile(path.join(workspace, 'builds', 'old', 'PLATE.step'), 'legacy');
+    const current = await history.publish(part.id, { requestId: 'one', primarySource: 'PLATE.py', sources: ['PLATE.py'], archive: 'builds/one' },
+      new Map([['PLATE.step', Buffer.from('current')]]), null);
+    const parts = await (await f.send(root.id + '/parts', 'GET')).json();
+    assert.equal(parts.length, 2);
+    assert.equal(parts[1].currentRevision, current.id);
+    assert.equal(parts[1].partId, part.partId);
+    const files = await (await f.send(part.id + '/files', 'GET')).json();
+    assert.deepEqual(files.map((file: { path: string }) => file.path).sort(), ['PLATE.py', 'PLATE.step']);
+    assert.equal(await (await f.send(part.id + '/file?path=PLATE.step', 'GET')).text(), 'current');
+    const url = part.id + '/publications/' + current.id + '/restore';
+    const payload = { requestId: 'restore', baseRevision: current.id, partId: part.partId };
+    assert.equal((await f.send(url, 'POST', { ...payload, partId: 'other' })).status, 409);
+    assert.equal((await f.send(url, 'POST', payload)).status, 200);
+    assert.equal((await f.send(url, 'POST', payload)).status, 200);
+    assert.equal((await (await f.send(part.id + '/publications', 'GET')).json()).length, 2);
+    assert.equal((await f.send(part.id + '/builds', 'POST', { ...payload, source: 'PLATE.py', expectedSource: 'original' })).status, 409);
+    assert.equal((await f.send(part.id + '/file', 'PUT', { path: 'PLATE V2.py', text: 'duplicate' })).status, 409);
+  } finally { await f.cleanup(); }
+});
 
 test('the part list reports updatedAt, published and the latest structural and thermal run of each part', async () => {
   const f = await appFixture();

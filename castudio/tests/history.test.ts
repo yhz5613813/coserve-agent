@@ -15,6 +15,34 @@ async function fixture() {
   const workspace = store.workspace(project.id), history = new History(store), id = project.id;
   return { root, store, history, id, workspace, cleanup: async () => { assert(inside(base, root)); await fs.rm(root, { recursive: true, force: true }); } };
 }
+test('failed publication rolls back only managed files and a committed journal keeps the new revision', async t => {
+  const f = await fixture();
+  try {
+    const spec = { requestId: 'first', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/first' };
+    await fs.writeFile(path.join(f.workspace, 'plate.py'), 'old');
+    const first = await f.history.publish(f.id, spec, new Map([['plate.step', Buffer.from('old')]]), null);
+    const original = fs.rename;
+    const rename = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+      if (to.endsWith('publications.json')) {
+        await fs.writeFile(path.join(f.workspace, 'notes.txt'), 'independent');
+        throw Error('simulated index failure');
+      }
+      return original(from, to);
+    });
+    await assert.rejects(f.history.publish(f.id, { ...spec, requestId: 'second' }, new Map([['plate.step', Buffer.from('new')]]), first.id,
+      new Map([['plate.py', Buffer.from('new')]])), /index failure/);
+    rename.mock.restore();
+    assert.deepEqual(await f.history.publications(f.id), [first]);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.py'), 'utf8'), 'old');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.step'), 'utf8'), 'old');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'notes.txt'), 'utf8'), 'independent');
+    const second = await f.history.publish(f.id, { ...spec, requestId: 'second' }, new Map([['plate.step', Buffer.from('new')]]), first.id);
+    await jsonWrite(path.join(f.store.projectRoot(f.id), 'history', 'pending.json'), { backup: first.id, paths: ['plate.step'], requestId: second.requestId });
+    await new History(f.store).recover(f.id);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.step'), 'utf8'), 'new');
+  } finally { await f.cleanup(); }
+});
+
 test('snapshots persist, deduplicate binary geometry, diff sources and restore all files with a recoverable backup', async () => {
   const f = await fixture();
   try {

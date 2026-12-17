@@ -1,5 +1,9 @@
 # CAStudio
 
+零件的 `id` 用于路径，`partId` 标识本次登记。同名创建返回原件，显式派生需另取名称并传入来源 `derivedFrom`（原件的 `partId`）。`GET /api/projects/:id/part-suggestions` 只列出待确认的目录、版本后缀零件和文件。
+
+普通构建可在 `expectedSource` 之外传入 `candidate`，成功发布才替换原入口。参数化发布可传入 `requestId` 和 `baseRevision`。两条路径的模型修订按新到旧列在 `GET /api/projects/:id/publications`，普通保存仍记入内部历史。用 `GET .../history/:revision/file?path=...` 读取该版文件。关闭参数化编辑器后向 `POST .../publications/:revision/restore` 提交 `partId`、`baseRevision` 和唯一的 `requestId`，恢复结果会新增一版。
+
 热仿真通过服务数据目录中的 `thermal-runtime.json` 选择 `cpu` 或 `cuda`，默认使用 CPU。GPU 不可用时明确报错，不自动回退。解释器由 `STUDIO_THERMAL_PYTHON` 或运行时设置提供；热求解桥接器、独立引擎路径与 CPU/CUDA 配置见 [ThermoForge bridge](integrations/thermal-bridge/README.md)。几何、网格与矩阵组装在 CPU 执行，CUDA/cuDSS 参与热方程求解。
 
 > 本目录是 CoServe AI 仓库（`coserve-agent`）内的 CAStudio 服务工作树：打包时由 `apps/desktop/scripts/prepare-castudio.ts` 安装并构建，再暂存到应用的 `resources/castudio`。它自带 `package-lock.json` 与工具链，不属于 pnpm workspace；随附第三方组件的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

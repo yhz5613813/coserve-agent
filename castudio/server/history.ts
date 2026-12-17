@@ -6,6 +6,11 @@ import { foreignTopLevel, HttpError, jsonRead, jsonWrite, safePath, Store } from
 
 type Entry = { path: string; hash: string; size: number };
 type Snapshot = Revision & { entries: Entry[] };
+type Publication = {
+  id: string; requestId: string; primarySource: string; sources: string[]; formats: string[];
+  createdAt: string; restoredFrom?: string; archive: string;
+};
+type Journal = { backup: string; paths?: string[]; requestId?: string };
 const ignored = new Set(['node_modules', '__pycache__', 'venv']);
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 const fingerprint = (entries: Entry[]) => digest(JSON.stringify(entries));
@@ -73,6 +78,10 @@ export class History {
     if (digest(bytes) !== entry.hash || bytes.length !== entry.size) throw new HttpError(409, `历史文件校验失败：${entry.path}`);
     return bytes;
   }
+  async sourcePaths(id: string, revision: string, parameters: string) {
+    const { entries } = await this.read(id, revision);
+    return entries.map(e => e.path).filter(name => name === parameters || (/\.py$/i.test(name) && !/^(builds|parametric)\//.test(name)));
+  }
   async file(id: string, revision: string, relative: string): Promise<Buffer> {
     const value = await this.read(id, revision), entry = value.entries.find(e => e.path === relative);
     if (!entry) throw new HttpError(404, '该版本没有此文件');
@@ -108,8 +117,9 @@ export class History {
     if (!text || truncated) return { path: relative, before: null, after: null, binary: !text, truncated };
     return { path: relative, before: entry ? (await this.bytes(id, entry)).toString('utf8') : null, after: stat ? await fs.readFile(file, 'utf8') : null, binary: false, truncated: false };
   }
-  private async apply(id: string, snapshot: Snapshot) {
-    const root = this.store.workspace(id), current = await this.scan(id, false);
+  private async apply(id: string, snapshot: Snapshot, paths?: string[]) {
+    const root = this.store.workspace(id), current = (await this.scan(id, false)).filter(e => !paths || paths.includes(e.path));
+    if (paths) snapshot = { ...snapshot, entries: snapshot.entries.filter(e => paths.includes(e.path)) };
     const targets = new Set(snapshot.entries.map(e => e.path));
     // Validate every destination and blob before changing any project file.
     for (const entry of snapshot.entries) {
@@ -130,15 +140,91 @@ export class History {
   }
   async recover(id: string) {
     const journal = path.join(this.root(id), 'pending.json');
-    const pending = await jsonRead<{ backup: string } | null>(journal, null);
+    const pending = await jsonRead<Journal | null>(journal, null);
     if (!pending) return;
-    await this.apply(id, await this.read(id, pending.backup));
+    if (!pending.requestId || !(await this.publications(id)).some(p => p.requestId === pending.requestId))
+      await this.apply(id, await this.read(id, pending.backup), pending.paths);
     await fs.unlink(journal);
+  }
+  /** Newest first. The atomic replacement of this index commits all formats together. */
+  async publications(id: string): Promise<Publication[]> {
+    await this.store.project(id);
+    return jsonRead(path.join(this.root(id), 'publications.json'), []);
+  }
+  async publish(id: string, spec: Omit<Publication, 'id' | 'createdAt' | 'formats'>, outputs: Map<string, Buffer>,
+    base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>) {
+    const list = await this.publications(id), previous = list[0];
+    const duplicate = list.find(p => p.requestId === spec.requestId);
+    if (duplicate) {
+      if (duplicate.archive !== spec.archive) throw new HttpError(409, '请求编号已用于其他发布');
+      return duplicate;
+    }
+    if ((previous?.id ?? null) !== base) throw new HttpError(409, '当前修订已变化，请重新构建');
+    const formats = [...outputs.keys()];
+    const changes = new Map<string, Buffer | null>([...outputs, ...edits]);
+    for (const old of previous?.formats ?? []) if (!outputs.has(old)) changes.set(old, null);
+    const backup = await this.snapshot(id, '切换修订前', 'before-restore');
+    const before = await this.read(id, backup.id);
+    const prior = previous && await this.read(id, previous.id);
+    for (const name of changes.keys()) {
+      const existing = before.entries.find(e => e.path === name);
+      if ((outputs.has(name) || previous?.formats.includes(name)) && existing?.hash !== prior?.entries.find(e => e.path === name && previous.formats.includes(name))?.hash)
+        throw new HttpError(409, '目标文件已有独立内容，请检查 ' + name);
+      await safePath(this.store.workspace(id), name, false);
+    }
+    await check?.();
+    const journal = path.join(this.root(id), 'pending.json');
+    await jsonWrite(journal, { backup: backup.id, paths: [...changes.keys()], requestId: spec.requestId });
+    try {
+      for (const [name, bytes] of changes) {
+        const file = await safePath(this.store.workspace(id), name, false);
+        if (!bytes) { await fs.unlink(file); continue; }
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const tmp = path.join(path.dirname(file), '.studio-publish-' + randomUUID());
+        await fs.writeFile(tmp, bytes);
+        try { await fs.rename(tmp, file); } finally { await fs.rm(tmp, { force: true }); }
+      }
+      const revision = await this.snapshot(id, '发布 · ' + spec.primarySource);
+      const saved = await this.read(id, revision.id);
+      for (const name of [...spec.sources, ...changes.keys()]) {
+        const bytes = changes.get(name);
+        const expected = bytes === undefined ? before.entries.find(e => e.path === name)?.hash : bytes && digest(bytes);
+        if (saved.entries.find(e => e.path === name)?.hash !== (expected ?? undefined)) throw new HttpError(409, '发布中途文件变化 ' + name);
+      }
+      const publication = { ...spec, formats, id: revision.id, createdAt: revision.createdAt };
+      await jsonWrite(path.join(this.root(id), 'publications.json'), [publication, ...list]);
+      return publication;
+    } finally { await this.recover(id); }
+  }
+  /** Restore only owned sources and outputs. Independent files and newer archives stay in place. */
+  async restorePublication(id: string, revision: string, base: string, requestId: string) {
+    const list = await this.publications(id), current = list[0], target = list.find(p => p.id === revision);
+    const duplicate = list.find(p => p.requestId === requestId);
+    if (duplicate) {
+      if (duplicate.restoredFrom !== revision) throw new HttpError(409, '请求编号已用于其他修订');
+      return duplicate;
+    }
+    if (!target) throw new HttpError(404, '发布修订不存在');
+    const edits = new Map<string, Buffer>(), outputs = new Map<string, Buffer>();
+    for (const name of target.formats) outputs.set(name, await this.file(id, revision, name));
+    for (const name of target.sources) edits.set(name, await this.file(id, revision, name));
+    if (target.archive.startsWith('parametric/')) edits.set('parametric/published.json', await this.file(id, revision, 'parametric/published.json'));
+    return this.publish(id, { requestId, restoredFrom: revision, archive: target.archive, primarySource: target.primarySource, sources: target.sources }, outputs, base, edits, async () => {
+      const { changes } = await this.compare(id, current.id);
+      if (changes.some(c => current.sources.includes(c.path) || edits.has(c.path))) throw new HttpError(409, '存在未发布源码，请先保存并发布');
+    });
   }
   async restore(id: string, revision: string, expectedFingerprint: string) {
     await this.recover(id);
     const target = await this.read(id, revision), comparison = await this.compare(id, revision);
     if (comparison.fingerprint !== expectedFingerprint) throw new HttpError(409, '项目已发生变化，请刷新差异后再恢复');
+    const releases = await this.publications(id);
+    if (releases.length) {
+      if (!releases.some(p => p.id === revision)) throw new HttpError(409, '请从发布历史恢复，内部检查点可单独读取文件');
+      const backup = await this.snapshot(id, '恢复发布前', 'before-restore');
+      await this.restorePublication(id, revision, releases[0].id, randomUUID());
+      return { backup, restored: metadata(target) };
+    }
     const backup = await this.snapshot(id, `恢复前 · ${target.label}`, 'before-restore');
     if (backup.fingerprint !== expectedFingerprint) throw new HttpError(409, '项目在备份期间发生变化，请刷新差异后再恢复');
     const journal = path.join(this.root(id), 'pending.json');

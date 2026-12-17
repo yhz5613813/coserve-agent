@@ -91,7 +91,9 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
   app.get('/api/parametric/runtime',async(_q,r)=>r.json({configured:!!await config(),upstream:'cadflow 0.2.0',commit:'0.2.0'}));
   app.get(base,async(q,r)=>{
     await store.project(String(q.params.id));const w=workers.get(String(q.params.id));
-    const published=await jsonRead<any>(path.join(workspace(String(q.params.id)),'published.json'),null);
+    const id=String(q.params.id),current=(await history.publications(id))[0];
+    const published=current ? (current.archive.startsWith('parametric/') ? JSON.parse((await history.file(id,current.id,'parametric/published.json')).toString()) : null)
+      : await jsonRead(path.join(workspace(id),'published.json'),null);
     const job=jobStates.get(String(q.params.id))||await jsonRead<any>(path.join(workspace(String(q.params.id)),'job.json'),null);
     if(job?.state==='running'&&!builds.has(String(q.params.id))){job.state='interrupted';await jsonWrite(path.join(workspace(String(q.params.id)),'job.json'),job);}
     const prog=await program(String(q.params.id));
@@ -144,6 +146,18 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
     const release=store.acquire(id,'发布参数化模型');const runtime=await config();if(!runtime){release();throw new HttpError(422,'未配置参数化建模环境');}
     const abort=new AbortController();builds.set(id,abort);
     try{
+      await history.recover(id);
+      if(q.body?.partId!==undefined&&q.body.partId!==(await store.project(id)).partId)throw new HttpError(409,'零件已更换');
+      const releases=await history.publications(id);
+      const requestId=q.body?.requestId ?? randomUUID();
+      if(typeof requestId!=='string'||!requestId||requestId.length>128)throw new HttpError(400,'请求编号无效');
+      const prior=releases.find(p=>p.requestId===requestId);
+      if(prior){
+        if(prior.restoredFrom||!prior.archive.startsWith('parametric/'))throw new HttpError(409,'请求编号已用于其他操作');
+        builds.delete(id);release();r.json({id:path.basename(prior.archive),state:'succeeded',revision:prior.id});return;
+      }
+      const baseRevision=releases[0]?.id??null;
+      if(q.body?.baseRevision!==undefined&&q.body.baseRevision!==baseRevision)throw new HttpError(409,'当前修订已变化');
       const w=workers.get(id);
       if(w&&!w.ended){
         if(!w.ready)throw new HttpError(409,'参数化编辑器尚未就绪，请稍后发布');
@@ -194,17 +208,31 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           const named=Buffer.from(namedPartStep(bytes.toString('utf8'),part.name));
           await fs.writeFile(stepFile,named);
           manifest.source_sha256=sha256(named);await jsonWrite(path.join(output,template.record),manifest);
-          // The editor may have saved newer edits while the build ran; the exports still describe the frozen source.
-          const published={template:prog.template,source:`parametric/exports/${rid}/${step}`,preview:`parametric/exports/${rid}/${prog.template}.scadpkg`,manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:!await unchanged(root).catch(()=>false)};
-          await jsonWrite(path.join(root,'published.json'),published);job.published=published;
-          await history.snapshot(id,template.published);
+          const archive='parametric/exports/'+rid;
+          const published={template:prog.template,source:archive+'/'+step,preview:archive+'/'+prog.template+'.scadpkg',manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:false};
+          const preview=await fs.readFile(await safePath(output,prog.template+'.scadpkg'));
+          if(!preview.length)throw Error('缺少预览包');
+          const stem=releases[0]?.archive.startsWith('parametric/') ? path.parse(releases[0].formats[0]).name
+            : /^[a-zA-Z0-9_-]+$/.test(part.name) ? part.name : path.parse(prog.entry).name;
+          const formats=new Map([[stem+'.step',named],[stem+'.scadpkg',preview]]);
+          const sources=Object.keys(frozen).map(name=>'parametric/'+name.split(path.sep).join('/'));
+          const edits=new Map([['parametric/published.json',Buffer.from(JSON.stringify(published))]]);
+          const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources},formats,baseRevision,edits,async()=>{
+            if(w){
+              const response=await fetch('http://127.0.0.1:'+w.port+'/api/castudio/settled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
+              if(!response.ok||!(await response.json() as {ready:boolean}).ready)throw Error('编辑器存在未保存内容');
+            }
+            abort.signal.throwIfAborted();
+            if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');
+          });
+          job.published=published;job.revision=revision.id;
         }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
         finally{
-          await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});
-          job.state=finalState;builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);
+          try{await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});}
+          finally{job.state=finalState;builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
         }
       };
-      void task();r.status(202).json(job);
+      void task().catch(error=>console.error('参数化发布记录保存失败',error));r.status(202).json(job);
     }catch(e){builds.delete(id);release();throw e;}
   });
   app.post(base+'/cancel',async(q,r)=>{await store.project(String(q.params.id));builds.get(String(q.params.id))?.abort();r.json({ok:true});});

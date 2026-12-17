@@ -47,6 +47,40 @@ test('real Python builds a snapshot, preserves original files and publishes veri
     await assert.rejects(() => f.builds.file(f.id, run.id, 'artifacts/result.txt'), /已变化/);
   } finally { await f.cleanup(); }
 });
+test('PLATE publishes eleven revisions in place, rejects stale writes and restores without losing unrelated files', async () => {
+  const f = await fixture();
+  try {
+    const entry = path.join(f.workspace, 'PLATE.py');
+    let source = '# initial';
+    await fs.writeFile(entry, source);
+    await fs.writeFile(path.join(f.workspace, 'helper.py'), 'value=1');
+    for (let i = 0; i < 11; i++) {
+      const candidate = 'from pathlib import Path\nPath("PLATE.step").write_text("#1=MANIFOLD_SOLID_BREP(' + i + ')")\n' +
+        (i === 0 ? 'Path("PLATE.FCStd").write_text("old")' : '');
+      const run = await f.builds.start(f.id, 'PLATE.py', source, undefined, 'cadflow', candidate);
+      assert.equal((await finish(f.builds, f.id, run.id)).state, 'succeeded');
+      assert.equal(await fs.readFile(entry, 'utf8'), source);
+      await f.builds.publish(f.id, run.id);
+      await f.builds.publish(f.id, run.id);
+      source = candidate;
+    }
+    const list = await f.history.publications(f.id);
+    assert.equal(list.length, 11);
+    assert.deepEqual((await fs.readdir(f.workspace)).filter(n => n.startsWith('PLATE')).sort(), ['PLATE.py', 'PLATE.step']);
+    for (const [i, revision] of list.entries()) assert.equal((await f.history.file(f.id, revision.id, 'PLATE.step')).toString(), '#1=MANIFOLD_SOLID_BREP(' + (10-i) + ')');
+    await fs.writeFile(entry, '# draft');
+    await assert.rejects(f.history.restorePublication(f.id, list[10].id, list[0].id, 'restore'), /未发布/);
+    await fs.writeFile(entry, source);
+    await fs.writeFile(path.join(f.workspace, 'notes.txt'), 'keep');
+    await f.history.restorePublication(f.id, list[10].id, list[0].id, 'restore');
+    assert.equal((await f.history.publications(f.id)).length, 12);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'notes.txt'), 'utf8'), 'keep');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.FCStd'), 'utf8'), 'old');
+    assert.match(await fs.readFile(entry, 'utf8'), /FCStd/);
+    await assert.rejects(f.history.restorePublication(f.id, list[1].id, list[0].id, 'stale'), /修订已变化/);
+  } finally { await f.cleanup(); }
+});
+
 test('a STEP output without solids, shells or curves fails the build instead of publishing an empty part', async () => {
   const f = await fixture();
   try {

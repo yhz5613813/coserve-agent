@@ -122,13 +122,30 @@ for(const template of ['cylinder','plate','blank']){
    await fs.appendFile(path.join(root,entry),'\n# edited during build\n');
    await fs.writeFile(path.join(root,'release'),'');
    for(let i=0;i<100;i++){state=await get(project.id);if(state.job?.state!=='running')break;await new Promise(ok=>setTimeout(ok,50));}
-   assert.equal(state.job.state,'succeeded',state.job.error);assert.equal(state.running,true,'editor still running after publish');
+   assert.equal(state.job.state,'failed');assert.match(state.job.error,/源码已变化/);assert.equal(state.published,null);
+   assert.equal(state.running,true,'editor still running after publish');
    const args=JSON.parse(await fs.readFile(path.join(root,'exports',job.id,'args.json'),'utf8'));
    assert.equal(args.notebook,path.join(root,'exports',job.id,'source',entry));assert.equal(args.paramsFrom,path.join(root,entry));assert.equal(args.template,template);
    assert.equal(args.code,original,'the build reads the frozen copy, not later edits');
    assert.equal(state.job.sourceHash,createHash('sha256').update(original).digest('hex'));
-   const published=state.published;assert.equal(published.template,template);assert.equal(published.source,`parametric/exports/${job.id}/${template}.step`);
-   assert.equal(published.preview,`parametric/exports/${job.id}/${template}.scadpkg`);assert.equal(published.sourceChangedDuringBuild,true);
+   const history=new History(store);
+   const count=template==='plate'?11:1;
+   for(let i=0;i<count;i++){
+     await fs.appendFile(path.join(root,entry),'# '+i+'\n');
+     const payload={editor:{notebook:entry,cells:[],parameters:{},modules:[]},requestId:'publish-'+i};
+     assert.equal((await post(project.id,'/publish',payload)).status,202);
+     for(let n=0;n<100;n++){state=await get(project.id);if(state.job.state!=='running')break;await new Promise(ok=>setTimeout(ok,50));}
+     assert.equal(state.job.state,'succeeded',state.job.error);
+     assert.equal(state.published.source,'parametric/exports/'+state.job.id+'/'+template+'.step');
+     assert.equal((await post(project.id,'/publish',payload)).status,200);
+   }
+   const list=await history.publications(project.id);
+   assert.equal(list.length,count);
+   assert.deepEqual(list[0].formats,[template+'.step',template+'.scadpkg']);
+   await post(project.id,'/stop');
+   await history.restorePublication(project.id,list[count-1].id,list[0].id,'restore');
+   assert.ok((await fs.readFile(path.join(root,entry),'utf8')).endsWith('# 0\n'));
+   assert.equal((await history.publications(project.id)).length,count+1);
    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'serve-args.json'),'utf8')).slice(-1),[entry],'the editor is started on the recorded entry');
   });
  });
