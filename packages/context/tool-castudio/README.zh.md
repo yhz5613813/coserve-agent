@@ -9,6 +9,8 @@ kind: "package-reference"
 
 ## 概述
 
+选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。
+
 `dsh-tool-castudio` 为 agent 提供 `cad_workbench` 工具，用于操作用户在 CAStudio 中打开的 CAD 工作台。该工具读取哪些工作台在线，查看三维视口状态（模型、零件、选择、显示选项、相机），框选模型视角，按 id 或精确名称选择零件与 CAD 面，切换零件显隐，修改显示选项与工作区标签，并保存一张真实的视口 PNG，供 agent 再用 `read_image` 查看。它只与回环 CAStudio 服务通信并修改视图状态；唯一可能产生的文件是服务自身写入的快照 PNG。
 
 ## 目录

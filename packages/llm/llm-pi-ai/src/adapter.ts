@@ -40,6 +40,8 @@ import type {
 import {
   attributionHeaders,
   contentHasImage,
+  localVisionOrigin,
+  requiresLocalVision,
   errorChain,
   LlmAdapter,
   LlmError,
@@ -272,6 +274,16 @@ function requestHeaders(
  * restart; model descriptors come from the collection those profiles built.
  */
 export class PiAiAdapter extends LlmAdapter {
+  override assertLocalVision(provider: string, model: string): void {
+    this.visionOrigin(this.modelOf(this.current(), provider, model))
+  }
+
+  private visionOrigin(model: Model<Api>): string {
+    if (!['openai-completions', 'openai-responses'].includes(model.api))
+      throw new LlmError('CAD vision requires an adapter with controlled HTTP transport.', 'UNSUPPORTED_CONTENT')
+    return localVisionOrigin(model.baseUrl)
+  }
+
   private snapshot: PiAiSnapshot | undefined
 
   constructor(private readonly config: PiAiAdapterOptions) {
@@ -410,6 +422,7 @@ export class PiAiAdapter extends LlmAdapter {
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
+    const vision = requiresLocalVision(options) ? this.visionOrigin(model) : undefined
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -461,7 +474,9 @@ export class PiAiAdapter extends LlmAdapter {
       let fetchFailure: unknown
       const requestFetch: typeof globalThis.fetch = async (input, init) => {
         try {
-          const response = await globalThis.fetch(input, init)
+          if (vision && localVisionOrigin(input instanceof Request ? input.url : String(input)) !== vision)
+            throw new LlmError('CAD vision endpoint changed.', 'UNSUPPORTED_CONTENT')
+          const response = await globalThis.fetch(input, vision ? { ...init, redirect: 'error' } : init)
           fetchFailure = undefined
           return response
         } catch (error) {
@@ -471,7 +486,8 @@ export class PiAiAdapter extends LlmAdapter {
       }
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
-        ...model.api === 'openai-completions' ? { fetch: requestFetch } : {},
+        ...vision ? { fetch: requestFetch, transport: 'sse' as const }
+          : model.api === 'openai-completions' ? { fetch: requestFetch } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },

@@ -57,7 +57,9 @@ description: Use the integrated CAD project, parametric editor, model files, bui
 
 **Decision rule:** for any request to change, inspect or explain geometry, colour, parameters or model appearance, read this skill first and follow it — never guess service endpoints and never take screenshots of the desktop.
 
-This directory is the current CAD project's source of truth. DSH owns conversation, model requests and tool execution. Use its normal file and shell tools. The local CAD service supplies geometry editing, previews, builds, history and simulation; do not call its /prompt endpoint or use its legacy Pi agent.
+This directory is the current CAD project's source of truth. In a scoped CAD session use cad_part for changes and inspections. The HTTP examples below are for direct API clients. Never use shell commands to bypass the selected target or call /prompt.
+
+Without drawings, recover constraints from the request and existing geometry. Ask only for missing design decisions. With drawings, use the configured local or approved intranet main model only. Trace outlines, centre lines, leaders and section arrows across views. Record page, original region, projection direction, datum and conflicting interpretations before modelling. Never scale a screenshot. Check alignment along each constrained axis, sample both end profiles and seams, and compare mating hole axes on the exported STEP. No tolerance means report deviation only.
 
 Service origin: the environment variable \`COSERVE_CASTUDIO_URL\` (PowerShell \`$env:COSERVE_CASTUDIO_URL\`, bash \`$COSERVE_CASTUDIO_URL\`). Its port changes when the app restarts, so build every URL from it. The URLs in this file use its value when the file was written (${service}) only as an example.
 Project API: <service origin>/api/projects/${id} (currently ${api})

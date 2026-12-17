@@ -89,7 +89,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   // Part statuses (GET parts) derive from publishes and runs, so their completion refreshes the root's part list.
   const partsChanged=(id:string)=>events.emit(rootOf(id),'parts_changed',{});
   const parametric=parametricRoutes(app,store,history,(id,open)=>{partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});});
-  const cadInspections=cadInspectionRoutes(app,store,history,{changed:id=>events.emit(id,'artifacts_changed',{})});
+  const cadInspections=cadInspectionRoutes(app,store,history,{builds,changed:id=>events.emit(id,'artifacts_changed',{})});
   const structural=structuralRoutes(app,store,partsChanged);
   assemblyRoutes(app,store,history,events);
   /** The latest run record under `dir/<run id>/run.json`, as the services write them. */
@@ -205,6 +205,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.get('/api/projects/:id/part-suggestions', async (req, res) => res.json(await store.suggestions(req.params.id)));
   app.get('/api/projects/:id/publications', async (req, res) => res.json(await history.publications(req.params.id)));
+  app.get('/api/projects/:id/publications/:revision/features', async (req, res) => res.json(await history.features(req.params.id, req.params.revision)));
   app.post('/api/projects/:id/publications/:revision/restore', async (req, res) => {
     const { id, revision } = req.params;
     const { baseRevision, requestId, partId } = req.body;

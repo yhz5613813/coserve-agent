@@ -36,7 +36,7 @@ try:  # OCP is a hard runtime dep; import lazily-friendly names for meshing.
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.BRepLib import BRepLib_ToolTriangulatedShape
 except Exception:  # pragma: no cover - OCP always present in the runtime env
     BRepMesh_IncrementalMesh = None  # type: ignore[assignment]
 
@@ -94,7 +94,7 @@ def _tessellate(shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
     if BRepMesh_IncrementalMesh is None:
         raise PreviewError("OCP meshing is unavailable")
-    mesher = BRepMesh_IncrementalMesh(shape, _LINEAR_DEFLECTION, _ANGULAR_DEFLECTION, True)
+    mesher = BRepMesh_IncrementalMesh(shape, _LINEAR_DEFLECTION, False, _ANGULAR_DEFLECTION, True)
     mesher.Perform()
     positions: list[tuple[float, float, float]] = []
     normals: list[tuple[float, float, float]] = []
@@ -105,23 +105,21 @@ def _tessellate(shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if triangulation is None:
             continue
         if not triangulation.HasNormals():
-            # BRepMesh stores no vertex normals: derive them from the triangles.
-            triangulation.ComputeNormals()
+            BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, triangulation)
+        reversed_face = face.Orientation() == TopAbs_REVERSED
         offset = len(positions)
         transform = location.Transformation()
         for i in range(1, triangulation.NbNodes() + 1):
             p = triangulation.Node(i).Transformed(transform)
             positions.append(_to_gltf((p.X(), p.Y(), p.Z())))
-            n = triangulation.Normal(i)
-            nv = gp_Vec(n.X(), n.Y(), n.Z()).Transformed(gp_Trsf())  # placeholder
-            # normals: transform direction by the location's rotation only
-            trsf = transform
-            nv = gp_Vec(n.X(), n.Y(), n.Z()).Transformed(trsf)
-            normals.append(_to_gltf((nv.X(), nv.Y(), nv.Z())))
+            n = triangulation.Normal(i).Transformed(transform)
+            if reversed_face:
+                n.Reverse()
+            normals.append((n.X(), n.Z(), -n.Y()))
         for i in range(1, triangulation.NbTriangles() + 1):
             a, b, c = triangulation.Triangle(i).Get()
             # account for face orientation
-            if face.Orientation() == TopAbs_REVERSED:
+            if reversed_face:
                 indices.extend((offset + a - 1, offset + c - 1, offset + b - 1))
             else:
                 indices.extend((offset + a - 1, offset + b - 1, offset + c - 1))

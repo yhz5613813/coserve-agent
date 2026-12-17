@@ -42,6 +42,25 @@ import {
 import type { FileAttachmentRef, ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
 
 export * from './attribution.ts'
+
+/** Include pasted drawings, previous tool results and replayed images on CAD hosts. */
+export function requiresLocalVision(options: GenerateOptions<string>): boolean {
+  return (process.env['COSERVE_CASTUDIO_URL'] !== undefined || process.env['COSERVE_HOME'] !== undefined
+    || options.tools?.some(tool => tool.name === 'cad_part') === true)
+    && options.messages.some(message => contentHasImage(message.content))
+}
+
+/** Accept loopback or one explicitly configured private IP origin. Never resolve DNS aliases. */
+export function localVisionOrigin(endpoint: string): string {
+  const url = new URL(endpoint)
+  const host = url.hostname
+  const loopback = host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
+  const privateIP = /^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host)
+  if (!url.username && !url.password && ['http:', 'https:'].includes(url.protocol)
+    && (loopback || (privateIP && process.env['COSERVE_VISION_ORIGIN'] === url.origin))) return url.origin
+  throw new LlmError('CAD vision requires loopback or an approved intranet IP origin. No cloud fallback.', 'UNSUPPORTED_CONTENT')
+}
+
 export * from './brand.ts'
 export * from './error.ts'
 export * from './api-key.ts'
@@ -206,6 +225,11 @@ export interface PreparedAdapterCall {
  * DeepSeek and library-backed pi-ai adapters meet this contract through different internals.
  */
 export abstract class LlmAdapter {
+  /** Reject image reads unless this adapter can also enforce locality during dispatch. */
+  assertLocalVision(_provider: string, _model: string): void {
+    throw new LlmError('This adapter cannot verify a local vision endpoint.', 'UNSUPPORTED_CONTENT')
+  }
+
   /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
@@ -352,6 +376,11 @@ export interface DirectoryRegistrationHandle {
  * API, interceptable via the `llm/stream` waterfall.
  */
 export class LlmRuntime extends TypertRemoteService {
+  /** Preflight the active route before a CAD tool reads image bytes. */
+  assertLocalVision(provider: string, model: string): void {
+    this.registration(provider).adapter.assertLocalVision(provider, model)
+  }
+
   private adapters = new Map<string, AdapterRegistration>()
   private directory = new Map<string, LlmConfigurableProvider>()
   private discoveries = new Map<
@@ -1099,6 +1128,7 @@ export class LlmRuntime extends TypertRemoteService {
           : { ...options, ...resolvedConfig }
       // Files are never dispatched natively: every route receives handle text.
       let projectedMessages: readonly RequestMessage[] = resolvedOptions.messages
+      if (requiresLocalVision(resolvedOptions)) adapter.assertLocalVision(options.provider, options.model)
       if (projectedMessages.some(message => contentHasFile(message.content))) {
         projectedMessages = projectFilesToText(projectedMessages, ref => this.fileReadPath(ref))
       }

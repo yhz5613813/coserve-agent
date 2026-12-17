@@ -47,6 +47,10 @@ async function fixture() {
       result.comparison = { status: 'succeeded', missing_volume_mm3: 20, excess_volume_mm3: 20, volume_delta_mm3: 0, centroid_distance_mm: 0, boolean_valid: true, volume_balance_valid: true, exported_files: { missing_material: 'missing_material.step', excess_material: 'excess_material.step' }, artifact_sha256: { 'missing_material.step': hash('difference A'), 'excess_material.step': hash('difference B') }, warnings: [] };
       await fs.writeFile(path.join(output, 'missing_material.step'), 'difference A'); await fs.writeFile(path.join(output, 'excess_material.step'), 'difference B');
     }
+    if (args.includes('--checks')) {
+      const checks = JSON.parse(await fs.readFile(args[args.indexOf('--checks') + 1], 'utf8'));
+      result.features = { faces: [], checks: checks.map((request: object) => ({ request, status: 'unknown' })) };
+    }
     if (behavior.mode === 'bad-hash') result.source.sha256 = '0'.repeat(64);
     if (behavior.mode === 'snapshot-change') await fs.writeFile(source, 'tampered snapshot');
     if (behavior.mode === 'invalid-material') { result.summary.material_valid = false; result.summary.material_volume_mm3 = null; result.summary.warnings = ['open surface']; }
@@ -58,7 +62,8 @@ async function fixture() {
     return { code: 0, timedOut: false };
   };
   const app = express(); app.use(express.json());
-  const manager = cadInspectionRoutes(app, store, history, { process: runner, changed: () => { behavior.changed++; } });
+  const manager = cadInspectionRoutes(app, store, history, { process: runner, changed: () => { behavior.changed++; },
+    builds: { file: async (id, run, file) => Buffer.from([id, run, file].join('/')) } });
   app.use((error: any, _q: any, r: any, _n: any) => r.status(error.code === 'ENOENT' ? 404 : error.status || 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
   const host = `http://127.0.0.1:${(server.address() as any).port}`, url = host + '/api/projects/' + project.id + '/cad-inspections';
@@ -74,10 +79,27 @@ async function fixture() {
   return { root, store, project, other, history, behavior, manager, request, start, read, wait, entered, close, host };
 }
 
+test('local checks read the isolated build artifact even when the current STEP has the same name', async () => {
+  const f = await fixture();
+  try {
+    const build = randomUUID(), source = { path: 'part.step', build };
+    const checks = [{ kind: 'alignment', a: 1, b: 2, axis: 'y', evidence: 'end elevation' }];
+    const response = await f.start({ source, checks, expected_source_hash: hash(f.project.id + '/' + build + '/part.step') });
+    assert.equal(response.status, 202);
+    const job = await f.wait((await response.json()).id);
+    assert.equal(job.stale, false);
+    assert.deepEqual(job.result?.features?.checks[0].request, checks[0]);
+  } finally { await f.close(); }
+});
+
 test('CAD inspection freezes current and historical STEP inputs, publishes results and detects later edits', async () => {
   const f = await fixture();
   try {
     const revision = await f.history.snapshot(f.project.id, 'baseline');
+    const checks = [{ kind: 'axis_distance', a: 1, b: 2 }];
+    assert.equal((await f.start({ checks })).status, 400);
+    assert.equal((await f.start({ checks, expected_source_hash: hash('stale') })).status, 409);
+    assert.equal((await f.start({ checks: [{ ...checks[0], tolerance: false }], expected_source_hash: hash('original source') })).status, 400);
     await fs.writeFile(path.join(f.store.workspace(f.project.id), 'reference.stp'), 'edited baseline');
     const response = await f.start({ baseline: { path: 'reference.stp', revision: revision.id }, density_kg_m3: 2700, expected_source_hash: hash('original source') });
     assert.equal(response.status, 202); const started = await response.json();

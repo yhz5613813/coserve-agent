@@ -200,6 +200,8 @@ describe('castudio-context injection', () => {
     openMessageTurn(session, 1)
     await fire(ctx, sessionAgent(session), 1, 1)
     expect(contextTexts(session)[0]).toContain('"revision":"r7"')
+    for (const rule of ['每孔移动多少', '剖面箭头', '支架与右侧小组件', '折向和厚度连续性', '不同读数全部暂停入模', '缺公差不判通过', '不能冒充 CATIA 原生树'])
+      expect(contextTexts(session)[0]).toContain(rule)
     expect(contextTexts(session)[0]).not.toContain('Bracket')
   })
   it('injects the CAStudio project list on the first step of a turn', async () => {

@@ -249,7 +249,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
     return result
 
 
-def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None):
+def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None, checks=None):
     output = Path(output)
     disk_path(output).mkdir(parents=True, exist_ok=True)
     if any(disk_path(output / name).exists() for name in
@@ -260,6 +260,10 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
     result = {"schema_version": 1, "method": "occt-brep-v1",
               "units": {"length": "mm", "area": "mm2", "volume": "mm3"},
               "source": metadata, "summary": summary}
+    if checks is not None:
+        from feature_checks import inspect_features
+        result["features"] = inspect_features(_shapes(model.root, TopAbs_FACE), _bbox, checks,
+                                              summary["material_valid"] and bool(metadata["input_units"]))
     if baseline is not None:
         baseline_metadata, baseline_model = load_step(baseline)
         baseline_summary = summarize_model(baseline_model, units_confirmed=bool(baseline_metadata["input_units"]))
@@ -274,8 +278,10 @@ def main():
     parser.add_argument("source")
     parser.add_argument("--output", required=True)
     parser.add_argument("--baseline")
+    parser.add_argument("--checks")
     args = parser.parse_args()
-    inspect(args.source, args.output, args.baseline)
+    checks = json.loads(disk_path(args.checks).read_text(encoding="utf8")) if args.checks else None
+    inspect(args.source, args.output, args.baseline, checks)
     print("CAD inspection complete: inspection.json", flush=True)
 
 

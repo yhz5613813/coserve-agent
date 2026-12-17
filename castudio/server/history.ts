@@ -151,6 +151,32 @@ export class History {
     await this.store.project(id);
     return jsonRead(path.join(this.root(id), 'publications.json'), []);
   }
+  /** Source annotations in the frozen revision, never inferred from imported STEP topology. */
+  async features(id: string, revision: string) {
+    const publication = (await this.publications(id)).find(p => p.id === revision);
+    if (!publication) throw new HttpError(404, '发布修订不存在');
+    type Node = { source: string; line: number; kind: string; name: string; inputs: string[]; parameters: string[]; constraints: string[] };
+    const nodes: Node[] = [];
+    for (const source of publication.sources.filter(name => name.endsWith('.py'))) {
+      const lines = (await this.file(id, revision, source)).toString('utf8').split(/\r?\n/);
+      let current: Node | undefined;
+      for (const [index, line] of lines.entries()) {
+        const marker = line.match(/^\s*# ---- (params|feature): (.+?) ----\s*$/);
+        if (marker) {
+          const args = lines[index - 1]?.match(/^def _\(([^)]*)\):/)?.[1];
+          current = { source, line: index + 1, kind: marker[1], name: marker[2],
+            inputs: args ? args.split(',').map(s => s.trim()) : [], parameters: [], constraints: [] };
+          nodes.push(current);
+        } else if (/^(@|def |class )/.test(line)) current = undefined;
+        else if (current) {
+          const constraint = line.match(/^\s*# constraint: (.+)/);
+          if (constraint) current.constraints.push(constraint[1]);
+          if (current.kind === 'params' && /^\s*[A-Za-z_]\w*\s*=(?!=)/.test(line)) current.parameters.push(line.trim());
+        }
+      }
+    }
+    return { revision, primarySource: publication.primarySource, nodes };
+  }
   async publish(id: string, spec: Omit<Publication, 'id' | 'createdAt' | 'formats'>, outputs: Map<string, Buffer>,
     base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>) {
     const list = await this.publications(id), previous = list[0];

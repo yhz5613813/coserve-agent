@@ -65,6 +65,17 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 describe('direct Messages HTTP', () => {
+  it('stops pasted CAD images before image lookup, upload or cloud dispatch', async () => {
+    vi.stubEnv('COSERVE_CASTUDIO_URL', 'http://127.0.0.1:4317')
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const attachment = { attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`), width: 1, height: 1, bytes: 3, mediaType: 'image/png' as const }
+    const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'image', attachment }] })]
+    await expect(chunks(adapter({ baseURL: 'https://api.deepseek.com' }).stream(options({ messages }))))
+      .rejects.toThrow('No cloud fallback')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('continues through Messages with assistant blocks in saved user history', async () => {
     const http = await endpoint()
     const notice = createUserMessage({ source: { kind: 'saved-notice' }, content: [

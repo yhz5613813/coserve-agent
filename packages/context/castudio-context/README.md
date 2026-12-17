@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+In a bound CAD workspace the agent asks about missing design decisions and traces drawing relationships across views. Named parameters, feature comments and constraints remain in versioned source. STEP import alone supplies no native CATIA history.
+
 `dsh-castudio-context` lets the model learn that a local CAStudio CAD service is running and which CAD projects it manages, regardless of the session's own workspace. It adds a durable, source-attributed reading on the first step of a turn only when the project set, the connected-workbench summary, or the parametric-runtime status changed. An unreachable service, a non-OK response, or a malformed payload adds nothing and does not fail the turn. The shipped Web presets mount this plugin; headless and minimal compositions do not.
 
 ## Table of Contents

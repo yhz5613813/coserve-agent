@@ -1,4 +1,4 @@
-export type CadInspectionSource = { path: string; revision?: string; sha256?: string };
+export type CadInspectionSource = { path: string; revision?: string; build?: string; sha256?: string };
 export type CadInspectionVector = [number, number, number];
 export type CadInspectionBox = { min: CadInspectionVector; max: CadInspectionVector; size: CadInspectionVector };
 export type CadInspectionBody = {
@@ -15,6 +15,10 @@ export type CadInspectionSummary = {
   bodies: CadInspectionBody[]; warnings: string[];
 };
 export type CadInspectionResult = {
+  features?: {
+    faces: { face: number; surface: string; bbox_mm: CadInspectionBox | null; axis?: CadInspectionVector; origin_mm?: CadInspectionVector; radius_mm?: number }[];
+    checks: { request: Record<string, unknown>; status: 'unknown' | 'pass' | 'fail'; unit?: 'deg' | 'mm'; actual?: number; deviation?: number; reason?: string }[];
+  };
   schema_version: 1; method: 'occt-brep-v1';
   units: { length: 'mm'; area: 'mm2'; volume: 'mm3' };
   source: { name: string; sha256: string; input_units: string[] };

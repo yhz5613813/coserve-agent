@@ -52,6 +52,55 @@ def write_step(shape, path, unit="MM"):
 
 
 class CadInspectionTests(unittest.TestCase):
+    def test_plate_side_profiles_are_checked_independently(self):
+        # The right upright is deliberately shorter. All dimensions are fixture data.
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+        base = box(30, 8, 2)
+        left = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 2), 2, 8, 6).Shape()
+        right = BRepPrimAPI_MakeBox(gp_Pnt(28, 0, 2), 2, 8, 5).Shape()
+        plate = BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(base, left).Shape(), right).Shape()
+        source = write_step(plate, self.root / "plate.step")
+        faces = cad.inspect(source, self.root / "catalog", checks=[])["features"]["faces"]
+        top = [f for f in faces if f["bbox_mm"]["min"][2] > 6]
+        top.sort(key=lambda f: f["bbox_mm"]["min"][0])
+        a, b = [f["face"] for f in top]
+        spec = dict(evidence="fixture elevation", tolerance=0.01, toleranceSource="fixture")
+        checks = [dict(spec, kind="profile", a=i, origin=[x, 4, 0], direction=[0, 0, 1], target=8)
+                  for i, x in [(a, 1), (b, 29)]]
+        checks.append(dict(spec, kind="alignment", a=a, b=b, axis="z", target=0))
+        results = cad.inspect(source, self.root / "profile", checks=checks)["features"]["checks"]
+        self.assertEqual([r["status"] for r in results], ["pass", "fail", "fail"])
+        self.check_vector([r["deviation"] for r in results], [0, -1, -1])
+
+    def test_offset_bore_and_section(self):
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        outer = BRepPrimAPI_MakeCylinder(10, 20).Shape()
+        bore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1, 0, -1), gp_Dir(0, 0, 1)), 2, 22).Shape()
+        ring = BRepAlgoAPI_Cut(outer, bore).Shape()
+        source = write_step(ring, self.root / "ring.step")
+        faces = cad.inspect(source, self.root / "catalog", checks=[])["features"]["faces"]
+        a, b = [next(f["face"] for f in faces if f.get("radius_mm") == r) for r in (10, 2)]
+        end = next(f["face"] for f in faces if f["surface"] == "GeomAbs_Plane" and f["bbox_mm"]["min"][2] > 19)
+        spec = dict(a=a, b=b, target=0, tolerance=0.01, evidence="fixture axis", toleranceSource="fixture")
+        checks = [dict(spec, kind="axis_distance"), dict(spec, kind="axis_angle"),
+                  dict(spec, kind="alignment", axis="x"), dict(kind="diameter", a=b, target=4),
+                  dict(spec, kind="profile", origin=[0, 0, 10], direction=[1, 0, 0], target=10),
+                  dict(spec, kind="gap", b=end),
+                  dict(spec, kind="tangent", b=end, origin=[0, 0, 10], direction=[1, 0, 1], target=90)]
+        results = cad.inspect(source, self.root / "checked", checks=checks)["features"]["checks"]
+        self.assertEqual([r["status"] for r in results], ["fail", "pass", "fail", "unknown", "pass", "pass", "pass"], results)
+        self.check_vector([r["actual"] for r in results], [1, 0, 1, 4, 10, 0, 90])
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "castudio-runtime"))
+        self.addCleanup(sys.path.pop, 0)
+        from castudio_runtime.scene.preview import _tessellate
+        import numpy as np
+        p, n, indices = _tessellate(ring)
+        triangles = indices.reshape(-1, 3)
+        x, y, z = p[triangles].transpose(1, 0, 2)
+        self.assertTrue(np.allclose(np.linalg.norm(n, axis=1), 1))
+        self.assertTrue((np.einsum("ij,ikj->ik", np.cross(y-x, z-x), n[triangles]) > 0).all())
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="castudio-cad-test-"))
 

@@ -587,15 +587,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const session = exec.agent?.session
+    if (session && cadScopes.has(session) && exec.name === 'read_image') {
+      const route = session.requestHeader()?.config ?? exec.agent?.options
+      const llm = ctx.get('llm')
+      if (!llm || !route?.provider || !route.model) return { kind: 'deny', reason: 'Cannot verify CAD vision route.' }
+      llm.assertLocalVision(route.provider, route.model)
+    }
     if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question'].includes(exec.name))
       return { kind: 'deny', reason: 'CAD writes and commands require cad_part and the session’s selected part.' }
     return next()
   })
   ctx.tools.register(defineTool({
     name: 'cad_part',
-    description: 'Operate only on the selected CAD target. build takes complete saved expectedSource and replacement candidate. Use status, then publish with that run. Parametric actions use the target editor only.',
+    description: 'Operate only on the selected CAD target. build takes complete saved expectedSource and replacement candidate. Use status, inspect the candidate STEP, then publish with that run. Parametric actions use the target editor only. inspect takes stepPath, poll inspection with run. First read the face catalog, then reuse sourceHash with checks. Face numbers belong only to that STEP digest, never viewport indices.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['build', 'status', 'publish', 'parametric', 'cells', 'edit_cell', 'publish_parametric'] },
+      action: { type: 'string', required: true, enum: ['build', 'status', 'publish', 'parametric', 'cells', 'edit_cell', 'publish_parametric', 'inspect', 'inspection', 'features'] },
+      stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
+      checks: { type: 'string', description: 'JSON array of {kind,a,b,target,tolerance,evidence,toleranceSource}. a,b are face numbers. diameter(a), axis_distance, axis_angle (degrees), gap (minimum), alignment (signed bbox centre b-a along axis x/y/z), profile (distance on ray from origin along direction, both xyz triples), tangent (normal angle in degrees at shared ray hit). Lengths mm. Include feature, view, page region and datum in evidence. Omit unknown targets or tolerances.' },
       expectedSource: { type: 'string' }, candidate: { type: 'string' }, run: { type: 'string' },
       cell: { type: 'string' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
     },
@@ -615,6 +623,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       let route: string
       let body: object | undefined
       switch (args.action) {
+        case 'features':
+          if (!target.revision) throw new Error('No published revision. Read the current source.')
+          route = 'publications/' + encodeURIComponent(target.revision) + '/features'
+          break
+        case 'inspect':
+          if (!args.stepPath || /^parts[\\/]/i.test(args.stepPath)) throw new Error('Choose a STEP inside the selected part.')
+          route = 'cad-inspections'
+          body = { source: { path: args.stepPath, build: args.run }, expected_source_hash: args.sourceHash, checks: JSON.parse(args.checks ?? '[]') }
+          break
+        case 'inspection':
+          if (!args.run || !/^[a-f0-9-]{36}$/i.test(args.run)) throw new Error('Invalid inspection id')
+          route = 'cad-inspections/' + args.run
+          break
         case 'build': {
           if (!target.primarySource || args.expectedSource === undefined || !args.candidate) throw new Error('An existing entry, expectedSource and candidate are required.')
           const parameters = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(target.id) + '/parameters?source=' + encodeURIComponent(target.primarySource), {

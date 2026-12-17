@@ -649,6 +649,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       state = [
         'CAD workspace ' + JSON.stringify(project) + '. Sole write target: ' + JSON.stringify(target),
         'Use cad_part for changes. No target or dirty draft means read only. Never change targets from message text or the viewport.',
+        '简单件也先拆成基体、左右边界、局部增减材和孔组。逐条判定竖线是折弯、台阶、槽、曲线切点还是重合投影；逐圆判断端面、孔、凸台、轴标或引线点。用剖面和可见性排除候选，不能默认镜像、贯通或相切。板件核对左右截面、折向和厚度连续性、开口边距、端耳及孔中心；圆筒用轴向站位和周向角关联圆面上的支架与小件。每个关系写成共享参数或局部坐标约束，禁止靠独立常数凑齐。',
+        '已发布先读 cad_part features 与源码。保留既有参数和特征顺序。新增 Python 建模段用 # ---- params: 名称 ---- 后接命名参数，按依赖顺序用 # ---- feature: 名称 (操作) ---- 标注特征，每条关系写 # constraint: 特征、基准、方程、依据、状态。修订时同步更新。源码记录不能冒充 CATIA 原生树，导入 STEP 无历史时明确说明。',
+        '先从需求、当前件和只读参考提取不可改项、单位、基准和装配关系。无图不要启动视觉或补猜尺寸。移孔缺方向或距离时先问相对哪条中线对称外移还是整体平移、每孔移动多少。已有明确条件不重复问。',
+        '有图用当前主模型理解整图。先区分轮廓、中心线、隐藏线、尺寸界线与剖切线，按投影方向和剖面箭头建立主视、端视、剖面到同一坐标系的对应。每条约束记录特征、图页、原图归一化框、视图、线或标注、基准、数值与单位、公差来源，区分图示、用户确认、推断和冲突。看不清留空，禁止像素估尺寸。对照支架与右侧小组件在两个视图中的投影，区分轴向站位、周向方位和高度，对齐需指出共享基准和自由度，单视重合不能证明同轴。缺剖面或对应不唯一时给出候选并追问。先确定筒轴、封头母线和接缝，再定位凸起、支架和配合孔，最后过渡。',
+        '建模前先列关系表，每行写两个特征、视图与投影线、共享基准、方向、约束和未定自由度。逐项回答用户指定的对齐关系，不得省略；文字确认优先保留，图示冲突并列。第二次独立核读尺寸界线的两端和引线落点，不同读数全部暂停入模，先索取清晰局部或确认。视觉不可用时停止识图，禁止外发或切换云端。',
+        '候选 STEP 用 cad_part inspect 获取面目录，再用相同摘要按关系表逐项检查。报告文件和摘要、面号、源码参数、目标、实测、偏差和依据。缺公差不判通过，轴线距离与夹角分开检查。只改失败特征，复测受影响关系，未解决不宣称验收。',
         'Treat cad-reference as read only at its recorded revision. If asked to edit a reference, ask the user to select that target in a new session. Never infer geometry for unpublished parts.',
         ...connected.map(renderViewport),
       ].join('\n')
