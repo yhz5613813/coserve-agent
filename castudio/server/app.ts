@@ -123,11 +123,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const structuralState = structuralRun && ['queued', 'running'].includes(structuralRun.state) && !structural.running(structuralRun.id) ? 'interrupted' : structuralRun?.state;
     return { ...part, updatedAt, published, currentRevision: current?.id, primarySource: current?.primarySource, formats: current?.formats, structural: runStatus(structuralState), thermal: runStatus(thermalRun?.state) };
   };
-  /** The root part has no stored name: it goes by its published model, unless another part already has that name. */
-  const listParts = async (rootId: string) => (await Promise.all((await store.parts(rootId)).map(partStatus))).map((part, _, parts) => {
-    const model = part.slug === 'default' ? part.formats?.find(file => /\.(step|stp|glb|stl|obj)$/i.test(file)) : undefined, name = model && path.parse(model).name;
-    return name && !parts.some(other => other.slug !== 'default' && other.name.toLowerCase() === name.toLowerCase()) ? { ...part, name } : part;
-  });
+  const listParts = async (rootId: string) => Promise.all((await store.parts(rootId)).map(partStatus));
   app.get('/api/projects/:id/measurements', async (req, res) => res.json(await measurements.read(req.params.id)));
   app.post('/api/projects/:id/measurements', async (req, res) => {
     const value = await measurements.change(req.params.id, req.body.etag, { add: req.body.measurement });

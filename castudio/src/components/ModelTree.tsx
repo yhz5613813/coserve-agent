@@ -9,8 +9,8 @@ const labels: Record<string, string> = {
   thermal: '散热组件', screws: '紧固件', display: '显示组件', flex: '柔性排线',
   electronics: '电路与电子元件',
 };
-export function ModelTree({meshes, selection, name, demo, select, visibility}: {
-  meshes: MeshInfo[]; selection: Selection | null; name: string; demo: boolean;
+export function ModelTree({meshes, selection, name, select, visibility}: {
+  meshes: MeshInfo[]; selection: Selection | null; name: string;
   select: (id: string) => void; visibility: (ids: string[], visible: boolean) => void;
 }) {
   const [query, setQuery] = useState(''), [expanded, setExpanded] = useState<Set<string>>(new Set()), [limits,setLimits] = useState<Record<string,number>>({});
@@ -25,7 +25,7 @@ export function ModelTree({meshes, selection, name, demo, select, visibility}: {
   },[meshes,query]);
   const grouped = groups.length > 1;
   return <><div className="tree-search"><Search size={14}/><input aria-label="搜索模型部件" placeholder="搜索部件或分组…" value={query} onChange={event=>setQuery(event.target.value)}/>{query && <button aria-label="清空搜索" onClick={()=>setQuery('')}><X size={12}/></button>}</div>
-    <div className="tree-root"><ChevronDown size={13}/><Box size={15}/><strong title={name}>{name}</strong>{demo && <span className="tiny-tag">示例</span>}</div>
+    <div className="tree-root"><ChevronDown size={13}/><Box size={15}/><strong title={name}>{name}</strong></div>
     {groups.map(([key,items]) => {
       const open = !grouped || !!query || expanded.has(key), visible = items.some(item=>item.visible), limit = limits[key] || 80;
       return <div className="model-group" key={key}>

@@ -182,21 +182,33 @@ describe('cad_part selected target', () => {
     }
   })
 
-  it('restricts a prepared offline workspace before any scope or conversation marker exists', async () => {
+  it.each(['prepared', '.agents', '.claude'])('restricts %s CAD workspaces on the first offline turn', async (folder) => {
     const { ctx } = await mount()
-    const cwd = await mkdtemp(join(tmpdir(), 'offline-cad-'))
+    const root = await mkdtemp(join(tmpdir(), 'offline-cad-'))
     try {
-      const dir = join(cwd, '.agents', 'skills', 'castudio')
-      await mkdir(dir, { recursive: true })
-      await writeFile(join(dir, 'SKILL.md'), 'CAD')
-      const session = { header: { cwd } }
-      const check = (name: string) => ctx.waterfall('tools/pre-execute', { agent: { session }, name } as never, () => Promise.resolve(undefined as never))
-      expect(await check('shell')).toMatchObject({ kind: 'deny' })
-      expect(await check('write')).toMatchObject({ kind: 'deny' })
+      let cwd = root
+      if (folder === 'prepared') {
+        const { Store } = await import('../../../../castudio/server/storage.js')
+        const { prepareDshWorkspace } = await import('../../../../castudio/server/dsh-workspace.js')
+        const store = new Store(root)
+        await store.init()
+        const project = await store.createProject('offline')
+        await prepareDshWorkspace(store, project.id)
+        cwd = store.workspace(project.id)
+      } else {
+        const dir = join(cwd, folder, 'skills', 'castudio')
+        await mkdir(dir, { recursive: true })
+        await writeFile(join(dir, 'SKILL.md'), 'CAD')
+      }
+      const check = (name: string) => ctx.waterfall('tools/pre-execute', {
+        agent: { session: { header: { cwd }, requestHeader: () => undefined } }, name,
+      } as never, () => Promise.resolve(undefined as never))
+      for (const command of ['shell', 'write', 'bash', 'pwsh', 'read_image'])
+        expect(await check(command)).toMatchObject({ kind: 'deny' })
       expect(await check('skill')).toBeUndefined()
       expect(await check('todo_write')).toBeUndefined()
     } finally {
-      await rm(cwd, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
     }
   })
 

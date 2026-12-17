@@ -150,7 +150,7 @@ export class History {
   /** Newest first. The atomic replacement of this index commits all formats together. */
   async publications(id: string): Promise<Publication[]> {
     await this.store.project(id);
-    return jsonRead(path.join(this.root(id), 'publications.json'), []);
+    return this.store.publicationIndex<Publication>(id);
   }
   /** Source annotations in the frozen revision, never inferred from imported STEP topology. */
   async features(id: string, revision: string) {

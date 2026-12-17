@@ -605,11 +605,15 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const session = exec.agent?.session
     // A prepared project remains restricted even on the first offline turn.
     if (session && !cadScopes.has(session) && session.header.cwd) {
-      const skill = join(session.header.cwd, '.agents', 'skills', 'castudio', 'SKILL.md')
-      try {
-        if ((await stat(skill)).isFile()) cadScopes.set(session, { project: '', target: null })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      for (const folder of ['.coserve', '.agents', '.claude']) {
+        const skill = join(session.header.cwd, folder, 'skills', 'castudio', 'SKILL.md')
+        try {
+          if (!(await stat(skill)).isFile()) continue
+          cadScopes.set(session, { project: '', target: null })
+          break
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
       }
     }
     if (session && cadScopes.has(session) && exec.name === 'read_image') {

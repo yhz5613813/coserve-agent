@@ -114,7 +114,7 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
     try {
       await request(base + '/publications/' + id + '/restore', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ partId: project.partId, baseRevision: current.id, requestId: crypto.randomUUID() }),
+        body: JSON.stringify({ partId: project.partId, baseRevision: current.id, requestId: crypto.getRandomValues(new Uint32Array(4)).join('-') }),
       });
       restored();
     } catch (e) { setError((e as Error).message); }

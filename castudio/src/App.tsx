@@ -155,7 +155,7 @@ export default function App() {
   const view = useRef<ViewportHandle>(null), referenceView = useRef<ViewportHandle>(null), upload = useRef<HTMLInputElement>(null);
   const currentProject = useRef<string>(''), assetRef = useRef<Artifact | null>(null); assetRef.current = asset;
   const projectEpoch = useRef(0), fileRequest = useRef(0), appliedFileRequest = useRef(0);
-  const viewportLive = useRef<{ workspace: Workspace; modelPath: string | null; demo: boolean; preview: PreviewState | null; previewCurrent: boolean; meshes: MeshInfo[]; selection: Selection | null; options: ViewOptions; part?: ViewportPart }>({ workspace: 'model', modelPath: null, demo: true, preview: null, previewCurrent: false, meshes: [], selection: null, options: initialOptions });
+  const viewportLive = useRef<{ workspace: Workspace; modelPath: string | null; demo: boolean; preview: PreviewState | null; previewCurrent: boolean; meshes: MeshInfo[]; selection: Selection | null; options: ViewOptions; part?: ViewportPart }>({ workspace: 'model', modelPath: null, demo: false, preview: null, previewCurrent: false, meshes: [], selection: null, options: initialOptions });
   const handledViewportCommands = useRef<Set<string>>(new Set()), viewportCommandQueue = useRef<Promise<void>>(Promise.resolve());
   const notify = (text: string) => setToast(text);
   const postWorkspaceMessage = useCallback((type: 'castudio:selection' | 'castudio:draft', data: Record<string, unknown>) => {
@@ -336,7 +336,9 @@ export default function App() {
       const part = await api.createPart(rootProject.id, name); setParts(await api.parts(rootProject.id));
       const lost = unsavedWork();
       if (!lost) setProject(partRecord(rootProject, part));
-      notify(lost ? `已创建零件 ${part.name}；${lost}有未保存修改，未自动切换` : `已创建零件 ${part.name}，文件位于 parts/${part.slug}/`);
+      const existing = parts.some(row => row.partId === part.partId);
+      if (lost) notify(`${existing ? '已有' : '已创建'}零件 ${part.name}；${lost}有未保存修改，未自动切换`);
+      else notify(existing ? `已打开零件 ${part.name}` : `已创建零件 ${part.name}，文件位于 parts/${part.slug}/`);
       return true;
     } catch (e) { notify((e as Error).message); return false; }
   };
@@ -467,7 +469,6 @@ export default function App() {
   const openSourceFile = files.find(f => f.path === sourcePath);
   useEffect(() => { if (openSourceFile && sourceText === savedText) void loadSource(openSourceFile, false); }, [openSourceFile?.modified]);
   const setOption = <K extends keyof ViewOptions>(key: K, value: ViewOptions[K]) => setOptions(old => ({ ...old, [key]: value }));
-  const demo = !asset;
   const isAssembly = asset?.path === 'assembly.json', hasAssembly = files.some(f => f.path === 'assembly.json');
   const modelUrl = asset && project ? isAssembly ? `${api.assemblyUrl(project.id)}?v=${asset.modified}` : `${api.fileUrl(project.id, asset.path)}&v=${asset.modified}` : undefined;
   useEffect(() => { if (isAssembly) setAssemblyOpen(true); }, [isAssembly]);
@@ -523,7 +524,7 @@ export default function App() {
     appendConversationContext(`请把零件「${currentPart.name}」的当前模型 ${modelSource.path} 改写为参数化 CadFlow 程序（参数化 notebook）：几何与该模型一致，把主要尺寸设为命名参数，完成后告诉我在「参数」中打开参数程序并发布。`);
     return '已写入对话输入框，确认后发送。';
   };
-  viewportLive.current = { workspace: workspaceMode, modelPath: asset?.path ?? null, demo, preview, previewCurrent: preview?.url === modelUrl, meshes, selection, options, part: currentPart };
+  viewportLive.current = { workspace: workspaceMode, modelPath: asset?.path ?? null, demo: false, preview, previewCurrent: !!modelUrl && preview?.url === modelUrl, meshes, selection, options, part: currentPart };
   const currentViewportState = () => buildViewportState({ ...viewportLive.current, camera: view.current?.state().camera ?? null });
   const movePanel = (panel: ViewportPanel, state: 'expand' | 'collapse') => {
     if (state === 'expand' && (panel === 'files' || panel === 'editor')) setWorkspaceMode(old => old === 'parametric' ? 'model' : old);
@@ -541,7 +542,7 @@ export default function App() {
     if (!id) return;
     const timer = setTimeout(() => reportViewport(id), 250);
     return () => clearTimeout(timer);
-  }, [rootProject?.id, project?.id, workspaceMode, asset?.path, demo, preview, meshes, selection, options, reportViewport]);
+  }, [rootProject?.id, project?.id, workspaceMode, asset?.path, preview, meshes, selection, options, reportViewport]);
   useEffect(() => {
     const id = rootProject?.id;
     if (!id) return;
@@ -746,7 +747,7 @@ export default function App() {
     </header>}
     <main ref={stage} className="studio-stage" aria-label="模型工作区" data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
       <div className={`viewports ${comparison ? 'compare' : ''}`}>
-        <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} demo={demo} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
+        <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
         {comparison && <Viewport onPreview={state => { if (state.status === 'ready') linkViews(); }} appearance={viewportAppearance} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} quality={quality} label={reference ? reference.revision ? `${currentPart.name} · ${reference.revisionLabel}` : `${reference.name} · 参考` : undefined}/>}
       </div>
       <div className="stage-layer" ref={setLayer}/>
@@ -842,7 +843,7 @@ export default function App() {
     </main>
     <input ref={upload} type="file" hidden accept=".glb,.gltf,.stl,.obj,.step,.stp,.CATPart,.CATProduct,.zip,.scadpkg,.py,.json,.png,.jpg,.jpeg,.webp" onChange={e => { if (e.target.files?.[0]) void doUpload(e.target.files[0]); e.target.value = ''; }}/>
     {dialog === 'plugins' && <PluginDialog plugins={plugins} refresh={refreshPlugins} close={() => setDialog(null)}/>}
-    {dialog === 'resources' && <Dialog title="模型部件" subtitle={asset?.name || '示例模型（非项目文件）'} close={()=>setDialog(null)}><ModelTree meshes={meshes} selection={selection} name={asset?.name || '示例模型'} demo={demo} select={id=>view.current?.select(id)} visibility={setVisible}/></Dialog>}
+    {dialog === 'resources' && <Dialog title="模型部件" subtitle={asset?.name || '暂无模型'} close={()=>setDialog(null)}><ModelTree meshes={meshes} selection={selection} name={asset?.name || '暂无模型'} select={id=>view.current?.select(id)} visibility={setVisible}/></Dialog>}
     {dialog === 'history' && project && <HistoryDialog key={project.id} projectId={project.id} busy={busy} close={() => setDialog(null)} restored={async () => {
       const id = project.id;
       setSelection(null);

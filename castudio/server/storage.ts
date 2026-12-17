@@ -215,12 +215,19 @@ export class Store {
     this.partWork.set(rootId, next);
     return next;
   }
+  /** Shared by part naming and history readers, newest publication first. */
+  publicationIndex<T extends { formats: string[] }>(id: string) {
+    return jsonRead<T[]>(path.join(this.projectRoot(id), 'history', 'publications.json'), []);
+  }
   private async listParts(rootId: string): Promise<Part[]> {
     const root = await this.project(rootId);
     if (root.parentId) throw new HttpError(400, '零件下不能再列出零件');
     const own = (await this.records()).filter(p => p.parentId === rootId);
     own.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug!.localeCompare(b.slug!));
-    return [{ id: rootId, partId: root.partId, slug: 'default', name: '默认零件' }, ...own.map(p => ({ id: p.id, partId: p.partId, derivedFrom: p.derivedFrom, slug: p.slug!, name: p.name }))];
+    const [current] = await this.publicationIndex(rootId);
+    const model = current?.formats.find(file => /\.(step|stp|glb|stl|obj)$/i.test(file));
+    const name = model ? path.parse(model).name : '默认零件';
+    return [{ id: rootId, partId: root.partId, slug: 'default', name }, ...own.map(p => ({ id: p.id, partId: p.partId, derivedFrom: p.derivedFrom, slug: p.slug!, name: p.name }))];
   }
   async suggestions(rootId: string) {
     const parts = await this.parts(rootId);

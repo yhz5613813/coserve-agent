@@ -333,7 +333,7 @@ test('deleting a part moves only its folder and record to trash, where it can be
   } finally { await f.cleanup(); }
 });
 
-test('the root part goes by its published model until another part has that name', async () => {
+test('the published root name opens the original and is reserved for rename and derivation', async () => {
   const f = await appFixture();
   try {
     const { id } = await f.store.createProject('支架'), history = new History(f.store);
@@ -342,7 +342,17 @@ test('the root part goes by its published model until another part has that name
     await fs.writeFile(path.join(f.store.workspace(id), 'PLATE.py'), 'source');
     await history.publish(id, { requestId: 'first', archive: 'builds/test', primarySource: 'PLATE.py', sources: ['PLATE.py'] }, new Map([['PLATE.step', Buffer.from('new')]]), null);
     assert.deepEqual(await names(), ['PLATE']);
-    await f.store.createPart(id, 'plate');
-    assert.deepEqual(await names(), ['默认零件', 'plate']);
+    const root = await f.store.project(id);
+    const before = await fs.readdir(f.store.workspace(id));
+    for (const name of ['PLATE', 'plate', ' Plate ']) {
+      const part = await (await f.send(id + '/parts', 'POST', { name })).json();
+      assert.deepEqual(part, { id, partId: root.partId, slug: 'default', name: 'PLATE' });
+    }
+    assert.deepEqual(await fs.readdir(f.store.workspace(id)), before);
+    assert.deepEqual(await names(), ['PLATE']);
+    assert.equal((await f.send(id + '/parts', 'POST', { name: 'plate', derivedFrom: root.partId })).status, 409);
+    await f.store.createPart(id, 'BRACKET');
+    assert.equal((await f.send(id + '/parts/bracket', 'PATCH', { name: 'Plate' })).status, 409);
+    assert.deepEqual(await names(), ['PLATE', 'BRACKET']);
   } finally { await f.cleanup(); }
 });
