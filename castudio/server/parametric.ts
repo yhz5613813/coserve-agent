@@ -21,11 +21,10 @@ async function pythonSources(root:string,relative=''):Promise<string[]>{
   return result.sort();
 }
 type Worker = { port:number; abort:AbortController; done:Promise<unknown>; log:string; ended:boolean; ready:boolean };
-// Every other template is built by bridge.py's generic solid path: the notebook's `body` becomes `<template>.step` with `<template>.build.json`.
-const templates:Record<string,{entry:string;files:string[];record:string;created:string;published:string}>={
-  cylinder:{entry:'cylinder.py',files:['cylinder.py'],record:'cylinder.build.json',created:'创建参数化圆柱',published:'发布参数化 CAD'},
-  plate:{entry:'plate.py',files:['plate.py'],record:'plate.build.json',created:'创建参数化平板',published:'发布参数化 CAD'},
-  blank:{entry:'blank.py',files:['blank.py'],record:'blank.build.json',created:'创建空白参数化程序',published:'发布参数化 CAD'},
+const templates:Record<string,{entry:string;record:string;created:string}>={
+  cylinder:{entry:'cylinder.py',record:'cylinder.build.json',created:'创建参数化圆柱'},
+  plate:{entry:'plate.py',record:'plate.build.json',created:'创建参数化平板'},
+  blank:{entry:'blank.py',record:'blank.build.json',created:'创建空白参数化程序'},
 };
 const sha256=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 /** `finished(id, open)` runs after a publish of project `id` has recorded its final job state; `open` is the published preview on success. */
@@ -115,9 +114,23 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
       if(existing&&builds.has(id))throw new HttpError(409,'正在发布 CAD，请稍候');
       if(existing)await stop(id);
       await history.snapshot(id,existing?'更换参数化模板前':'创建参数化建模工作区前');
-      if(existing)for(const file of templates[existing.template].files)await fs.rm(path.join(root,file),{force:true});
-      for(const file of template.files)await fs.copyFile(path.join(resource,'templates',file),path.join(root,file));
+      const destination=await safePath(root,template.entry,false);
+      const source=path.join(resource,'templates',template.entry);
+      if(existing?.entry===template.entry){
+        const temporary=path.join(root,'.template-'+randomUUID());
+        try{
+          await fs.copyFile(source,temporary);
+          await fs.rename(temporary,destination);
+        }finally{await fs.rm(temporary,{force:true});}
+      }else{
+        await fs.copyFile(source,destination,fs.constants.COPYFILE_EXCL).catch(error=>{
+          if(error.code==='EEXIST')throw new HttpError(409,'目标文件已存在，请保留独立源码并选择其他模板');
+          throw error;
+        });
+      }
       await jsonWrite(path.join(root,'program.json'),{template:name,entry:template.entry});
+      if(existing&&existing.entry===templates[existing.template].entry&&existing.entry!==template.entry)
+        await fs.rm(await safePath(root,existing.entry,false),{force:true});
       await history.snapshot(id,template.created);r.status(201).json({template:name,source:`parametric/${template.entry}`});
     }finally{release();}
   });
@@ -159,16 +172,19 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
       const baseRevision=releases[0]?.id??null;
       if(q.body?.baseRevision!==undefined&&q.body.baseRevision!==baseRevision)throw new HttpError(409,'当前修订已变化');
       const w=workers.get(id);
+      const editorSettled=async(worker:Worker)=>{
+        const response=await fetch(`http://127.0.0.1:${worker.port}/api/castudio/settled`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
+        const state=await response.json() as {ready:boolean;error?:string};
+        if(!response.ok)throw new HttpError(response.status,state.error||'无法确认编辑状态');
+        return state.ready;
+      };
       if(w&&!w.ended){
         if(!w.ready)throw new HttpError(409,'参数化编辑器尚未就绪，请稍后发布');
         if(!q.body?.editor)throw new HttpError(409,'请通过建模面板发布，以确认编辑内容已保存');
         let settled=false;
         for(let n=0;n<240;n++){
           if(abort.signal.aborted)throw new HttpError(409,'已取消发布');
-          const response=await fetch(`http://127.0.0.1:${w.port}/api/castudio/settled`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
-          const ready=await response.json() as any;
-          if(!response.ok)throw new HttpError(response.status,ready.error||'无法确认编辑状态');
-          if(ready.ready){settled=true;break;}await delay(500);
+          if(await editorSettled(w)){settled=true;break;}await delay(500);
         }
         if(!settled)throw new HttpError(409,'编辑保存或建模尚未完成，请等待后重新发布');
       }
@@ -218,10 +234,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           const sources=Object.keys(frozen).map(name=>'parametric/'+name.split(path.sep).join('/'));
           const edits=new Map([['parametric/published.json',Buffer.from(JSON.stringify(published))]]);
           const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources},formats,baseRevision,edits,async()=>{
-            if(w){
-              const response=await fetch('http://127.0.0.1:'+w.port+'/api/castudio/settled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
-              if(!response.ok||!(await response.json() as {ready:boolean}).ready)throw Error('编辑器存在未保存内容');
-            }
+            if(w&&!await editorSettled(w))throw Error('编辑器存在未保存内容');
             abort.signal.throwIfAborted();
             if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');
           });
@@ -229,11 +242,11 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
         }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
         finally{
           try{await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});}
-          finally{job.state=finalState;builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
+          finally{job.state=finalState;jobStates.delete(id);builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
         }
       };
       void task().catch(error=>console.error('参数化发布记录保存失败',error));r.status(202).json(job);
-    }catch(e){builds.delete(id);release();throw e;}
+    }catch(e){jobStates.delete(id);builds.delete(id);release();throw e;}
   });
   app.post(base+'/cancel',async(q,r)=>{await store.project(String(q.params.id));builds.get(String(q.params.id))?.abort();r.json({ok:true});});
   const workerPort=(id:string)=>{const w=workers.get(id);return w&&!w.ended&&w.ready?w.port:null;};

@@ -55,6 +55,11 @@ test('template choice is recorded in program.json; legacy cylinder projects with
   const state=await get(plate.id);assert.equal(state.exists,true);assert.equal(state.template,'plate');assert.equal(state.entry,'plate.py');
   assert.equal((await post(plate.id,'/template',{template:'cylinder'})).status,409);
   await fs.writeFile(path.join(root,'plate.py'),'# edited plate');await fs.writeFile(path.join(root,'notes.py'),'# mine');
+  await fs.writeFile(path.join(root,'blank.py'),'# independent');
+  assert.equal((await post(plate.id,'/template',{template:'blank',replace:true})).status,409);
+  assert.equal(await fs.readFile(path.join(root,'blank.py'),'utf8'),'# independent');
+  assert.equal(await fs.readFile(path.join(root,'plate.py'),'utf8'),'# edited plate');
+  assert.equal((await get(plate.id)).entry,'plate.py');
   const replaced=await post(plate.id,'/template',{template:'cylinder',replace:true});assert.equal(replaced.status,201);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(root,'program.json'),'utf8')),{template:'cylinder',entry:'cylinder.py'});
   assert.equal(await exists(path.join(root,'plate.py')),false,'the old template source leaves the workspace');
