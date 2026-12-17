@@ -25,7 +25,9 @@ import { PartInspector, type Sections } from './components/PartInspector';
 import type { PackageInfo } from './scene/package';
 import type { StepQuality } from './scene/step';
 import { useMorphing } from './scene/morph';
+import { ChangeMarks } from './components/ChangeMarks';
 import { ChangePill } from './components/ChangePill';
+import { PinnedComparison } from './components/PinnedComparison';
 import { HistoryDialog } from './components/HistoryDialog';
 import { SelectionProperties } from './components/SelectionProperties';
 import { SourceEditor } from './components/SourceEditor';
@@ -50,10 +52,10 @@ export default function App() {
   useEffect(() => { if (embedding.locale) document.documentElement.lang = embedding.locale; }, [embedding.locale]);
   const [projectError, setProjectError] = useState('');
   const [page] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join('-'));
-  type Open = { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; partId?: string; revision?: string | null; readOnly?: boolean };
+  type Open = { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; partId?: string; revision?: string | null; readOnly?: boolean; compare?: string; workspace?: 'check' | 'structural' };
   const [requested, setRequested] = useState<Open>();
   const latest = useRef(0);
-  const [pinned, setPinned] = useState<{ request: Open; name: string; url?: string; file?: string }>();
+  const [pinned, setPinned] = useState<{ request: Open; name: string; url?: string; file?: string; version?: number; before?: { url: string; name: string; version: number } }>();
   const [opened, setOpened] = useState<Open>();
   const [embeddedTheme, setEmbeddedTheme] =useState<'light' | 'dark'>(embedding.theme === 'dark' ? 'dark' : 'light');
   const [hostTheme, setHostTheme] = useState<Record<string, string>>({});
@@ -291,11 +293,14 @@ export default function App() {
         const base = 'api/projects/' + encodeURIComponent(row.id);
         const list = await apiRequest<{ id: string; formats: string[] }[]>(base + '/publications');
         if (!active()) return;
-        const publication = list.find(p => p.id === req.revision);
-        const file = publication?.formats.find(path => /\.(glb|stl|obj|step|stp|scadpkg)$/i.test(path));
-        if (!publication || !file) throw new Error('原修订不可用或没有可预览模型');
-        const url = base + '/history/' + encodeURIComponent(publication.id) + '/file?path=' + encodeURIComponent(file);
-        setPinned({ request: req, name: row.name, file, url });
+        const published = (revision: string) => {
+          const at = list.findIndex(p => p.id === revision), formats = list[at]?.formats ?? [];
+          const name = formats.find(path => /\.(step|stp)$/i.test(path)) ?? formats.find(path => /\.(glb|stl|obj|scadpkg)$/i.test(path));
+          if (!name) throw new Error('原修订不可用或没有可预览模型');
+          return { name, version: list.length - at, url: base + '/history/' + encodeURIComponent(revision) + '/file?path=' + encodeURIComponent(name) };
+        };
+        const { name: file, url, version } = published(req.revision);
+        setPinned({ request: req, name: row.name, file, url, version, ...(req.compare && { before: published(req.compare) }) });
         return;
       }
       if (req.revision !== undefined && req.revision !== (row.currentRevision ?? null)) throw new Error('目标修订已更新，请重新选择');
@@ -307,7 +312,8 @@ export default function App() {
         pendingOpen.current = file ? { projectId: row.id, path: file.path } : null;
         setProject(partRecord(rootProject, row));
       } else if (file) { assetRef.current = file; setAsset(file); }
-      openWorkspace('model');
+      openWorkspace(req.workspace === 'structural' ? 'structural' : 'model');
+      if (req.workspace === 'check') { setGeometryTab('cad'); setDialog('measurements'); }
       setOpened(req);
     };
     void show().catch(error => { if (active()) acknowledge(req, error.message); })
@@ -420,6 +426,8 @@ export default function App() {
     if (!embedding.nativeHarness) setBusy(false);
     let live = true, operationTimer: ReturnType<typeof setTimeout>;
     const showBuild = (run: BuildRun) => {
+      // A published build stays the running change until its model is on screen; the file event may come later.
+      if (run.publishedRevision && liveRef.current?.id === run.id) setDoneBuild(run);
       if (run.state === 'cancelled' || run.state === 'failed' || run.state === 'interrupted' || run.publishedRevision) setLiveBuild(old => old?.id === run.id ? null : old);
       else { setDoneBuild(null); setLiveBuild(run); }
     };
@@ -727,16 +735,21 @@ export default function App() {
   const morphing = useMorphing();
   /** The change on its way to the screen: building, publishing, loading and then growing into shape. */
   const changing = building || liveBuild ? (liveBuild ?? doneBuild)?.edits ?? [] : doneBuild && (loadingModel || morphing) ? doneBuild.edits ?? [] : undefined;
+  /** The change is shown on the model itself; the pill then only names the step. */
+  const marked = !analysis && !comparison;
   const progress = changing ? building || (liveBuild?.state === 'succeeded' ? '正在发布' : '正在重建')
     : operation ? operation === 'publish' ? '正在发布参数程序' : 'AI 正在编辑参数程序'
     : loadingModel && meshes.length ? '正在更新模型'
     : busy ? 'AI 正在处理' : '';
   return <StageContext.Provider value={{ view, layer, cards, values, status }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
     {pinned && <section className="studio-pinned">
-      <header>正在查看 {pinned.name} · {pinned.request.revision ?? '引用时未发布'} · 只读
+      <header>正在查看 {pinned.name} · {pinned.before ? `版本 ${pinned.before.version} 与版本 ${pinned.version} 对比` : pinned.version ? `版本 ${pinned.version}` : '引用时未发布'} · 只读
         <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>返回 {currentPart.name}</button>
       </header>
-      {pinned.url ? <Viewport key={pinned.request.seq} url={pinned.url} name={pinned.file} options={options}
+      {pinned.before ? <PinnedComparison key={pinned.request.seq} options={options} appearance={viewportAppearance}
+        before={{ ...pinned.before, label: `版本 ${pinned.before.version}` }} after={{ url: pinned.url!, name: pinned.file!, label: `版本 ${pinned.version}` }}
+        shown={error => acknowledge(pinned.request, error)}/>
+        : pinned.url ? <Viewport key={pinned.request.seq} appearance={viewportAppearance} url={pinned.url} name={pinned.file} options={options}
         onPreview={state => { if (state.status !== 'loading') acknowledge(pinned.request, state.status === 'error' ? state.error || '原修订预览失败' : undefined); }}/>
         : <p>此引用没有已发布的几何模型。</p>}
     </section>}
@@ -751,6 +764,7 @@ export default function App() {
         {comparison && <Viewport onPreview={state => { if (state.status === 'ready') linkViews(); }} appearance={viewportAppearance} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} quality={quality} label={reference ? reference.revision ? `${currentPart.name} · ${reference.revisionLabel}` : `${reference.name} · 参考` : undefined}/>}
       </div>
       <div className="stage-layer" ref={setLayer}/>
+      <ChangeMarks key={project?.id} edits={changing} live={!!building || !!liveBuild} meshes={meshes} enabled={marked}/>
 
       <div className="stage-side">
         {rootProject && project ? <PartSwitcher parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly} onImport={() => upload.current?.click()}/>
@@ -817,8 +831,8 @@ export default function App() {
       <div className="stage-foot">
         <div className="stage-values" ref={setValues}/>
         <div className="stage-center">
-          {progress ? <ChangePill text={progress} edits={changing}/>
-            : doneBuild ? <ChangePill text="已更新" edits={doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>对比上一版</button></ChangePill>
+          {progress ? <ChangePill text={progress} edits={marked ? undefined : changing}/>
+            : doneBuild ? <ChangePill text="已更新" edits={marked ? undefined : doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>对比上一版</button></ChangePill>
             : sourceDirty ? <div className="stage-pill" role="status"><FileCode2/><span>{sourcePath} 未保存</span></div> : null}
           {options.section < 100 && <div className="stage-pill"><Scissors/><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X/></button></div>}
           <div className="stage-tools" role="toolbar" aria-label="视图工具">

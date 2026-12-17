@@ -32,7 +32,7 @@ test('writes values in place and reports the difference', () => {
   assert.equal(next, source.replaceAll('\n', '\r\n').replace('thickness = 12', 'thickness = 14').replace('length = 120.0', 'length = 130.0').replace('25.0, comment', '26.5, comment'));
   assert.deepEqual(parameterEdits(source, next), [
     { name: 'thickness', label: 'thickness', from: 12, to: 14 }, { name: 'length', label: '板长', from: 120, to: 130 },
-    { name: 'radius', label: 'Radius', from: 25, to: 26.5, unit: 'mm' },
+    { name: 'radius', label: 'Radius', from: 25, to: 26.5, unit: 'mm', min: 5, max: 60 },
   ]);
   assert.equal(withSourceValues(source, { thickness: 12 }), source);
   assert.throws(() => withSourceValues(source, { thickness: NaN }), /请输入数值/);

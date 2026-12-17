@@ -15,6 +15,10 @@
 .studio-appbar{display:flex;align-items:center;gap:12px;height:48px;padding:0 var(--gap);border-bottom:1px solid var(--wb-line)}
 .studio-pinned{position:absolute;inset:0;z-index:100;display:grid;grid-template-rows:auto 1fr;background:var(--embed-bg)}
 .studio-pinned>header{display:flex;align-items:center;gap:12px;padding:8px var(--gap)}
+.studio-pinned>.viewports{position:relative;display:flex;min-height:0}
+.studio-pinned>.viewports .viewport{flex:1;min-width:0;min-height:0}
+.studio-pinned>.viewports .viewport+.viewport{border-left:1px solid var(--wb-line)}
+.studio-pinned>.viewports .viewport:first-child .axis-widget{display:none}
 
 .studio-stage{container:stage/size;position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--embed-surface)}
 .studio-stage>.viewports{position:absolute;inset:0;display:flex}
@@ -23,6 +27,10 @@
 .studio-stage .viewport-label{top:auto;bottom:88px;left:50%;translate:-50% 0;padding:7px 14px;border-radius:20px;background:var(--card);box-shadow:var(--card-shadow);font-size:14px;white-space:nowrap}
 .studio-stage .compare .viewport:first-child .axis-widget{display:none}
 .stage-layer{position:absolute;inset:0;pointer-events:none}
+/* Temporary card beside the region a rebuild changes. */
+.change-marks{position:absolute;inset:0;overflow:hidden}
+.change-marks>.change-card{position:absolute;width:224px;box-shadow:var(--card-shadow)}
+.change-marks[data-leaving]{opacity:0}
 .thermal-stage,.thermal-stage>.thermal-canvas{position:absolute;inset:0;pointer-events:auto;background:var(--embed-surface)}
 .thermal-stage canvas{display:block;touch-action:none}
 .thermal-stage>.stage-tools{position:absolute;z-index:4;bottom:var(--gap);left:50%;translate:-50% 0}
@@ -193,6 +201,8 @@ a.artifact-name{text-decoration:none;color:inherit}
 @media(prefers-reduced-motion:no-preference){
   :is(.studio-drawer,.stage-card,.studio-card-body>div,.studio .ui-popover){animation:studio-reveal 180ms cubic-bezier(.2,.8,.2,1)}
   .stage-pill{animation:studio-reveal 180ms cubic-bezier(.2,.8,.2,1)}
+  .change-marks{transition:opacity 220ms}
+  .change-card{transition:left 220ms cubic-bezier(.2,.8,.2,1),top 220ms cubic-bezier(.2,.8,.2,1)}
 }
 
 /* Analysis steps read as sections of the card. */

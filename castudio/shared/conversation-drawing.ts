@@ -1,0 +1,20 @@
+/**
+ * What a conversation card asks to have drawn: the revision a publish request made, a geometry check or a structural run.
+ * `since` is the first publish request of the same turn; the comparison starts from the version before it.
+ */
+export type DrawingSource = { kind: 'revision' | 'check' | 'structural'; request: string; since?: string };
+/** A label on image `image`, placed at `x`/`y` as fractions from its top left. */
+export type DrawingNote = {
+  image: number; x: number; y: number; tone: 'change' | 'pass' | 'fail' | 'plain';
+  label: string; from?: number; to?: number; unit?: string;
+  /** Local check: its kind code, limits and cited source. */
+  check?: { kind: string; target?: number; tolerance?: number; evidence?: string };
+};
+/** The drawn card: PNG images with their labels. `version` and `total` count the publications of the part, oldest first. */
+export type Drawing = {
+  part: { slug: string; name: string; partId?: string }; file: string; size: [number, number, number] | null;
+  images: string[]; notes: DrawingNote[];
+  /** Parameter edits no face gives evidence for, and checks whose face is hidden; listed without a place. */
+  loose: Omit<DrawingNote, 'image' | 'x' | 'y'>[];
+  version?: number; total?: number; revision?: string; previous?: string; changedFaces?: number;
+};

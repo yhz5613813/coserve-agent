@@ -5,6 +5,7 @@ import { faceForTriangle, type CadFaceSelection, type StepEvidence } from './ste
 import { explodeMeshes } from './explode';
 import { coveredArea } from './free-area';
 import { morphStarts, reportMorph, type MorphShape } from './morph';
+import type { FaceMesh } from './changes';
 import type { PackageMesh } from './package';
 import type { ReviewAnchor } from '../../shared/types';
 import { resolveReview, type PreviewIdentity } from './review-selection';
@@ -20,6 +21,8 @@ const fitDistance = 1.04 / Math.sin(THREE.MathUtils.degToRad(17));
 export type MeshInfo = { id: string; name: string; triangles: number; visible: boolean; group?: string; faceCount?: number; units?: 'mm' };
 export type Selection = { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
 export type ViewOptions = { edges: boolean; grid: boolean; ortho: boolean; section: number; explode: number; mode: 'component' | 'face' };
+/** A CAD face marked on the model: `swept` also shows the volume it passed through since the previous version. */
+export type Mark = { mesh: number; face: number; color: string; opacity?: number; swept?: boolean };
 export class CadRenderer {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
@@ -52,10 +55,22 @@ export class CadRenderer {
   /** Running move to the area the cards leave free. */
   private glide?: { began: number; done: number; zoom: number; from: { x: number; y: number }; to: { x: number; y: number } };
   private edgeColor = '#24313b';
+  private outline?: THREE.LineBasicMaterial;
+  /** Marked regions: their overlays, how far they are shown (0 to 1) and the running change of that. */
+  private marks: { object: THREE.Mesh; opacity: number }[] = [];
+  private shown = 0;
+  private showing?: { began: number; from: number; to: number };
+  /** Blends every model material towards the background while regions are marked. */
+  private fade = { uFade: { value: 0 }, uPaper: { value: new THREE.Vector3(1, 1, 1) } };
+  /** Start position of every vertex by mesh, where the faces of both versions correspond. */
+  private starts = new Map<number, Float32Array>();
+  /** CAD faces of the version on screen and of the one it replaced in place; undefined for a newly opened model or a very large one. */
+  replaced?: { before: FaceMesh[]; after: FaceMesh[] };
   private options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
   /** Apply host presentation without reloading geometry or changing the camera. */
   setAppearance(background: string, dark: boolean) {
     this.renderer.setClearColor(background);
+    const paper = new THREE.Color(background).getRGB({ r: 0, g: 0, b: 0 }, THREE.SRGBColorSpace); this.fade.uPaper.value.set(paper.r, paper.g, paper.b);
     this.grid.setInk(dark);
     this.edgeColor = dark ? '#0d1216' : '#24313b';
     for (const line of this.edges) (line.material as THREE.LineBasicMaterial).color.set(this.edgeColor);
@@ -83,6 +98,7 @@ export class CadRenderer {
       this.controls.update();
       if (this.morph) this.stepMorph((performance.now() - this.morph.began) / 1500);
       if (this.glide) this.stepGlide((performance.now() - this.glide.began) / 220);
+      if (this.showing) this.stepMarks((performance.now() - this.showing.began) / 280);
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
       }
@@ -122,6 +138,7 @@ export class CadRenderer {
       const to = attribute.array.slice(), from = morphStarts(before[i], shape), start = new Map<string, number>();
       for (let v = 0; v < to.length; v += 3) { start.set(`${to[v]},${to[v + 1]},${to[v + 2]}`, v); moved ||= Math.hypot(from[v] - to[v], from[v + 1] - to[v + 1], from[v + 2] - to[v + 2]) > 1e-4; }
       rows.push({ attribute, from, to });
+      if (shape.faces?.length === before[i].faces?.length) this.starts.set(i, from);
       const line = this.edges[i].geometry.getAttribute('position') as THREE.BufferAttribute, ends = (line.array as Float32Array).slice(), begins = ends.slice();
       for (let v = 0; v < ends.length; v += 3) { const at = start.get(`${ends[v]},${ends[v + 1]},${ends[v + 2]}`); if (at !== undefined) begins.set(from.subarray(at, at + 3), v); }
       rows.push({ attribute: line, from: begins, to: ends });
@@ -167,6 +184,120 @@ export class CadRenderer {
     const units = evidence?.units || (mesh.userData.packageMesh ? 'mm' : undefined);
     const review: Omit<ReviewAnchor, 'file'> | undefined = this.identity ? { ...this.identity, meshKey: mesh.userData.reviewKey, name: mesh.name, kind: cadFace ? 'step-face' : triangle !== undefined ? 'triangle' : 'component', faceIndex: cadFace?.index, triangleIndex: triangle, nodeId: mesh.userData.packageMesh?.nodeId, definitionId: mesh.userData.packageMesh?.definitionId, bounds: size.toArray(), units } : undefined;
     this.onPick({ meshId: mesh.uuid, name: mesh.name, triangle, point: point?.toArray(), bounds: size.toArray(), triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, cadFace, faceCount: evidence?.faces.length, units, sourceHash: evidence?.sourceHash, packageMesh: mesh.userData.packageMesh, review });
+  }
+  /** The CAD faces of every mesh for comparing two versions, or null for a model without CAD faces. */
+  faceMeshes(): FaceMesh[] | null {
+    const rows = this.meshes.map(mesh => ({ positions: mesh.geometry.getAttribute('position')?.array, normals: mesh.geometry.getAttribute('normal')?.array, index: mesh.geometry.index?.array, faces: (mesh.userData.step as StepEvidence | undefined)?.faces }));
+    return rows.length && rows.every(row => row.positions && row.normals && row.index && row.faces) ? rows as FaceMesh[] : null;
+  }
+  private faceTriangles(mesh: THREE.Mesh, face: number) {
+    const { first, last } = (mesh.userData.step as StepEvidence).faces[face], position = mesh.geometry.getAttribute('position'), index = mesh.geometry.index!;
+    return Array.from({ length: (last - first + 1) * 3 }, (_, i) => new THREE.Vector3().fromBufferAttribute(position, index.getX(first * 3 + i)).applyMatrix4(mesh.matrixWorld));
+  }
+  /** Covers faces with a lit colour until the next selection or display change. */
+  light(faces: { mesh: number; face: number; color: string }[]) {
+    for (const { mesh, face, color } of faces) {
+      const geometry = new THREE.BufferGeometry().setFromPoints(this.faceTriangles(this.meshes[mesh], face)); geometry.computeVertexNormals();
+      this.highlight.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, metalness: 0.25, roughness: 0.45, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1 })));
+    }
+    this.needsRender = true;
+  }
+  /** Marks faces on the live model and fades the rest of it; an empty list returns the model to normal. Marks follow a running shape change. */
+  mark(marks: Mark[]) {
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (marks.length) {
+      this.clearMarks();
+      for (const { mesh: index, face, color, opacity = 1, swept } of marks) {
+        const mesh = this.meshes[index], range = (mesh?.userData.step as StepEvidence | undefined)?.faces[face]; if (!range) continue;
+        const corners = Array.from(mesh.geometry.index!.array.slice(range.first * 3, (range.last + 1) * 3));
+        const surface = new THREE.BufferGeometry().setIndex(corners);
+        for (const name of ['position', 'normal']) surface.setAttribute(name, mesh.geometry.getAttribute(name));
+        this.addMark(mesh, new THREE.Mesh(surface, new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.5, side: THREE.DoubleSide, transparent: true, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1 })), opacity);
+        const from = swept && this.starts.get(index), to = this.replaced?.after[index]?.positions;
+        if (from && to) this.addSweep(mesh, corners, from, to, color);
+      }
+    }
+    this.showing = { began: performance.now(), from: this.shown, to: this.marks.length && marks.length ? 1 : 0 };
+    this.stepMarks(reduced ? 1 : 0);
+  }
+  private addMark(mesh: THREE.Mesh, object: THREE.Mesh, opacity: number) {
+    object.raycast = () => {}; object.frustumCulled = false; object.renderOrder = 2; mesh.add(object); this.marks.push({ object, opacity });
+  }
+  /** The volume between the old and the new place of a face. */
+  private addSweep(mesh: THREE.Mesh, corners: number[], from: ArrayLike<number>, to: ArrayLike<number>, color: string) {
+    const at = (array: ArrayLike<number>, id: number) => [array[id * 3], array[id * 3 + 1], array[id * 3 + 2]];
+    if (!corners.some(id => Math.hypot(...at(from, id).map((v, k) => v - to[id * 3 + k])) > 1e-3)) return;
+    const rim = new Map<string, [number, number] | null>();
+    for (let i = 0; i < corners.length; i += 3) for (let k = 0; k < 3; k++) {
+      const a = corners[i + k], b = corners[i + (k + 1) % 3], key = a < b ? `${a},${b}` : `${b},${a}`;
+      rim.set(key, rim.has(key) ? null : [a, b]);
+    }
+    const edges = [...rim.values()].filter(edge => edge !== null);
+    const body = corners.flatMap(id => at(from, id)).concat(corners.flatMap(id => at(to, id)),
+      edges.flatMap(([a, b]) => [...at(from, a), ...at(from, b), ...at(to, b), ...at(from, a), ...at(to, b), ...at(to, a)]));
+    this.addMark(mesh, new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(body, 3)), new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })), 0.16);
+  }
+  private stepMarks(time: number) {
+    const { from, to } = this.showing!, t = time >= 1 ? 1 : 1 - (1 - time) ** 3;
+    this.shown = from + (to - from) * t;
+    this.fade.uFade.value = 0.55 * this.shown;
+    if (this.outline) this.outline.opacity = 0.5 - 0.3 * this.shown;
+    for (const { object, opacity } of this.marks) (object.material as THREE.Material).opacity = opacity * this.shown;
+    if (t === 1) { this.showing = undefined; if (!to) this.clearMarks(); }
+    this.needsRender = true;
+  }
+  private clearMarks() {
+    for (const { object } of this.marks) {
+      object.removeFromParent();
+      // Shared with the model, whose buffers stay in use.
+      for (const name of ['position', 'normal']) object.geometry.deleteAttribute(name);
+      object.geometry.dispose(); (object.material as THREE.Material).dispose();
+    }
+    this.marks = [];
+  }
+  /** The visible triangle of a face closest to its middle, or null when the face is hidden. */
+  visibleTriangle(meshIndex: number, face: number): number | null {
+    const mesh = this.meshes[meshIndex], corners = this.faceTriangles(mesh, face), ray = new THREE.Raycaster(), first = (mesh.userData.step as StepEvidence).faces[face].first;
+    const centers = Array.from({ length: corners.length / 3 }, (_, i) => ({ i, at: corners[i * 3].clone().add(corners[i * 3 + 1]).add(corners[i * 3 + 2]).divideScalar(3) }));
+    const middle = new THREE.Box3().setFromPoints(corners).getCenter(new THREE.Vector3()), slack = this.bounds.getSize(new THREE.Vector3()).length() * 1e-4;
+    this.camera.updateMatrixWorld();
+    for (const { i, at } of centers.sort((a, b) => a.at.distanceTo(middle) - b.at.distanceTo(middle)).slice(0, 200)) {
+      const seen = at.clone().project(this.camera);
+      if (Math.abs(seen.x) > 0.98 || Math.abs(seen.y) > 0.98) continue;
+      ray.setFromCamera(new THREE.Vector2(seen.x, seen.y), this.camera);
+      const hit = ray.intersectObjects(this.meshes.filter(m => m.visible), false)[0];
+      if (hit && hit.distance >= ray.ray.origin.distanceTo(at) - slack) return first + i;
+    }
+    return null;
+  }
+  /** Middle of a triangle as canvas fractions from the top left, as the model stands now. */
+  project(meshIndex: number, triangle: number): { x: number; y: number } {
+    const mesh = this.meshes[meshIndex], position = mesh.geometry.getAttribute('position'), index = mesh.geometry.index!, middle = new THREE.Vector3(), corner = new THREE.Vector3();
+    for (let k = 0; k < 3; k++) middle.add(corner.fromBufferAttribute(position, index.getX(triangle * 3 + k)));
+    middle.divideScalar(3).applyMatrix4(mesh.matrixWorld).project(this.camera);
+    return { x: (middle.x + 1) / 2, y: (1 - middle.y) / 2 };
+  }
+  /** The model's extent on the canvas as fractions from the top left. */
+  extent() {
+    const { min, max } = this.bounds, at = new THREE.Vector3(), box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (let i = 0; i < 8; i++) {
+      at.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).project(this.camera);
+      const x = (at.x + 1) / 2, y = (1 - at.y) / 2;
+      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x); box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
+    }
+    return box;
+  }
+  /** Where a face shows on the canvas, as fractions from the top left: the visible triangle closest to the face centre, or null when it is hidden. */
+  spot(meshIndex: number, face: number): { x: number; y: number } | null {
+    const triangle = this.visibleTriangle(meshIndex, face);
+    return triangle === null ? null : this.project(meshIndex, triangle);
+  }
+  /** A point of the shown field in mm as fractions from the top left, or null outside the canvas or behind the surface. */
+  spotOfPoint(point: number[]): { x: number; y: number } | null {
+    const at = new THREE.Vector3().fromArray(point), seen = at.clone().project(this.camera), ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(seen.x, seen.y), this.camera);
+    const size = new THREE.Box3().setFromObject(this.field).getSize(new THREE.Vector3()).length(), hit = ray.intersectObject(this.field, true).find(h => h.object instanceof THREE.Mesh);
+    return Math.abs(seen.x) > 0.98 || Math.abs(seen.y) > 0.98 || (hit && hit.distance < ray.ray.origin.distanceTo(at) - size * 5e-3) ? null : { x: (seen.x + 1) / 2, y: (1 - seen.y) / 2 };
   }
   locateReview(anchor: ReviewAnchor) {
     try { const { mesh, triangle } = resolveReview(this.meshes, this.identity, anchor); mesh.visible = true; this.select(mesh.uuid, triangle); return { meshId: mesh.uuid }; }
@@ -236,11 +367,12 @@ export class CadRenderer {
   }
   /** `keepView` leaves the camera where the user put it, for a rebuild of the model already shown. */
   setModel(group: THREE.Group, keepView = false): MeshInfo[] {
+    const old = keepView ? this.faceMeshes() : null;
     const previous = keepView && !this.bounds.isEmpty() ? this.bounds.getSize(new THREE.Vector3()).length() : 0;
     this.settle(); const before = previous ? this.shapes() : [];
     this.disposeModel(); this.identity = group.userData.previewIdentity; this.model.add(group); group.updateMatrixWorld(true);
     const outlines = new Map<THREE.BufferGeometry, THREE.EdgesGeometry>();
-    const outlineMaterial = new THREE.LineBasicMaterial({ color: this.edgeColor, transparent: true, opacity: 0.5 });
+    const outlineMaterial = this.outline = new THREE.LineBasicMaterial({ color: this.edgeColor, transparent: true, opacity: 0.5 });
     group.traverse(object => {
       if (!(object instanceof THREE.Mesh)) return;
       this.measurementFrames.set(object.uuid, object.matrixWorld.clone());
@@ -248,6 +380,7 @@ export class CadRenderer {
       if (!object.name) object.name = `部件 ${this.meshes.length + 1}`;
       let outline = outlines.get(object.geometry);
       if (!outline) { outline = new THREE.EdgesGeometry(object.geometry, 26); outlines.set(object.geometry, outline); }
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) material.onBeforeCompile = this.blend;
       const line = new THREE.LineSegments(outline, outlineMaterial);
       line.raycast = () => {}; object.add(line); this.edges.push(line); this.meshes.push(object); this.originals.set(object.uuid, object.position.clone());
     });
@@ -256,6 +389,9 @@ export class CadRenderer {
     this.grid.frame(this.bounds);
     this.setOptions(this.options);
     if (!previous || size.length() > previous * 2 || size.length() < previous / 2) this.fit();
+    const next = old && this.faceMeshes(), small = (rows: FaceMesh[]) => rows.reduce((sum, row) => sum + row.positions.length / 3, 0) < 150_000 && rows.reduce((sum, row) => sum + row.faces.length, 0) < 2000;
+    // The shape change writes into the live positions, so the comparison keeps its own.
+    if (old && next && small(old) && small(next)) this.replaced = { before: old, after: next.map(row => ({ ...row, positions: Float32Array.from(row.positions) })) };
     if (before.length) this.startMorph(before, size.length() / previous);
     this.needsRender = true;
     return this.meshes.map(mesh => {
@@ -322,7 +458,8 @@ export class CadRenderer {
   cameraState(): NonNullable<ViewportState['camera']> {
     return { position: [this.camera.position.x, this.camera.position.y, this.camera.position.z], target: [this.controls.target.x, this.controls.target.y, this.controls.target.z], projection: this.camera instanceof THREE.OrthographicCamera ? 'orthographic' : 'perspective' };
   }
-  private resize() {
+  /** Follows the host's size; called directly by a page that is not painted. */
+  resize() {
     this.needsRender = true;
     const width = Math.max(this.host.clientWidth, 1), height = Math.max(this.host.clientHeight, 1); this.renderer.setSize(width, height);
     if (this.camera instanceof THREE.PerspectiveCamera) this.camera.aspect = width / height;
@@ -330,10 +467,15 @@ export class CadRenderer {
     this.applyOffset(); this.refresh();
   }
   clearModel() { this.settle(); this.disposeModel(); this.onPick(null); this.bounds.makeEmpty(); this.grid.visible = false; this.renderer.clippingPlanes = []; this.needsRender = true; }
+  private blend = (shader: THREE.WebGLProgramParametersWithUniforms) => {
+    Object.assign(shader.uniforms, this.fade);
+    shader.fragmentShader = 'uniform float uFade; uniform vec3 uPaper;\n' + shader.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n gl_FragColor.rgb = mix(gl_FragColor.rgb, uPaper, uFade);');
+  };
   private disposeGroup(group: THREE.Group) {
     group.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) { o.geometry.dispose(); (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose()); } });
   }
   private disposeModel() {
+    this.clearMarks(); this.showing = undefined; this.shown = 0; this.fade.uFade.value = 0; this.starts.clear(); this.replaced = undefined; this.outline = undefined;
     this.clearHighlight(); this.disposeGroup(this.model);
     this.model.clear(); this.meshes = []; this.edges = []; this.originals.clear(); this.measurementFrames.clear(); this.identity = undefined;
   }

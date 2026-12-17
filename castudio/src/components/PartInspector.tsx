@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Box, ChevronRight, Eye, EyeOff, FlaskConical, History, Link2, ListTree, Lock, MoveHorizontal, ScanLine, Shapes, SlidersHorizontal, Thermometer, X } from 'lucide-react';
 import type { MeshInfo } from '../scene/renderer';
 import type { Artifact, Part, Project } from '../../shared/types';
@@ -6,7 +6,8 @@ import type { CadInspectionJob } from '../../shared/cad-inspections';
 import { ruleLimit, sourceParameters, type ParameterEdit } from '../../shared/source-parameters';
 import { api, request } from '../api';
 import { ParameterControls, type Rebuild } from './ParameterControls';
-import { StageCard, StageRows, StageValues, type Tone } from './Stage';
+import { StageCard, StageContext, StageRows, StageValues, type Tone } from './Stage';
+import { faceInBox, readFaces } from '../scene/changes';
 
 const labels: Record<string, string> = { diameter: '直径', profile: '母线截面', tangent: '接缝切平面夹角', gap: '接缝间隙', alignment: '对齐偏差', axis_angle: '轴线夹角', axis_distance: '轴线距离' };
 const verdicts = { pass: '通过', fail: '未通过', unknown: '待确认' } as const;
@@ -34,8 +35,11 @@ type Props = {
   compare(revision: string, path: string, label: string): void; restored(): void;
 };
 export type Sections = Record<'tree' | 'parameters' | 'features' | 'analysis' | 'history', boolean>;
+const verdictColor = { pass: '#4f9d69', fail: '#e4764a' };
 /** One line of the constraint list and the card that explains it; `definedIn` is the source that declares it. */
-type Constraint = { definedIn?: string; key: string; title: string; state: string; tone?: Tone; rows?: Parameters<typeof StageRows>[0]['rows']; evidence?: string; detail?: string };
+type Constraint = { definedIn?: string; key: string; title: string; state: string; tone?: Tone; rows?: Parameters<typeof StageRows>[0]['rows']; evidence?: string; detail?: string;
+  /** Bounding boxes in mm of the measured faces, when the result belongs to the model on screen. */
+  faces?: { min: number[]; max: number[]; size: number[] }[] };
 
 /** Splits a published `name = value  # note` line for display; the whole line stays available as the title. */
 function assignment(line: string) {
@@ -160,6 +164,7 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
         ['目标', typeof check.request.target === 'number' ? `${shorten(check.request.target)} ${check.unit}` : null],
         ['允许公差', typeof check.request.tolerance === 'number' ? `± ${shorten(check.request.tolerance)} ${check.unit}` : '待确认'],
         ['偏差', check.deviation == null ? null : `${shorten(check.deviation)} ${check.unit}`, same && check.status === 'fail' ? 'fail' : undefined]],
+      faces: same ? [check.request.a, check.request.b].flatMap(index => typeof index === 'number' ? job.result!.features!.faces[index]?.bbox_mm ?? [] : []) : undefined,
       evidence: check.request.evidence == null ? undefined : String(check.request.evidence),
       detail: [check.reason && '请核对实体、单位、测量基准和公差来源', `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
     }));
@@ -167,9 +172,19 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
   const declaredValues = sourceParameters(['# ---- params', ...values].join('\n'));
   const declared: Constraint[] = features.flatMap(n => n.constraints.map(text => ({ text, source: n.source }))).map(({ text, source: definedIn }, i) => {
     const rule = ruleLimit(text, declaredValues);
-    return { key: `declared-${i}`, title: text, state: '未测量', definedIn, rows: [['对象', rule ? `${partName} · ${rule.subject}` : partName], ['要求', rule?.limit ?? text], ['实测', undefined]] };
+    const affected = edits?.some(edit => text.includes(edit.label) || text.includes(edit.name));
+    return { key: `declared-${i}`, title: text, ...(affected ? { state: '重建中', tone: 'busy' as const } : { state: '未测量' }), definedIn, rows: [['对象', rule ? `${partName} · ${rule.subject}` : partName], ['要求', rule?.limit ?? text], ['实测', undefined]] };
   });
   const constraints = [...measured, ...checked, ...declared], focused = constraints.find(c => c.key === focus);
+  // The faces a check measured are marked on the model while its card is open.
+  const { view } = useContext(StageContext), measuredFaces = active && !building && (focused?.tone === 'pass' || focused?.tone === 'fail') && focused.faces?.length ? focused : undefined;
+  useEffect(() => {
+    const engine = view.current?.engine(), model = measuredFaces && engine?.faceMeshes();
+    if (!engine || !measuredFaces || !model) return;
+    const all = readFaces(model), color = verdictColor[measuredFaces.tone as 'pass' | 'fail'];
+    engine.mark(measuredFaces.faces!.flatMap(box => faceInBox(all, box) ?? []).map(({ mesh, face }) => ({ mesh, face, color })));
+    return () => engine.mark([]);
+  }, [measuredFaces?.key, measuredFaces?.tone, meshes]);
   const locked = building ? '重建中，暂不可改' : agent ? 'AI 修改中，暂不可改' : blocked ? '源码未保存，暂不可改' : '';
   const missing = <p>{current ? '源码没有特征标注' : '还没有发布版本'}</p>;
   const toggles = (['structural', 'thermal'] as const).flatMap(mode => part?.[mode] ? [{ name: mode === 'thermal' ? '热' : '结构', mode, text: runs[part[mode]][0], tone: runs[part[mode]][1] }] : []);

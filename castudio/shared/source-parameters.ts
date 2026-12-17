@@ -5,7 +5,8 @@ export type SourceParameter = {
   line: number; start: number; end: number;
   min?: number; max?: number; step?: number;
 };
-export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string };
+/** `min` and `max` are the range the source declares for the value. */
+export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string; min?: number; max?: number };
 
 const assignment = /^(\s*([A-Za-z_]\w*)\s*=\s*(?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=\s*(?:$|#|,|\)))(.*)$/;
 const option = (text: string, key: string) => new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([-+.\\deE]+))`).exec(text)?.slice(1).find(v => v !== undefined);
@@ -51,7 +52,7 @@ export function withSourceValues(text: string, values: Record<string, number>): 
 export function parameterEdits(before: string, after: string): ParameterEdit[] {
   const old = new Map(sourceParameters(before).map(p => [p.name, p.value]));
   return sourceParameters(after).filter(p => old.get(p.name) !== p.value)
-    .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }) }));
+    .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }), ...(p.min !== undefined && { min: p.min }), ...(p.max !== undefined && { max: p.max }) }));
 }
 
 /**
