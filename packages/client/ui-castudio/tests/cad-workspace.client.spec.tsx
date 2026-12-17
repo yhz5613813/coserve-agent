@@ -5,11 +5,11 @@ import type { ComponentProps } from 'react'
 import { CadOpenButton, CadWorkspace } from '../src/client/CadWorkspace.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { CadState } from '../src/client/cad-controller.ts'
+import type { CadOpenRequest, CadState } from '../src/client/cad-controller.ts'
 
 afterEach(cleanup)
 const base: CadState = {
-  pending: false, error: null, notice: null, theme: 'light', locale: 'zh', openRequest: null, service: null, serviceEpoch: 0,
+  pending: false, error: null, notice: null, theme: 'light', locale: 'zh', openRequests: {}, service: null, serviceEpoch: 0,
   projects: [{ id: 'cad-one', name: 'CAD', workspacePath: 'C:/CAD', workspaceUrl: 'http://127.0.0.1:4317/?embedded=1&harness=dsh&project=cad-one' }],
 }
 const props = (cwd = 'C:/CAD', state: CadState = base, running = false) => ({
@@ -19,7 +19,8 @@ const props = (cwd = 'C:/CAD', state: CadState = base, running = false) => ({
   useSession: (select: (session: { running: boolean }) => unknown) => select({ running }),
   openProject: vi.fn(async () => true), createProject: vi.fn(async () => true), renameProject: vi.fn(async () => true),
   retryOpen: vi.fn(async () => true), deleteProject: vi.fn(async () => true), dismissNotice: vi.fn(),
-  refresh: vi.fn(), restartService: vi.fn(), appendContext: vi.fn(), attachSelection: vi.fn(), openCad: vi.fn(), autoOpenCad: vi.fn(),
+  dismissReference: vi.fn(), refresh: vi.fn(), restartService: vi.fn(),
+  appendContext: vi.fn(), attachSelection: vi.fn(), openCad: vi.fn(), autoOpenCad: vi.fn(),
   inputActions: { captureInsertion: () => ({ start: 3, end: 3, draftRev: 2 }) },
 })
 
@@ -188,8 +189,9 @@ it('explains a failed service instead of the request error and offers a restart'
 })
 
 const origin = 'http://127.0.0.1:4317'
-const withRequest = (request: Partial<NonNullable<CadState['openRequest']>> = {}): CadState => ({
-  ...base, openRequest: { seq: 1, sessionId: 'native-session' as SessionId, projectId: 'cad-one', path: 'a.step', ...request },
+const nativeId = 'native-session' as SessionId
+const withRequest = (request: Partial<CadOpenRequest> = {}): CadState => ({
+  ...base, openRequests: { [nativeId]: { seq: 1, sessionId: nativeId, projectId: 'cad-one', path: 'a.step', ...request } },
 })
 
 const asProps = <T,>(face: ReturnType<typeof props>): T => face as T
@@ -198,7 +200,8 @@ const rerenderCad = (view: ReturnType<typeof renderCad>, face: ReturnType<typeof
 
 it('ignores old pages, revisions and sequences and replays only the newest request on reload', () => {
   const state = withRequest({ seq: 4, part: 'arm', partId: 'unique', revision: 'r4', readOnly: true })
-  const view = renderCad(props('C:/CAD', state))
+  const face = props('C:/CAD', state)
+  const view = renderCad(face)
   const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   const send = (data: object) => fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data }))
@@ -206,12 +209,16 @@ it('ignores old pages, revisions and sequences and replays only the newest reque
   send({ ...ready, page: 'first' })
   send({ ...ready, page: 'second' })
   expect(post.mock.calls.filter(([m]) => m.type === 'castudio:open').map(([m]) => m.page)).toEqual(['first', 'second'])
-  const response = { ...state.openRequest, type: 'castudio:opened', page: 'second', error: 'unavailable' }
+  const response = { ...state.openRequests[nativeId], type: 'castudio:opened', page: 'second', error: 'unavailable' }
   for (const stale of [{ seq: 3 }, { page: 'first' }, { revision: 'r3' }, { sessionId: 'other' }, { partId: 'replacement' }])
     send({ ...response, ...stale })
   expect(view.queryByText('unavailable')).toBeNull()
   send(response)
   expect(view.getByText('unavailable')).toBeTruthy()
+  send({ ...response, closed: true, page: 'first' })
+  expect(face.dismissReference).not.toHaveBeenCalled()
+  send({ ...response, closed: true, error: undefined })
+  expect(face.dismissReference).toHaveBeenCalledWith(nativeId, 4)
   post.mockRestore()
 })
 
@@ -255,7 +262,7 @@ it('holds a file request back after the frame source changes until the new page 
   const view = renderCad(props())
   const title = 'CAD 工作台', moved = 'http://127.0.0.1:4318'
   fireEvent(window, new MessageEvent('message', { source: (view.getByTitle(title) as HTMLIFrameElement).contentWindow, origin, data: { type: 'castudio:ready', projectId: 'cad-one' } }))
-  const relocated = (request: Partial<NonNullable<CadState['openRequest']>> = {}): CadState => ({
+  const relocated = (request: Partial<CadOpenRequest> = {}): CadState => ({
     ...withRequest(request), projects: [{ ...base.projects[0]!, workspaceUrl: `${moved}/?embedded=1&harness=dsh&project=cad-one` }],
   })
   rerenderCad(view, props('C:/CAD', relocated()))
@@ -277,7 +284,8 @@ it('opens a chosen part without a path when the part has no model file yet', () 
   const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
   fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data: { type: 'castudio:ready', projectId: 'cad-one' } }))
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
-  rerenderCad(view, props('C:/CAD', { ...base, openRequest: { seq: 1, sessionId: 'native-session' as SessionId, projectId: 'cad-one', part: 'lid' } }))
+  const request = { seq: 1, sessionId: nativeId, projectId: 'cad-one', part: 'lid' }
+  rerenderCad(view, props('C:/CAD', { ...base, openRequests: { [nativeId]: request } }))
   expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', part: 'lid' }, origin)
   post.mockRestore()
 })

@@ -34,7 +34,7 @@ export interface CadOpenRequest extends CadOpenTarget { seq: number; sessionId: 
  * `theme` is the host color scheme and `locale` the active DSH locale id the embedded workbench starts with.
  * `service` is the desktop-managed CAStudio status, null in a browser or before the first report.
  */
-export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; locale: string; openRequest: CadOpenRequest | null; service: StudioServiceStatus | null; serviceEpoch: number }
+export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; locale: string; openRequests: Partial<Record<SessionId, CadOpenRequest>>; service: StudioServiceStatus | null; serviceEpoch: number }
 
 /** Part status a parts row reports; each flag is present when the row's field of that name is set. */
 export type CadPartFlag = 'published' | 'structural' | 'thermal'
@@ -99,7 +99,8 @@ export function cadErrorKind(error: unknown): CadErrorKind {
  * successful create, while opening its workspace can fail on its own and stays retryable.
  */
 export class CadController {
-  readonly snapshot = createSnapshotStore<CadState>({ projects: [], pending: false, error: null, notice: null, theme: 'light', locale: 'en', openRequest: null, service: null, serviceEpoch: 0 })
+  private openSequence = 0
+  readonly snapshot = createSnapshotStore<CadState>({ projects: [], pending: false, error: null, notice: null, theme: 'light', locale: 'en', openRequests: {}, service: null, serviceEpoch: 0 })
   private disposed = false
   /** The service has been ready before, so its next `ready` follows a restart. */
   private wasReady = false
@@ -254,7 +255,16 @@ export class CadController {
    * @param target - project, part and part-relative path of the file.
    */
   requestOpen(sessionId: SessionId, target: CadOpenTarget): void {
-    this.snapshot.update((state) => { state.openRequest = { ...target, sessionId, seq: (state.openRequest?.seq ?? 0) + 1 } })
+    const seq = ++this.openSequence
+    this.snapshot.update((state) => { state.openRequests[sessionId] = { ...target, sessionId, seq } })
+  }
+
+  /** Forget a dismissed reference without clearing a newer request or another session's preview. */
+  dismissReference(sessionId: SessionId, seq: number): void {
+    this.snapshot.update((state) => {
+      const { [sessionId]: current, ...remaining } = state.openRequests
+      if (current?.readOnly && current.seq === seq) state.openRequests = remaining
+    })
   }
 
   /**

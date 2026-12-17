@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { projectForWorkspace, type CadPart, type CadPartFlag, type CadProject, type CadState } from './cad-controller.ts'
 import { CAD_PART_SOURCE } from './cad-reference.ts'
-import { offersPartChoice, relativeTime } from './part-choice.ts'
+import { relativeTime } from './part-choice.ts'
 import type { StudioKey } from './locales.ts'
 import css from './PartChoice.module.css'
 
@@ -33,8 +33,6 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
   const locale = props.useCad(state => state.locale)
   const directory = props.useSessions(list => list.byId[sessionId]?.cwd)
   const project = projectForWorkspace(projects, directory)
-  const hasHistory = props.useSessions(list => project !== undefined && Object.values(list.byId)
-    .some(row => row.id !== sessionId && !row.blank && row.origin !== 'subagent' && projectForWorkspace([project], row.cwd) !== undefined))
   const declined = props.usePartDeclined(state => state.declined.includes(sessionId))
   const chosen = input.occurrences.some(item => item.source === CAD_PART_SOURCE)
   const asking = session.blank && project !== undefined && !declined && !chosen
@@ -52,11 +50,10 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
       (error: unknown) => { if (current) setFailure(`${t('partLoadFailed')} ${error instanceof Error ? error.message : String(error)}`) },
     )
     return () => { current = false }
-  }, [asking, project?.id, props.loadParts])
+  }, [asking, sessionId, project?.id, props.loadParts])
 
   if (!asking || (offer === undefined && failure === undefined)) return null
-  // Without a part worth continuing the conversation simply starts without one.
-  if (offer !== undefined && !offersPartChoice(offer.parts, hasHistory)) return null
+  if (offer?.parts.length === 0) return null
   const pick = selected ?? offer?.recommended
   const part = offer?.parts.find(item => item.slug === pick)
   // The recommended part leads the list; the others keep their service order.

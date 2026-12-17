@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CadController, parseParts, type CadPart, type CadProject } from '../src/client/cad-controller.ts'
-import { offersPartChoice, partFolder, partSubgroup, recentParts, recommendPart, relativeTime } from '../src/client/part-choice.ts'
+import { partFolder, partSubgroup, recentParts, recommendPart, relativeTime } from '../src/client/part-choice.ts'
 import type { StudioBridge } from '../src/client/types.ts'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -58,17 +58,7 @@ describe('Session part signals', () => {
   })
 })
 
-describe('part choice gate', () => {
-  it('asks when a part beyond the root exists, or the root already carries work', () => {
-    expect(offersPartChoice([part('default'), part('lid')], false)).toBe(true)
-    expect(offersPartChoice([part('default', undefined, ['published'])], false)).toBe(true)
-    expect(offersPartChoice([part('default')], true)).toBe(true)
-  })
-
-  it('stays silent for a fresh project with neither parts nor history', () => {
-    expect(offersPartChoice([part('default')], false)).toBe(false)
-    expect(offersPartChoice([], true)).toBe(false)
-  })
+describe('part folders and activity', () => {
 
   it('maps the root part to the workspace root and other parts to their folders', () => {
     expect(partFolder('default')).toBe('./')

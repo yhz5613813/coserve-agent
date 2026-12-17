@@ -155,6 +155,7 @@ export function apply(ctx: Context): void {
       if (workspace !== undefined && workspace.title !== name) await renameWorkspace(workspace.workspaceId, name)
       return true
     },
+    dismissReference: (id, seq) => controller.dismissReference(id, seq),
     appendContext: (id, text) => {
       const binding = ctx.sessions.binding(id)
       if (binding) ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })

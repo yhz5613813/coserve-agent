@@ -245,10 +245,10 @@ export default function App() {
     };
     return () => { live = false; events.close(); };
   }, [rootProject?.id, handleViewportCommand]);
-  const acknowledge = (req: Open, error?: string) => {
+  const acknowledge = (req: Open, error?: string, closed = false) => {
     if (req.seq !== latest.current) return;
     const origin = document.referrer ? new URL(document.referrer).origin : 'null';
-    window.parent.postMessage({ ...req, type: 'castudio:opened', error }, origin === 'null' ? '*' : origin);
+    window.parent.postMessage({ ...req, type: 'castudio:opened', error, closed }, origin === 'null' ? '*' : origin);
   };
   const dirtyNow = useRef(unsavedWork);
   dirtyNow.current = unsavedWork;
@@ -503,12 +503,11 @@ export default function App() {
     else sessionStorage.removeItem(draftKey(project));
   }, [sourcePath, sourceText, savedText]);
   const draftQueue = useRef(Promise.resolve());
-  const [windowId] = useState(() => crypto.randomUUID());
   useEffect(() => {
     if (!project || !sourceDirty) return;
     const url = 'api/projects/' + encodeURIComponent(project.id) + '/draft';
     const send = (dirty: boolean) => {
-      const body = JSON.stringify({ client: embedding.client || '本地', windowId, partId: project.partId, dirty });
+      const body = JSON.stringify({ client: embedding.client || '本地', windowId: page, partId: project.partId, dirty });
       draftQueue.current = draftQueue.current.then(async () => {
         await apiRequest(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: true, signal: AbortSignal.timeout(10000) });
       }).catch(error => notify(error.message));
@@ -524,7 +523,7 @@ export default function App() {
       window.removeEventListener('pageshow', resume);
       send(false);
     };
-  }, [sourceDirty, project?.id, project?.partId, embedding.client, windowId]);
+  }, [sourceDirty, project?.id, project?.partId, embedding.client, page]);
   // The editor's target follows the viewer: a model's source is whatever its build manifest names, otherwise there is none.
   const filePathsKey = files.map(f => f.path).join('\n');
   const publishedPart = parts.find(p => p.partId === project?.partId && asset && p.formats?.includes(asset.path));
@@ -609,7 +608,7 @@ export default function App() {
   return <div className={`studio ${embedding.enabled ? 'embedded-workspace' : ''} ${embedding.nativeHarness ? 'dsh-workspace' : ''} ${sidebarOpen ? "sidebar-open" : "sidebar-closed"}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
     {pinned && <section style={{ position: 'absolute', inset: 0, zIndex: 100, background: 'var(--surface, Canvas)', display: 'grid', gridTemplateRows: 'auto 1fr' }}>
       <header className="topbar">正在查看 {pinned.name} · {pinned.request.revision ?? '引用时未发布'} · 只读
-        <button className="button" onClick={() => setPinned(undefined)}>返回 {currentPart.name}</button>
+        <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>返回 {currentPart.name}</button>
       </header>
       {pinned.url ? <Viewport key={pinned.request.seq} url={pinned.url} name={pinned.file} options={options}
         onPreview={state => { if (state.status !== 'loading') acknowledge(pinned.request, state.status === 'error' ? state.error || '原修订预览失败' : undefined); }}/>

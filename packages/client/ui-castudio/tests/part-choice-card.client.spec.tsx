@@ -9,7 +9,7 @@ import type { CadPart, CadState } from '../src/client/cad-controller.ts'
 afterEach(cleanup)
 
 const state: CadState = {
-  pending: false, error: null, notice: null, theme: 'light', locale: 'zh', openRequest: null, service: null, serviceEpoch: 0,
+  pending: false, error: null, notice: null, theme: 'light', locale: 'zh', openRequests: {}, service: null, serviceEpoch: 0,
   projects: [{ id: 'root', name: 'CAD', workspacePath: 'C:/CAD', workspaceUrl: 'http://127.0.0.1:4317/' }],
 }
 const part = (slug: string, flags: CadPart['flags'] = []): CadPart => ({ id: `root--${slug}`, slug, name: `零件 ${slug}`, flags })
@@ -25,6 +25,15 @@ function mount(load: () => Promise<PartOffer>) {
   render(<PartChoice {...face as unknown as ComponentProps<typeof PartChoice>} />)
   return face
 }
+
+it('lets a fresh project explicitly bind its unpublished root before the first build', async () => {
+  const root = { ...part('default'), partId: 'stable-root' }
+  const face = mount(async () => ({ parts: [root], recommended: 'default' }))
+  const choose = await screen.findByRole('button', { name: zh.partContinue })
+  expect(face.choosePart).not.toHaveBeenCalled()
+  fireEvent.click(choose)
+  expect(face.choosePart).toHaveBeenCalledWith('root', root)
+})
 
 it('asks whether to continue an existing part, recommended first, without offering to create one', async () => {
   const face = mount(async () => ({ parts: [part('default', ['published']), part('lid', ['structural'])], recommended: 'lid' }))

@@ -31,7 +31,7 @@ kind: "package-reference"
 
 从文件树或对话链接打开 `.step`、`.stp`、`.stl`、`.glb`、`.gltf`、`.obj`、`.CATPart` 或 `.CATProduct` 文件时，文件显示在 CAD 工作台中。此包为这些扩展名单独注册一个 `cad-viewer` 标签类型；它的 `canOpen` 只接受位于 CAD 项目内的会话的文件，其余会话保持普通预览。该标签不承载内容：它记录一条带序号的打开请求，在原位置切换到 CAD 标签并关闭自身，重新加载后恢复出的该标签只会关闭。随后 CAD 框架收到 `{ type: 'castudio:open', projectId, path, part? }`：`path` 相对于部件工作区，`part` 是开头 `parts/<slug>/` 文件夹的 slug（默认部件不带该字段）。框架在报告 `castudio:ready` 之前收到的请求，会在此时发送一次。
 
-CAD 项目中的空白 Session 会在输入框上方显示紧凑的「是否继承已有零件？」卡片，首页输入框和对话中的输入框均会显示；继承零件后，对话在该零件的文件夹中工作。零件只在 CAD 工作台中创建，卡片不提供创建入口。卡片列出 `GET /api/projects/:rootId/parts` 返回的零件，推荐零件排在最前，每个零件占一行，显示名称、状态（已发布、已做结构分析或已做热分析，取决于该行是否带有同名字段）和距上次改动的时间。列表较长时可滚动。项目没有零件，或只有根零件、该零件未发布且该工作区没有其他非空白 Session 时，卡片不显示，对话不带零件开始。卡片预选一个零件并标注「推荐」。评分规则：项目中最近上报的 CAD 工作台（`GET /api/dsh/viewports`）正在显示的零件得 2 分；该项目最近更新的非空白 Session 处理过的零件得 2 分（较早的 Session 得 1 分）；`updatedAt` 最新的零件得 1 分。得分最高者胜出；同分时取更近更新的零件，再取列表中靠前的零件。「继承所选零件」在草稿开头插入文件夹样式的零件标签，打开 CAD 标签，并发送带零件 slug（根零件为 `default`）的 `castudio:open`；零件有模型文件时，以第一个模型文件作为 `path` 一并发送。「不继承」为该 Session 隐藏卡片。草稿中出现零件标签或 Session 收到第一条消息后，卡片消失。
+空白 CAD 会话的输入框上方显示「选择修改目标」。即使项目只有未发布的默认零件，也可以选它完成首次建模。列表来自 `GET /api/projects/:rootId/parts`，按本会话视口、最近会话和更新时间推荐零件。点击「设为修改目标」会在草稿开头插入零件标签并打开工作台，发送时核对身份和修订。选择「只读对话」则不绑定修改目标。用 @ 引用其他零件时，打开的是消息记录的版本。各会话独立保留最后一次打开请求，关闭只读预览后不会在重连时再次打开它。
 
 宿主端在 `sessionProjections` 存在时注册 `cadPart` Session projection。其值为最近一条带有效 `<cad-part>` 标记的人类 `user/message` 给出的 `{ projectId, slug, name }`，出现标记之前为 `null`；不带标记的消息不改变该值。该值属于 Session 摘要。侧栏的 Session 行以紧凑的尾部徽标（`sidebar.session.row.trailing`）显示零件名称。本包还注册 `castudio.part` Session 分组提供者，使每个工作区按零件对 Session 分组，未指定零件的 Session 排在最后。推荐规则读取同一摘要值。
 

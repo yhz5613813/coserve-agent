@@ -28,6 +28,7 @@ export interface CadFace {
   refresh(): void
   /** Restart the CAStudio service; a failed project list reloads once it is ready. */
   restartService(): void
+  dismissReference(id: SessionId, seq: number): void
   appendContext(id: SessionId, text: string): void
   attachSelection(id: SessionId, projectId: string, selection: unknown, span: TokenSpan): void
 }
@@ -45,7 +46,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   const sent = useRef(0)
   const page = useRef<string | undefined>(undefined)
   const [failure, setFailure] = useState<{ seq: number; error: string }>()
-  const open = state.openRequest
+  const open = state.openRequests[props.sessionId]
   const request = open?.sessionId === props.sessionId && open.projectId === project?.id ? open : undefined
   const [menu, setMenu] = useState(false)
   const [editing, setEditing] = useState<'create' | 'rename' | null>(null)
@@ -109,8 +110,10 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
       }
       if (event.data.type === 'castudio:opened' && request && event.data.page === page.current
         && event.data.sessionId === sessionId && event.data.seq === request.seq && event.data.part === request.part
-        && event.data.path === request.path && event.data.partId === request.partId && event.data.revision === request.revision)
+        && event.data.path === request.path && event.data.partId === request.partId && event.data.revision === request.revision) {
         setFailure(typeof event.data.error === 'string' ? { seq: request.seq, error: event.data.error } : undefined)
+        if (event.data.closed === true && request.readOnly) props.dismissReference(sessionId, request.seq)
+      }
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
