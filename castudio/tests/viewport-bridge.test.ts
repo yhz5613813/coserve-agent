@@ -89,13 +89,15 @@ test('applyViewportCommand executes every action against the handle', async () =
 
 test('open switches part and model through the page, reveals the viewer, and reports a missing file; panel toggles a panel', async () => {
   const h = harness();
-  h.deps.buildState = () => buildViewportState(input({ part: { slug: 'shaft', name: '轴' } }));
+  h.deps.buildState = () => buildViewportState(input({ modelPath: 'shaft.step', part: { slug: 'shaft', name: '轴' } }));
   const opened = await applyViewportCommand({ action: 'open', path: 'shaft.step', part: 'shaft' }, h.deps);
   assert.deepEqual(opened.state?.part, { slug: 'shaft', name: '轴' });
   assert.deepEqual(await applyViewportCommand({ action: 'open', path: 'missing.step' }, h.deps), { ok: false, error: '未找到模型 missing.step' });
   assert.equal((await applyViewportCommand({ action: 'panel', panel: 'editor', state: 'collapse' }, h.deps)).ok, true);
   assert.deepEqual(h.calls, ['open:shaft:shaft.step', 'reveal-viewer', 'open:-:missing.step', 'panel:editor:collapse']);
   assert.equal('part' in buildViewportState(input()), false);
+  h.deps.buildState = () => buildViewportState(input({ modelPath: 'wrong.step' }));
+  assert.equal((await applyViewportCommand({ action: 'open', path: 'shaft.step', part: 'shaft' }, h.deps)).ok, false);
 });
 
 test('applyViewportCommand reports failures for unknown meshes, missing faces and missing handle', async () => {

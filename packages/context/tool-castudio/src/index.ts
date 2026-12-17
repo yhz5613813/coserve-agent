@@ -22,6 +22,7 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
+  cadScopes, readTarget,
   parseCAStudioViewportState,
   parseCAStudioViewports,
   resolveCAStudioOrigin,
@@ -584,6 +585,77 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const origin = resolveCAStudioOrigin(config.url)
   const { stateTimeoutMs, commandTimeoutMs } = validateConfig(config)
 
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const session = exec.agent?.session
+    if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question'].includes(exec.name))
+      return { kind: 'deny', reason: 'CAD writes and commands require cad_part and the session’s selected part.' }
+    return next()
+  })
+  ctx.tools.register(defineTool({
+    name: 'cad_part',
+    description: 'Operate only on the selected CAD target. build takes complete saved expectedSource and replacement candidate. Use status, then publish with that run. Parametric actions use the target editor only.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['build', 'status', 'publish', 'parametric', 'cells', 'edit_cell', 'publish_parametric'] },
+      expectedSource: { type: 'string' }, candidate: { type: 'string' }, run: { type: 'string' },
+      cell: { type: 'string' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
+      render: (_args, value) => [{ type: 'text', text: value.result }],
+    },
+    execute: async (args, exec) => {
+      const session = exec.agent?.session
+      const scope = session && cadScopes.get(session)
+      if (!session || !scope?.target) throw new Error('Select a CAD write target first.')
+      const target = scope.target
+      const live = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
+      if (!live || live.partId !== target.partId || live.revision !== target.revision || live.dirty || target.dirty)
+        throw new Error('CAD target changed or has an unsaved draft. Review before continuing.')
+      const baseline = { partId: target.partId, baseRevision: target.revision }
+      let route: string
+      let body: object | undefined
+      switch (args.action) {
+        case 'build': {
+          if (!target.primarySource || args.expectedSource === undefined || !args.candidate) throw new Error('An existing entry, expectedSource and candidate are required.')
+          const parameters = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(target.id) + '/parameters?source=' + encodeURIComponent(target.primarySource), {
+            signal: exec.signal, timeoutMs: stateTimeoutMs,
+          })
+          if (!parameters.ok) throw new Error(await parameters.text())
+          const { hash } = await parameters.json()
+          route = 'builds'
+          body = {
+            ...baseline, expectedParameters: hash, source: target.primarySource,
+            expectedSource: args.expectedSource, candidate: args.candidate, engine: args.engine,
+          }
+          break
+        }
+        case 'publish':
+        case 'status':
+          if (!args.run || !/^[a-zA-Z0-9_-]+$/.test(args.run)) throw new Error('Invalid CAD run')
+          route = 'builds/' + args.run
+          if (args.action === 'publish') { route += '/publish'; body = baseline }
+          break
+        case 'parametric': route = 'parametric'; break
+        case 'cells': route = 'parametric/agent/cells'; break
+        case 'edit_cell':
+          if (!args.cell || !args.candidate) throw new Error('Cell and candidate required')
+          route = 'parametric/agent/cells/edit'
+          body = { id: args.cell, code: args.candidate }
+          break
+        case 'publish_parametric':
+          route = 'parametric/publish'
+          body = { ...baseline, requestId: String(exec.callId) }
+          break
+        default: throw new Error('Unsupported CAD operation')
+      }
+      const response = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(target.id) + '/' + route, {
+        method: body ? 'POST' : 'GET', body, signal: exec.signal, timeoutMs: commandTimeoutMs,
+      })
+      const result = await response.text()
+      if (!response.ok) throw new Error(result)
+      return { result }
+    },
+  }))
   ctx.tools.register(defineTool({
     name: 'cad_workbench',
     description:
@@ -814,7 +886,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const listed = await listWorkbenches(origin, stateTimeoutMs, exec.signal)
       const viewports = owner === undefined
         ? listed
-        : listed.filter(viewport => viewport.client === owner || viewport.client === 'main')
+        : listed.filter((viewport) => {
+          const scope = exec.agent && cadScopes.get(exec.agent.session)
+          return scope ? viewport.client === owner && viewport.id === scope.project : viewport.client === owner || viewport.client === 'main'
+        })
       if (viewports.length === 0 && args.project === undefined) {
         throw new Error(
           'cad_workbench: no CAD workbench is open. Ask the user to open the CAD workbench tab in CAStudio, then retry.',

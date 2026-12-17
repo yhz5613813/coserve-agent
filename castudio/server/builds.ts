@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BuildRun } from '../shared/types.js';
-import { Store, HttpError, jsonRead, jsonWrite, safePath, supportedModels } from './storage.js';
+import { Store, HttpError, jsonRead, jsonWrite, foreignTopLevel, safePath, supportedModels } from './storage.js';
 import { History } from './history.js';
 import { Runtime } from './runtime.js';
 import { Parameters, parameterPath } from './parameters.js';
@@ -61,6 +61,7 @@ export class Builds {
       const record = await this.store.project(project); await this.history.recover(project);
       if (target?.partId !== undefined && target.partId !== record.partId) throw new HttpError(409, '零件已更换');
       if (typeof source !== 'string' || !/\.py$/i.test(source) || typeof expectedSource !== 'string') throw new HttpError(400, '请选择已保存的 Python 源码');
+      if (foreignTopLevel(project).has(source.split(/[\\/]/)[0].toLowerCase())) throw new HttpError(409, '请在目标零件中构建源码');
       const file = await safePath(this.store.workspace(project), source), stat = await fs.stat(file);
       if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new HttpError(413, '源码文件超过 2 MB');
       const bytes = await fs.readFile(file);
@@ -150,11 +151,13 @@ export class Builds {
     if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, '构建产物已变化');
     const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, '构建产物已变化'); return bytes;
   }
-  async publish(project: string, id: string, archiveOnly = false) {
+  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null }) {
     const release = this.store.acquire(project);
     const staging = path.join(this.root(project, id), 'publish');
     try {
       await this.history.recover(project); const run = await this.read(project, id);
+      if (scope?.partId !== undefined && scope.partId !== (await this.store.project(project)).partId) throw new HttpError(409, '零件已更换');
+      if (scope?.baseRevision !== undefined && scope.baseRevision !== run.baseRevision) throw new HttpError(409, '构建基线与修改目标不符');
       if (run.state !== 'succeeded' || !run.artifacts.length) throw new HttpError(409, '构建没有可保存的成功产物');
       const prefix = `builds/${id}`, target = await safePath(this.store.workspace(project), prefix, false);
       if (run.artifacts.some(a => a.path === 'studio-build-manifest.json')) throw new HttpError(409, '构建产物使用了保留的 studio-build-manifest.json 文件名');

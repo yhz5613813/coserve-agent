@@ -28,8 +28,8 @@ export const api = {
   probeRuntime: (executable: string) => request<RuntimeProbe>('api/runtime/probe', json('POST', { executable })),
   saveRuntime: (executable: string) => request<RuntimeProbe>('api/runtime', json('PUT', { executable })),
   builds: (id: string) => request<BuildRun[]>(`api/projects/${id}/builds`),
-  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null) => {
-    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { source, expectedSource, expectedParameters, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
+  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null }) => {
+    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
   },
   parameters: (id: string, source: string) => request<ParameterState>(`api/projects/${id}/parameters?source=${encodeURIComponent(source)}`),
   saveParameters: (id: string, source: string, hash: string, values: Record<string, number>) => request<ParameterState>(`api/projects/${id}/parameters`, json('PUT', { source, hash, values })),
@@ -54,7 +54,7 @@ export const api = {
   assembly: (id: string) => request<AssemblyView>(api.assemblyUrl(id)),
   saveAssembly: (id: string, etag: string, assembly: Assembly) => request<AssemblyView>(api.assemblyUrl(id), json('PUT', { etag, assembly })),
   source: async (id: string, file: string) => { const r = await fetch(`${api.fileUrl(id, file)}&text=1`); if (!r.ok) throw new Error((await r.json()).error); return r.text(); },
-  saveSource: (id: string, file: string, text: string, baseText?: string | null) => request(`api/projects/${id}/file`, json('PUT', { path: file, text, baseText })),
+  saveSource: (id: string, file: string, text: string, baseText?: string | null, scope?: { partId?: string; baseRevision: string | null }) => request(`api/projects/${id}/file`, json('PUT', { ...scope, path: file, text, baseText })),
   history: (id: string) => request<Revision[]>(`api/projects/${id}/history`),
   checkpoint: (id: string, label: string) => request<Revision>(`api/projects/${id}/history`, json('POST', { label })),
   compareRevision: (id: string, revision: string) => request<RevisionComparison>(`api/projects/${id}/history/${revision}/compare`),

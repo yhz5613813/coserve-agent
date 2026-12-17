@@ -47,7 +47,12 @@ export default function App() {
   // Workbench copy is Chinese only for now; the host locale still sets the document language for fonts and assistive tech.
   useEffect(() => { if (embedding.locale) document.documentElement.lang = embedding.locale; }, [embedding.locale]);
   const [projectError, setProjectError] = useState('');
-  const [requestedPart, setRequestedPart] = useState<string | null>(null);
+  const [page] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join('-'));
+  type Open = { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; partId?: string; revision?: string | null; readOnly?: boolean };
+  const [requested, setRequested] = useState<Open>();
+  const latest = useRef(0);
+  const [pinned, setPinned] = useState<{ request: Open; name: string; url?: string; file?: string }>();
+  const [opened, setOpened] = useState<Open>();
   const [embeddedTheme, setEmbeddedTheme] =useState<'light' | 'dark'>(embedding.theme === 'dark' ? 'dark' : 'light');
   const [hostTheme, setHostTheme] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -62,16 +67,17 @@ export default function App() {
       }
       // The host's session turn is the only agent run under DSH; while it runs, sources are read-only here.
       if (event.data?.type === 'castudio:busy' && typeof event.data.busy === 'boolean') setBusy(event.data.busy);
-      // A file opened from the host's file tree: `path` is relative to the part workspace, `part` omitted for the default part.
-      if (event.data?.type === 'castudio:open' && typeof event.data.path === 'string' && (event.data.part === undefined || typeof event.data.part === 'string')) {
-        void viewportDepsRef.current().openModel(event.data.path, event.data.part ?? 'default').then(error => { if (error) notify(error); });
+      if (event.data.type === 'castudio:open' && event.data.sessionId === embedding.client && event.data.page === page
+        && Number.isSafeInteger(event.data.seq) && event.data.seq > latest.current) {
+        latest.current = event.data.seq;
+        setPinned(undefined);
+        setOpened(undefined);
+        setRequested(event.data);
       }
-      // A part chosen in the host without a model file: switch to the part only.
-      if (event.data?.type === 'castudio:open' && event.data.path === undefined && typeof event.data.part === 'string') setRequestedPart(event.data.part);
     };
     window.addEventListener('message', onHostMessage);
     const parentOrigin = document.referrer ? new URL(document.referrer).origin : 'null';
-    window.parent.postMessage({ type: 'castudio:ready', projectId: embedding.projectId }, parentOrigin === 'null' ? '*' : parentOrigin);
+    window.parent.postMessage({ type: 'castudio:ready', page, projectId: embedding.projectId }, parentOrigin === 'null' ? '*' : parentOrigin);
     return () => window.removeEventListener('message', onHostMessage);
   }, [embedding.enabled, embedding.projectId]);
   const [structuralSource,setStructuralSource]=useState('');
@@ -100,7 +106,7 @@ export default function App() {
   /** A model to show once the part switch it waits for has reset the page. */
   const pendingOpen = useRef<{ projectId: string; path: string } | null>(null);
   const openProject = (next: Project) => { setProject(next); setRootProject(next); setParts([]); };
-  const partRecord = (root: Project, part: Part): Project => part.slug === 'default' ? root : { ...root, id: part.id, name: part.name, parentId: root.id, slug: part.slug };
+  const partRecord = (root: Project, part: Part): Project => part.slug === 'default' ? root : { ...root, partId: part.partId, id: part.id, name: part.name, parentId: root.id, slug: part.slug };
   const currentPart: ViewportPart = project?.slug ? { slug: project.slug, name: project.name } : { slug: 'default', name: parts[0]?.name ?? '默认零件' };
   const [meshes, setMeshes] = useState<MeshInfo[]>([]), [selection, setSelection] = useState<Selection | null>(null), [options, setOptions] = useState(initialOptions);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -117,6 +123,9 @@ export default function App() {
   const [linkedSource, setLinkedSource] = useState<{ model: string; source: string; hash?: string } | null>(null);
   const [treeTab, setTreeTab] = useState<'model' | 'files'>('model');
   const [sourcePath, setSourcePath] = useState(''), [sourceText, setSourceText] = useState(''), [savedText, setSavedText] = useState('');
+  const sourceLoad = useRef(0);
+  const sourceScope = useRef<{ partId?: string; baseRevision: string | null } | undefined>(undefined);
+  const draftKey = (part: Project) => JSON.stringify(['castudio-draft', embedding.client, part.partId]);
   const view = useRef<ViewportHandle>(null), referenceView = useRef<ViewportHandle>(null), upload = useRef<HTMLInputElement>(null);
   const currentProject = useRef<string>(''), assetRef = useRef<Artifact | null>(null); assetRef.current = asset;
   const projectEpoch = useRef(0), fileRequest = useRef(0), appliedFileRequest = useRef(0);
@@ -131,7 +140,13 @@ export default function App() {
     window.parent.postMessage({ type, projectId: project.parentId ?? project.id, ...data }, parentOrigin === 'null' ? '*' : parentOrigin);
   }, [embedding.enabled, project?.id, project?.parentId]);
   // Selecting geometry only changes the viewer; the conversation gets a reference when the user asks for one.
-  const quoteSelection = () => { if (selection && asset) postWorkspaceMessage('castudio:selection', { selection: { ...selection, file: asset.path, isDemo: false, part: currentPart.slug } }); };
+  const quoteSelection = () => {
+    if (!selection || !asset || !project) return;
+    const part = parts.find(row => row.id === project.id);
+    postWorkspaceMessage('castudio:selection', { selection: { ...selection, file: asset.path, isDemo: false,
+      part: currentPart.slug, partId: project.partId, revision: part?.formats?.includes(asset.path) ? part.currentRevision : null,
+      identity: preview?.identity } });
+  };
   const appendConversationContext = (text: string) => {
     if (!embedding.enabled) { notify("请在桌面工作区中使用设计对话。"); return false; }
     postWorkspaceMessage('castudio:draft', { text, selection: selection && asset ? { ...selection, file: asset.path, isDemo: false, part: currentPart.slug } : null });
@@ -195,14 +210,14 @@ export default function App() {
     const commandId = String(data.id || ''), expiresAt = Number(data.expiresAt || 0);
     // Another session's workbench shares this project's event stream: act only on commands addressed to this instance.
     const target = typeof data.client === 'string' ? data.client : '';
-    if (target && embedding.client && target !== embedding.client) return;
+    if (target !== (embedding.client || 'main')) return;
     if (!commandId || expiresAt < Date.now() || handledViewportCommands.current.has(commandId)) return;
     handledViewportCommands.current.add(commandId);
     if (handledViewportCommands.current.size > 50) { const oldest = handledViewportCommands.current.values().next().value; if (oldest !== undefined) handledViewportCommands.current.delete(oldest); }
     const command = data.command as ViewportCommand;
     viewportCommandQueue.current = viewportCommandQueue.current.then(async () => {
       const result = await applyViewportCommand(command, viewportDepsRef.current()).catch((error): ViewportCommandResult => ({ ok: false, error: (error as Error).message }));
-      await fetch(`api/projects/${encodeURIComponent(rootId)}/viewport/results/${encodeURIComponent(commandId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) }).catch(() => {});
+      await fetch(`api/projects/${encodeURIComponent(rootId)}/viewport/results/${encodeURIComponent(commandId)}?client=${encodeURIComponent(embedding.client || 'main')}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) }).catch(() => {});
     });
   }, [embedding.client]);
   // One root stream for the whole project session: viewport commands and part changes are addressed to the root,
@@ -221,11 +236,60 @@ export default function App() {
     };
     return () => { live = false; events.close(); };
   }, [rootProject?.id, handleViewportCommand]);
-  // A host request for a part waits until the part list contains it (a part the host just created arrives with parts_changed).
+  const acknowledge = (req: Open, error?: string) => {
+    if (req.seq !== latest.current) return;
+    const origin = document.referrer ? new URL(document.referrer).origin : 'null';
+    window.parent.postMessage({ ...req, type: 'castudio:opened', error }, origin === 'null' ? '*' : origin);
+  };
+  const dirtyNow = useRef(unsavedWork);
+  dirtyNow.current = unsavedWork;
   useEffect(() => {
-    if (requestedPart === null || !parts.some(p => p.slug === requestedPart)) return;
-    setRequestedPart(null); switchPart(requestedPart);
-  }, [requestedPart, parts]);
+    if (!rootProject || !requested || !project) return;
+    const req = requested;
+    let live = true;
+    const active = () => live && latest.current === req.seq;
+    const show = async () => {
+      const row = (await api.parts(rootProject.id)).find(p => p.slug === (req.part ?? 'default'));
+      if (!active()) return;
+      if (!row || (req.partId && req.partId !== row.partId)) throw new Error('原零件已失效，请重新选择');
+      if (req.readOnly) {
+        if (!req.partId || req.revision === undefined) throw new Error('引用缺少身份或修订');
+        if (req.revision === null) {
+          setPinned({ request: req, name: row.name });
+          acknowledge(req);
+          return;
+        }
+        const base = 'api/projects/' + encodeURIComponent(row.id);
+        const list = await apiRequest<{ id: string; formats: string[] }[]>(base + '/publications');
+        if (!active()) return;
+        const publication = list.find(p => p.id === req.revision);
+        const file = publication?.formats.find(path => /\.(glb|stl|obj|step|stp|scadpkg)$/i.test(path));
+        if (!publication || !file) throw new Error('原修订不可用或没有可预览模型');
+        const url = base + '/history/' + encodeURIComponent(publication.id) + '/file?path=' + encodeURIComponent(file);
+        setPinned({ request: req, name: row.name, file, url });
+        return;
+      }
+      if (req.revision !== undefined && req.revision !== (row.currentRevision ?? null)) throw new Error('目标修订已更新，请重新选择');
+      const file = req.path ? (await api.files(row.id)).find(f => f.kind === 'model' && f.path === req.path) : undefined;
+      if (!active()) return;
+      if (req.path && !file) throw new Error('模型文件已失效');
+      if (row.id !== project.id) {
+        if (dirtyNow.current() || parameterEdits.current.working) throw new Error('请先保存当前零件的修改');
+        pendingOpen.current = file ? { projectId: row.id, path: file.path } : null;
+        setProject(partRecord(rootProject, row));
+      } else if (file) { assetRef.current = file; setAsset(file); }
+      openWorkspace('model');
+      setOpened(req);
+    };
+    void show().catch(error => { if (active()) acknowledge(req, error.message); })
+      .finally(() => { if (active()) setRequested(undefined); });
+    return () => { live = false; };
+  }, [requested, rootProject, project]);
+  useEffect(() => {
+    if (!opened || currentPart.slug !== (opened.part ?? 'default') || (opened.path && opened.path !== asset?.path)) return;
+    acknowledge(opened);
+    setOpened(undefined);
+  }, [opened, currentPart.slug, asset?.path]);
   const switchPart = (slug: string) => {
     const part = parts.find(p => p.slug === slug);
     if (!rootProject || !part || part.id === project?.id) return;
@@ -290,6 +354,7 @@ export default function App() {
     const file = (await api.files(target.id)).find(f => f.path === path);
     const where = target.slug ? `零件 ${target.slug}（parts/${target.slug}/）` : '默认零件（工作区根目录）';
     if (!file) return `${where}中没有文件 ${path}`;
+    if (currentProject.current !== project.id || (target.id !== project.id && (dirtyNow.current() || parameterEdits.current.working))) return '当前零件已切换或有未保存修改';
     if (file.kind !== 'model') return `${path} 不是可在查看器中显示的模型`;
     openWorkspace('model');
     if (target.id !== project.id) { pendingOpen.current = { projectId: target.id, path }; setProject(target); }
@@ -308,6 +373,15 @@ export default function App() {
     setFiles([]); setMeshes([]); setScenePackage(null); setStructuralSource(''); requestedPreview.current = null;
     if (pendingOpen.current?.projectId === project.id) { requestedPreview.current = pendingOpen.current; pendingOpen.current = null; }
     const id = project.id; localStorage.setItem('pi-studio-project', project.parentId ?? id); currentProject.current = id; setPendingReview(null); setPreview(null); setAsset(null); assetRef.current = null; setReference(null); setSelection(null); setSourcePath(''); setSourceText(''); setSavedText('');
+    sourceLoad.current++;
+    sourceScope.current = undefined;
+    const draft = embedding.client && project.partId && sessionStorage.getItem(draftKey(project));
+    if (draft) {
+      const saved = JSON.parse(draft);
+      setSourcePath(saved.path); setSourceText(saved.text); setSavedText(saved.base);
+      sourceScope.current = saved.scope;
+      setDock('source');
+    }
     // Under DSH the host reports busy only when it changes, so a part switch must keep the last value.
     if (!embedding.nativeHarness) setBusy(false);
     let live = true;
@@ -329,8 +403,22 @@ export default function App() {
     if (!project) return;
     try { notify(`正在导入 ${file.name}…`); const result = await api.upload(project.id, file); const list = await api.files(project.id); setFiles(list); const imported = list.find(f => f.path === uploadOpenPath(result)); if (imported?.kind === 'model') setAsset(imported); setDock('files'); notify(uploadNotice(result)); } catch (e) { notify((e as Error).message); }
   };
-  const openSource = (file: Artifact) => confirmDiscard(sourceText !== savedText && sourcePath !== file.path, `源码有未保存修改，打开 ${file.name} 会丢弃这些修改。`, () => void loadSource(file));
-  const loadSource = async (file: Artifact) => { if (!project) return; try { const text = await api.source(project.id, file.path); setSourcePath(file.path); setSourceText(text); setSavedText(text); setDock('source'); } catch (e) { notify((e as Error).message); } };
+  const openSource = (file: Artifact) => {
+    if (sourcePath === file.path && sourceText !== savedText) { setDock('source'); return; }
+    confirmDiscard(sourceText !== savedText, `源码有未保存修改，打开 ${file.name} 会丢弃这些修改。`, () => void loadSource(file));
+  };
+  const loadSource = async (file: Artifact) => {
+    if (!project || !rootProject) return;
+    const seq = ++sourceLoad.current;
+    try {
+      const row = (await api.parts(rootProject.id)).find(p => p.id === project.id);
+      if (!row || row.partId !== project.partId) throw new Error('零件身份已变化，请重新打开');
+      const text = await api.source(project.id, file.path);
+      if (sourceLoad.current !== seq) return;
+      sourceScope.current = { partId: row.partId, baseRevision: row.currentRevision ?? null };
+      setSourcePath(file.path); setSourceText(text); setSavedText(text); setDock('source');
+    } catch (e) { notify((e as Error).message); }
+  };
   const setOption = <K extends keyof ViewOptions>(key: K, value: ViewOptions[K]) => setOptions(old => ({ ...old, [key]: value }));
   const demo = !asset;
   const isAssembly = asset?.path === 'assembly.json', hasAssembly = files.some(f => f.path === 'assembly.json');
@@ -396,6 +484,20 @@ export default function App() {
   }, [pendingReview, preview, modelUrl, asset?.path]);
   const reviewAnchor = asset && selection?.review && preview?.status === 'ready' && preview.url === modelUrl ? { ...selection.review, file: asset.path } : null;
   const sourceDirty = sourceText !== savedText;
+  useLayoutEffect(() => {
+    if (!embedding.client || !project?.partId || !sourcePath || currentProject.current !== project.id) return;
+    if (sourceDirty) sessionStorage.setItem(draftKey(project), JSON.stringify({ path: sourcePath, text: sourceText, base: savedText, scope: sourceScope.current }));
+    else sessionStorage.removeItem(draftKey(project));
+  }, [sourcePath, sourceText, savedText]);
+  const draftQueue = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!embedding.client || !project) return;
+    const url = 'api/projects/' + encodeURIComponent(project.id) + '/draft';
+    const body = JSON.stringify({ client: embedding.client, dirty: sourceDirty });
+    draftQueue.current = draftQueue.current.then(async () => {
+      await apiRequest(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+    }).catch(error => notify(error.message));
+  }, [sourceDirty, project?.id, embedding.client]);
   // The editor's target follows the viewer: a model's source is whatever its build manifest names, otherwise there is none.
   const filePathsKey = files.map(f => f.path).join('\n');
   useEffect(() => {
@@ -423,15 +525,20 @@ export default function App() {
   const buildSource = async () => {
     if (!project || !sourcePath || building) return;
     const id = project.id, source = sourcePath, text = sourceText;
+    const scope = sourceScope.current;
     setBuilding('正在保存');
     try {
-      if (text !== savedText) { await api.saveSource(id, source, text, savedText); setSavedText(text); }
+      if (text !== savedText) { await api.saveSource(id, source, text, savedText, scope); if (currentProject.current === id) setSavedText(text); }
       const parameters = await api.parameters(id, source);
       setBuilding('正在构建');
-      let run = await api.startBuild(id, source, text, parameters.hash);
+      let run = await api.startBuild(id, source, text, parameters.hash, scope);
       while (run.state === 'preparing' || run.state === 'running') { await new Promise(ok => setTimeout(ok, 1500)); run = await apiRequest<BuildRun>(`api/projects/${id}/builds/${run.id}`); }
       if (run.state !== 'succeeded') throw new Error(run.error || '脚本没有执行完成');
       const { path } = await api.publishBuild(id, run.id);
+      if (scope && currentProject.current === id && rootProject) {
+        const row = (await api.parts(rootProject.id)).find(p => p.partId === scope.partId);
+        if (row && sourceScope.current === scope) scope.baseRevision = row.currentRevision ?? null;
+      }
       const built = choosePreview((await api.files(id)).filter(f => f.path.startsWith(path + '/')));
       if (built) showPreview(id, built.path); else await refreshFiles(id);
       notify(built ? `构建完成，查看器已显示 ${built.name}` : `构建完成，但没有生成可显示的模型；产物在 ${path}`);
@@ -447,6 +554,7 @@ export default function App() {
       while (existing.some(file => file.path === path)) path = `model_${suffix++}.py`;
       const text = '# 在此编写 Python 建模程序\n';
       await api.saveSource(project.id, path, text, null);
+      sourceScope.current = undefined;
       await refreshFiles(project.id); setSourcePath(path); setSourceText(text); setSavedText(text);
     } catch (e) { notify((e as Error).message); }
   };
@@ -464,6 +572,14 @@ export default function App() {
     <PopoverItem icon={<Workflow size={14}/>} label="场景与特征" disabled={!scenePackage} hint={scenePackage ? undefined : '当前模型不是场景包'} onSelect={() => setDialog('scene')}/>
   </Popover>;
   return <div className={`studio ${embedding.enabled ? 'embedded-workspace' : ''} ${embedding.nativeHarness ? 'dsh-workspace' : ''} ${sidebarOpen ? "sidebar-open" : "sidebar-closed"}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
+    {pinned && <section style={{ position: 'absolute', inset: 0, zIndex: 100, background: 'var(--surface, Canvas)', display: 'grid', gridTemplateRows: 'auto 1fr' }}>
+      <header className="topbar">正在查看 {pinned.name} · {pinned.request.revision ?? '引用时未发布'} · 只读
+        <button className="button" onClick={() => setPinned(undefined)}>返回 {currentPart.name}</button>
+      </header>
+      {pinned.url ? <Viewport key={pinned.request.seq} url={pinned.url} name={pinned.file} options={options}
+        onPreview={state => { if (state.status !== 'loading') acknowledge(pinned.request, state.status === 'error' ? state.error || '原修订预览失败' : undefined); }}/>
+        : <p>此引用没有已发布的几何模型。</p>}
+    </section>}
 
     <header className="topbar">
       <div className="breadcrumb"><button className="icon-button" aria-label="切换项目导航" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}><PanelLeft size={18}/></button><button className="project-breadcrumb" onClick={() => setDialog('projects')} title={project?.name}>{project?.name || '正在打开项目'}<ChevronDown size={13}/></button><span className="header-divider"/><span className="workspace-breadcrumb">{workspaceTitle}</span></div>
@@ -518,7 +634,7 @@ export default function App() {
       </div>
       </> },
       { id: 'files', title: '文件', purpose: '项目工作区里的模型、源码、导入与结果文件', target: `${files.length} 个`, body: <div className="files-dock">{files.length === 0 ? <div className="files-empty"><div className="file-empty-icon"><FilePlus2 size={23}/></div><div><strong>让想法成为第一个文件</strong><p>导入 STEP、GLB、STL、OBJ 或 CATIA（CATPart / CATProduct），或向 Agent 描述你的设计。</p></div><button className="button" onClick={() => upload.current?.click()}><Plus size={13}/>导入文件</button></div> : <FilePanel projectId={project!.id} files={files} activePath={asset?.path} openModel={setAsset} openSource={file => void openSource(file)} setReference={file => { setReference(file); setComparison(true); }} onConverted={async c => { const list = await api.files(project!.id); setFiles(list); const f = c.step && list.find(x => x.path === c.step); if (f) setAsset(f); }}/>}</div> },
-      { id: 'editor', title: '源码', purpose: '编辑生成模型的 Python 源码；点「构建」后查看器显示新模型', target: <span title={sourcePath}>{sourcePath || '未打开源码'}</span>, status: !sourcePath ? undefined : building ? `${building}…` : sourceDirty ? '未保存' : linkedSource?.source !== sourcePath ? '已保存' : sourceMatches === false ? '已在生成模型后修改' : '生成当前模型', body: <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText); setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embedding.nativeHarness ? embeddedTheme : undefined} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div> },
+      { id: 'editor', title: '源码', purpose: '编辑生成模型的 Python 源码；点「构建」后查看器显示新模型', target: <span title={sourcePath}>{sourcePath || '未打开源码'}</span>, status: !sourcePath ? undefined : building ? `${building}…` : sourceDirty ? '未保存' : linkedSource?.source !== sourcePath ? '已保存' : sourceMatches === false ? '已在生成模型后修改' : '生成当前模型', body: <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embedding.nativeHarness ? embeddedTheme : undefined} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div> },
       { id: 'properties', title: '属性', purpose: '查看选中部件或面的几何属性', target: selection?.name, body: <div className="properties-dock"><SelectionProperties selection={selection} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}/></div> },
       ]}/>
       </section>

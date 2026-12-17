@@ -43,6 +43,8 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   // so only a changed source makes the frame not ready again.
   const ready = useRef<string | undefined>(undefined)
   const sent = useRef(0)
+  const page = useRef<string | undefined>(undefined)
+  const [failure, setFailure] = useState<{ seq: number; error: string }>()
   const open = state.openRequest
   const request = open?.sessionId === props.sessionId && open.projectId === project?.id ? open : undefined
   const [menu, setMenu] = useState(false)
@@ -97,7 +99,18 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
         attachSelection(sessionId, project.id, event.data.selection, inputActions.captureInsertion())
       if (event.data.type === 'castudio:draft' && typeof event.data.text === 'string' && event.data.text.trim())
         appendContext(sessionId, event.data.text)
-      if (event.data.type === 'castudio:ready') { ready.current = source; sendTheme(); sendBusy(); sendOpen() }
+      if (event.data.type === 'castudio:ready') {
+        if (page.current !== event.data.page || ready.current !== source) sent.current = 0
+        page.current = event.data.page
+        ready.current = source
+        sendTheme()
+        sendBusy()
+        sendOpen()
+      }
+      if (event.data.type === 'castudio:opened' && request && event.data.page === page.current
+        && event.data.sessionId === sessionId && event.data.seq === request.seq && event.data.part === request.part
+        && event.data.path === request.path && event.data.partId === request.partId && event.data.revision === request.revision)
+        setFailure(typeof event.data.error === 'string' ? { seq: request.seq, error: event.data.error } : undefined)
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
@@ -115,8 +128,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   const sendOpen = () => {
     if (!project || !frame.current || !request || sent.current === request.seq) return
     sent.current = request.seq
-    const { path, part } = request
-    frame.current.contentWindow?.postMessage({ type: 'castudio:open', projectId: project.id, ...(path !== undefined && { path }), ...(part !== undefined && { part }) }, new URL(project.workspaceUrl).origin)
+    frame.current.contentWindow?.postMessage({ type: 'castudio:open', ...request, page: page.current }, new URL(project.workspaceUrl).origin)
   }
   useEffect(() => { if (ready.current === source) sendOpen() }, [project, request?.seq])
   useEffect(sendTheme, [project, state.theme])
@@ -175,6 +187,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     </div> : state.error && <div className={css.notice} role="alert">
       {state.error.kind === 'connection' ? t('connectionFailed') : t('operationFailed')} {state.error.message}
     </div>}
+    {failure && failure.seq === request?.seq && <div role="alert">{failure.error}</div>}
     {project ? <iframe ref={frame} key={`${project.id}:${sessionId}:${state.serviceEpoch}`} className={css.frame} title={t('workspace')} src={source} onLoad={() => sendTheme()} />
       : <div className={css.empty} role="status">{state.pending ? t('loading') : t('pickProjectHint')}</div>}
   </section>

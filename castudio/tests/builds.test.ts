@@ -99,6 +99,7 @@ test('failed and cancelled processes cannot replace project outputs; project loc
   try {
     const failure = 'from pathlib import Path\nPath("artifacts/result.txt").write_text("broken")\nraise RuntimeError("deliberate failure")\n';
     await fs.writeFile(path.join(f.workspace, 'fail.py'), failure); await fs.writeFile(path.join(f.workspace, 'artifacts/result.txt'), 'original');
+    await assert.rejects(() => f.builds.start(f.id, 'parts/shaft/entry.py', failure), /目标零件/);
     await assert.rejects(() => f.builds.start(f.id, '../fail.py', failure)); await assert.rejects(() => f.builds.start(f.id, 'fail.py', 'stale'), /源码已变化/);
     const bad = await f.builds.start(f.id, 'fail.py', failure), failed = await finish(f.builds, f.id, bad.id);
     assert.equal(failed.state, 'failed'); assert.match(failed.log, /deliberate failure/); await assert.rejects(() => f.builds.publish(f.id, bad.id), /成功产物/);

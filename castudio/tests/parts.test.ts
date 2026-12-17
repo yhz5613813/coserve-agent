@@ -88,6 +88,29 @@ test('deleting an empty part removes its folder; deleting an empty root removes 
   } finally { await cleanup(); }
 });
 
+test('session targets reject foreign identities, stale revisions and retargeting, and see drafts across sessions', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('assy'), a = await f.store.createPart(root.id, 'PLATE'), b = await f.store.createPart(root.id, 'B');
+    const url = root.id + '/target';
+    const pin = { sessionId: 'first', part: a.slug, partId: a.partId, revision: null };
+    assert.equal((await f.send(url, 'POST', { ...pin, partId: b.partId })).status, 409);
+    assert.equal((await f.send(url, 'POST', { ...pin, revision: 'old' })).status, 409);
+    assert.equal((await f.send(url, 'POST', pin)).status, 200);
+    assert.equal((await f.send(url, 'POST', { ...pin, partId: b.partId, part: b.slug })).status, 409);
+    assert.equal(await (await f.send(url + '?client=second', 'GET')).json(), null);
+    for (const dirty of [true, false]) {
+      await f.send(a.id + '/draft', 'PUT', { client: 'second', dirty });
+      const target = await (await f.send(url + '?client=first', 'GET')).json();
+      assert.equal(target.partId, a.partId);
+      assert.equal(target.dirty, dirty);
+    }
+    await f.store.deletePart(root.id, a.slug);
+    await f.store.createPart(root.id, 'PLATE');
+    assert.equal((await f.send(url + '?client=first', 'GET')).status, 409);
+  } finally { await f.cleanup(); }
+});
+
 async function appFixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-parts-app-'));
   const { app, store, events } = await createApp(root);

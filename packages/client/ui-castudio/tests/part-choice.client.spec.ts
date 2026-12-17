@@ -105,19 +105,14 @@ describe('part listing', () => {
     expect(request).toHaveBeenLastCalledWith('/api/projects/root/parts')
   })
 
-  it('reads the shown part from the first live workbench of the project or one of its parts', async () => {
+  it('reads the shown part from the session workbench of the project or one of its parts', async () => {
     const { controller } = bridge(() => [
-      { workspacePath: 'C:/CAD/other', state: { part: { slug: 'gear' } } },
-      { workspacePath: 'C:/CAD/root/parts/lid/', state: { part: { slug: 'lid' } } },
-      { workspacePath: 'C:\\CAD\\root', state: { part: { slug: 'default' } } },
+      { client: 'two', workspacePath: 'C:/CAD/root', state: { part: { slug: 'gear' } } },
+      { client: 'one', workspacePath: 'C:/CAD/root/parts/lid/', state: { part: { slug: 'lid' } } },
+      { client: 'one', workspacePath: 'C:\\CAD\\root', state: { part: { slug: 'default' } } },
     ])
-    expect(await controller.shownPart(project)).toBe('lid')
-    expect(await bridge(() => [{ workspacePath: 'C:/CAD/root', state: {} }]).controller.shownPart(project)).toBeUndefined()
+    expect(await controller.shownPart(project, 'one' as SessionId)).toBe('lid')
+    expect(await bridge(() => [{ client: 'one', workspacePath: 'C:/CAD/root', state: {} }]).controller.shownPart(project, 'one' as SessionId)).toBeUndefined()
   })
 
-  it('finds the first model file a part can be opened with', async () => {
-    const { controller } = bridge(() => [{ path: 'notes.md', kind: 'text' }, { path: 'lid.step', kind: 'model' }])
-    expect(await controller.firstModel(part('lid'))).toBe('lid.step')
-    expect(await bridge(() => [{ path: 'notes.md', kind: 'text' }]).controller.firstModel(part('lid'))).toBeUndefined()
-  })
 })

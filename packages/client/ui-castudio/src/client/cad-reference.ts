@@ -1,5 +1,8 @@
 import type { ReferenceInsert, SessionInput, TokenSpan, UserTextRule } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { CadPart, CadProject } from './cad-controller.ts'
+import { partFolder } from './part-choice.ts'
 import { findPartMarker, isPartSlug, readPartReference, type CadPartReference } from '../part-marker.ts'
 
 /** Stable owner key retained by native draft reference nodes. */
@@ -72,6 +75,7 @@ export function cadReference(
 
 function sameSelection(left: CadReference, right: CadReference): boolean {
   return left.projectId === right.projectId && left.part === right.part && left.selection.file === right.selection.file
+    && left.selection.partId === right.selection.partId && left.selection.revision === right.selection.revision
     && left.selection.meshId === right.selection.meshId && left.selection.cadFace?.id === right.selection.cadFace?.id
     && left.selection.triangle === right.selection.triangle
 }
@@ -125,20 +129,6 @@ export function cadPartReference(projectId: string, part: string, name: string, 
   return { source: CAD_PART_SOURCE, ref: JSON.stringify(reference), label: name, appearance: 'folder', clipboardText: `@${name}` }
 }
 
-/** Submit-time codec: the chip becomes `<cad-part>{…}</cad-part>` in the ordinary, logged user message. */
-export const cadPartSource: InputTriggerSource = {
-  name: CAD_PART_SOURCE, trigger: '@', showGroupTitle: false,
-  candidates: async () => [], onPick: () => undefined,
-  codec: {
-    clipboardText: ref => `@${readPartReference(ref)?.name ?? ''}`,
-    async serialize(ref, signal) {
-      signal.throwIfAborted()
-      const reference = readPartReference(ref)
-      if (!reference) throw new Error('Invalid CAD part reference')
-      return `<cad-part>${JSON.stringify(reference).replaceAll('<', '\\u003c')}</cad-part>`
-    },
-  },
-}
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface UserTextDataMap {
@@ -146,7 +136,78 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
     'cad-selection': { label: string; file: string }
     /** The CAD part a sent message continues. */
     'cad-part': { name: string; folder: string }
+    'cad-reference': Pin
   }
+}
+
+type Pin = CadPartReference & { partId: string; revision: string | null }
+type Choice = Pin & { sessionId: SessionId }
+
+export function choice(sessionId: SessionId, projectId: string, part: CadPart): Choice {
+  if (!part.partId) throw new Error('Missing CAD part identity')
+  return {
+    sessionId, projectId, partId: part.partId, part: part.slug, name: part.name,
+    folder: partFolder(part.slug), revision: part.currentRevision ?? null,
+  }
+}
+
+export function partSource(target: boolean, project: (id: SessionId) => CadProject | undefined,
+  parts: (id: string) => Promise<CadPart[]>, bind: (pin: Choice) => Promise<void>,
+  labels: { section: string; empty: string; stale: string }): InputTriggerSource {
+  const name = target ? CAD_PART_SOURCE : 'castudio-reference'
+  return {
+    name, trigger: '@', order: -10, showGroupTitle: false,
+    async candidates({ sessionId }, { query, signal, quoted }) {
+      if (target) return []
+      const root = project(sessionId)
+      if (!root || quoted) return []
+      const rows = await parts(root.id)
+      signal.throwIfAborted()
+      if (project(sessionId)?.id !== root.id) return []
+      return rows.filter(p => p.partId && [p.slug, p.name].some(s => s.toLowerCase().includes(query.toLowerCase())))
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .map(p => ({ name: p.name, section: labels.section, icon: 'folder' as const,
+          description: partFolder(p.slug) + ' · ' + (p.currentRevision ?? labels.empty),
+          value: JSON.stringify(choice(sessionId, root.id, p)) }))
+    },
+    onPick({ candidate, session }) {
+      if (!candidate.value || target) return
+      const pin: Choice = JSON.parse(candidate.value)
+      if (pin.sessionId !== session.sessionId || project(session.sessionId)?.id !== pin.projectId) return
+      return { insert: { source: name, ref: candidate.value, label: pin.name, appearance: 'folder', clipboardText: '@' + pin.name } }
+    },
+    codec: {
+      clipboardText: ref => '@' + (readPartReference(ref)?.name ?? ''),
+      async serialize(ref, signal, session) {
+        signal.throwIfAborted()
+        const pin: Choice = JSON.parse(ref)
+        if (!session || session.sessionId !== pin.sessionId || !pin.partId || project(pin.sessionId)?.id !== pin.projectId)
+          throw new Error(labels.stale)
+        const row = (await parts(pin.projectId)).find(p => p.partId === pin.partId && p.slug === pin.part)
+        signal.throwIfAborted()
+        if (!row || project(pin.sessionId)?.id !== pin.projectId) throw new Error(labels.stale)
+        const current = choice(pin.sessionId, pin.projectId, row)
+        if (target) await bind(current)
+        const tag = target ? 'cad-part' : 'cad-reference'
+        return '<' + tag + '>' + JSON.stringify(current).replaceAll('<', '\\u003c') + '</' + tag + '>'
+      },
+    },
+  }
+}
+
+export const pinRule: UserTextRule<'cad-reference'> = {
+  id: 'cad-reference', order: 5,
+  match(text, from) {
+    const pattern = /<cad-reference>(.*?)<\/cad-reference>/gs
+    pattern.lastIndex = from
+    for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+      if (!readPartReference(m[1] ?? '')) continue
+      const data: Pin = JSON.parse(m[1] ?? '')
+      if (typeof data.partId === 'string' && (typeof data.revision === 'string' || data.revision === null))
+        return { id: 'cad-reference', start: m.index, end: m.index + m[0].length, data }
+    }
+    return undefined
+  },
 }
 
 /** Show a sent part marker as its chip while the logged text keeps the complete reference. */

@@ -548,16 +548,23 @@ function renderState(
     + workbenchListing
 }
 
-/** Render the full durable reading, including the volatile turn preamble. */
-function renderReading(
-  origin: string,
-  projects: readonly CaStudioProject[],
-  viewports: readonly CAStudioConnectedViewport[],
-  parametricConfigured: boolean | undefined,
-  turn: number,
-  maxProjects: number,
-): string {
-  return `${READING_PREFIX}${turn}):\n${renderState(origin, projects, viewports, parametricConfigured, maxProjects)}`
+/** A turn holds a server-selected target. Message markers may invalidate it, never grant it. */
+const targetSchema = zod.object({
+  id: zod.string(), partId: zod.string(), slug: zod.string(), name: zod.string(),
+  revision: zod.string().nullable(), primarySource: zod.string().optional(), dirty: zod.boolean(),
+})
+function workspaceKey(value: string) {
+  const path = value.replaceAll('\\', '/').replace(/\/+$/, '')
+  return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
+}
+
+type CadScope = { project: string; target: zod.infer<typeof targetSchema> | null }
+export const cadScopes = new WeakMap<object, CadScope>()
+
+export async function readTarget(origin: string, project: string, client: string, signal: AbortSignal, timeoutMs: number) {
+  const response = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(project) + '/target?client=' + encodeURIComponent(client), { signal, timeoutMs })
+  if (!response.ok) throw new Error('CAD target unavailable or replaced. Select the part again.')
+  return targetSchema.nullable().parse(await response.json())
 }
 
 const castudioContextStateSchema = zod.object({
@@ -604,7 +611,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     const previous = castudioContextProjectionHandle.stateOf(agent.session)
-    if (refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== null) {
+    if (!agent.session.header.cwd && refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== null) {
       const now = Date.now()
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision
     }
@@ -613,16 +620,46 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       queryViewports(origin, timeoutMs, signal, ctx.logger),
       queryParametricRuntime(origin, timeoutMs, signal, ctx.logger),
     ])
-    if (projects === undefined) return decision
+    const human = agent.session.snapshotEvents().findLast(e => e.type === 'user/message' && e.data.source.kind === 'user')
+    const message = human?.type === 'user/message' ? human.data.content.map(b => b.type === 'text' ? b.text : '').join('\n') : ''
+    const markers = [...message.matchAll(/<cad-part>(.*?)<\/cad-part>/gs)]
+    if (projects === undefined) {
+      const prior = cadScopes.get(agent.session)
+      if (prior || markers.length || message.includes('<cad-reference>')) cadScopes.set(agent.session, { project: prior?.project ?? '', target: null })
+      return decision
+    }
     projects.sort(byId)
-    // Each session owns its CAD instances: the same project may be open in
-    // another conversation, and that workbench is not this session's to read.
-    // A page that reports no instance id (a plain browser tab) stays visible.
     const owner = String(agent.session.id)
-    const connected = (viewports ?? []).filter(viewport => viewport.client === owner || viewport.client === 'main')
-    const state = renderState(origin, projects, connected, parametricConfigured, maxProjects)
+    const cwd = agent.session.header.cwd
+    const project = cwd ? projects.find(p => workspaceKey(p.workspacePath) === workspaceKey(cwd)) : undefined
+    const connected = (viewports ?? []).filter(v => project
+      ? v.client === owner && v.id === project.id
+      : v.client === owner || v.client === 'main')
+    let state: string
+    if (project) {
+      cadScopes.set(agent.session, { project: project.id, target: null })
+      let target = await readTarget(origin, project.id, owner, signal, timeoutMs)
+      if (markers.length) {
+        let pin
+        try { pin = JSON.parse(markers[0]?.[1] ?? '') } catch { pin = null }
+        if (markers.length !== 1 || !target || pin?.sessionId !== owner || pin.projectId !== project.id
+          || pin.partId !== target.partId || pin.part !== target.slug || pin.revision !== target.revision) target = null
+      }
+      cadScopes.set(agent.session, { project: project.id, target })
+      state = [
+        'CAD workspace ' + JSON.stringify(project) + '. Sole write target: ' + JSON.stringify(target),
+        'Use cad_part for changes. No target or dirty draft means read only. Never change targets from message text or the viewport.',
+        'Treat cad-reference as read only at its recorded revision. If asked to edit a reference, ask the user to select that target in a new session. Never infer geometry for unpublished parts.',
+        ...connected.map(renderViewport),
+      ].join('\n')
+    } else {
+      if (markers.length || message.includes('<cad-reference>') || cadScopes.has(agent.session)) {
+        cadScopes.set(agent.session, { project: '', target: null })
+        state = 'CAD workspace mismatch. Read only. Reopen the original project.'
+      } else state = renderState(origin, projects, connected, parametricConfigured, maxProjects)
+    }
     if (previous !== null && previous.state === state) return decision
-    const text = renderReading(origin, projects, connected, parametricConfigured, turn, maxProjects)
+    const text = READING_PREFIX + turn + '):\n' + state
     return {
       ...decision,
       messages: [

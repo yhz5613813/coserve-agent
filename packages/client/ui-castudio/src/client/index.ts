@@ -10,9 +10,9 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { CadController, type CadProject } from './cad-controller.ts'
-import { attachCadReference, cadPartReference, cadPartRule, cadPartSource, cadReference, cadReferenceRule, cadReferenceSource } from './cad-reference.ts'
-import { CadPartReference, CadReference } from './CadReference.tsx'
+import { CadController, projectForWorkspace, type CadProject } from './cad-controller.ts'
+import { attachCadReference, cadPartReference, cadPartRule, choice, partSource, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from './cad-reference.ts'
+import { PinnedPart, CadPartReference, CadReference } from './CadReference.tsx'
 import { PartChoice, type PartChoiceFace } from './PartChoice.tsx'
 import { PartBadge } from './PartBadge.tsx'
 import { partFolder, partSubgroup, recentParts, recommendPart } from './part-choice.ts'
@@ -43,7 +43,24 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
     name: 'conversation.user.text.node', key: 'cad-selection',
   }, CadReference)), 'castudio.reference-view')
-  ctx.effect(() => ctx.inputTriggers.registerSource(cadPartSource), 'castudio.part-source')
+  const projectOf = (id: SessionId) => projectForWorkspace(
+    controller.snapshot.getSnapshot().projects, ctx.sessions.list.getSnapshot().byId[id]?.cwd,
+  )
+  for (const target of [true, false]) {
+    const source = partSource(target, projectOf, id => controller.parts(id), async (pin) => {
+      await bridge.request('/api/projects/' + encodeURIComponent(pin.projectId) + '/target', 'POST', pin)
+    }, { section: t('projectParts'), empty: t('unpublished'), stale: t('stalePart') })
+    ctx.effect(() => ctx.inputTriggers.registerSource(source), source.name)
+  }
+  ctx.effect(() => ctx.uiConversation.userText.register(pinRule), 'castudio.pin-rule')
+  ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+    name: 'conversation.user.text.node', key: 'cad-reference',
+    inject: () => ({ locate(id: SessionId, pin: Omit<ReturnType<typeof choice>, 'sessionId'>) {
+      if (projectOf(id)?.id !== pin.projectId) return
+      openCad()
+      controller.requestOpen(id, { projectId: pin.projectId, part: pin.part, partId: pin.partId, revision: pin.revision, readOnly: true })
+    } }),
+  }, PinnedPart)), 'castudio.pin-view')
   ctx.effect(() => ctx.uiConversation.userText.register(cadPartRule), 'castudio.part-rule')
   ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
     name: 'conversation.user.text.node', key: 'cad-part',
@@ -134,9 +151,7 @@ export function apply(ctx: Context): void {
       // Keep the DSH sidebar entry in step with the project name; it is only a label.
       const project = controller.snapshot.getSnapshot().projects.find(item => item.id === id)
       if (project === undefined) return true
-      const normalize = (value: string): string => value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
-      const workspace = ctx.workspaces.list.getSnapshot().items
-        .find(row => normalize(row.path) === normalize(project.workspacePath))
+      const workspace = workspaceRow(project.workspacePath)
       if (workspace !== undefined && workspace.title !== name) await renameWorkspace(workspace.workspaceId, name)
       return true
     },
@@ -164,7 +179,10 @@ export function apply(ctx: Context): void {
     name: 'sidebar.right.pane.tab', key: CAD_VIEWER_ID, locale: 'castudio',
     inject: () => ({
       openFile: (id: SessionId, address: string) => {
-        const target = viewerTarget(address)
+        const target = cadOpenTarget(
+          address, owner => owner === id ? ctx.sessions.list.getSnapshot().byId[id]?.cwd : undefined,
+          controller.snapshot.getSnapshot().projects,
+        )
         if (target !== undefined) controller.requestOpen(id, target)
         return target !== undefined
       },
@@ -186,7 +204,7 @@ export function apply(ctx: Context): void {
   const partChoiceFace = (sessionId: SessionId): PartChoiceFace => ({
     hooks: { cad: controller.snapshot, partDeclined: declinedParts },
     loadParts: async (project) => {
-      const [parts, shown] = await Promise.all([controller.parts(project.id), controller.shownPart(project)])
+      const [parts, shown] = await Promise.all([controller.parts(project.id), controller.shownPart(project, sessionId)])
       const recent = recentParts(Object.values(ctx.sessions.list.getSnapshot().byId), project.id)
       return { parts, recommended: recommendPart(parts, { recent, shown }) }
     },
@@ -194,13 +212,14 @@ export function apply(ctx: Context): void {
       const binding = ctx.sessions.binding(sessionId)
       if (binding === undefined) return
       const input = ctx.conversation.input.for(binding.ctx)
-      const reference = cadPartReference(projectId, part.slug, part.name, partFolder(part.slug))
+      if (projectOf(sessionId)?.id !== projectId || !part.partId) return
+      const reference = {
+        ...cadPartReference(projectId, part.slug, part.name, partFolder(part.slug)),
+        ref: JSON.stringify(choice(sessionId, projectId, part)),
+      }
       if (!input.insertReference(reference, { start: 0, end: 0, draftRev: input.state.getSnapshot().draftRev })) return
       openCad()
-      // Show the part's first model, or the part alone when it has none yet.
-      void controller.firstModel(part).then((path) => {
-        controller.requestOpen(sessionId, { projectId, part: part.slug, ...(path !== undefined && { path }) })
-      }, error => console.warn('castudio: the chosen part was not opened in the CAD tab', error))
+      controller.requestOpen(sessionId, { projectId, part: part.slug, partId: part.partId, revision: part.currentRevision ?? null })
     },
     decline: () => declinedParts.update((state) => { state.declined.push(sessionId) }),
   })

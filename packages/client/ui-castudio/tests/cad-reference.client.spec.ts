@@ -3,7 +3,14 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SessionInputShell, type SessionInputDeps } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/facade.ts'
 import type { InputTriggerController } from '@deepseek-ai/dsh-client-ui-conversation/src/client/contract/input.ts'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { attachCadReference, CAD_PART_SOURCE, cadPartReference, cadPartRule, cadPartSource, cadReference, cadReferenceRule, cadReferenceSource } from '../src/client/cad-reference.ts'
+import { attachCadReference, CAD_PART_SOURCE, cadPartReference, cadPartRule, partSource, choice, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from '../src/client/cad-reference.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+
+const session = { sessionId: 's' as SessionId }
+const project = { id: 'project-one', name: 'P', workspaceUrl: '', workspacePath: '/p' }
+const lid = { id: 'p--lid', partId: 'unique', slug: 'lid', name: '<盖>', flags: [] }
+const partLabels = { section: 'Parts', empty: 'Empty', stale: 'Invalid CAD part reference' }
+const cadPartSource = partSource(true, () => project, async () => [lid], async () => {}, partLabels)
 
 const selection = { meshId: 'ring', name: '上端定位环', file: 'assembly.step', isDemo: false, bounds: [0, 0, 0, 10, 10, 5] }
 const reference = () => cadReference('project-one', selection, { face: '面', triangle: '三角面' })!
@@ -14,7 +21,7 @@ function makeInput(sink = vi.fn<SessionInputDeps['defaultSink']>(async () => ({ 
     launcher: createSnapshotStore<string | null>(null), lexicon: createSnapshotStore<ReadonlyMap<'/' | '@', readonly string[]>>(new Map()),
     track: () => {}, arbitrate: () => 'pass', onSpace: () => false,
     serializeReference: (source, ref, signal) => (
-      (source === CAD_PART_SOURCE ? cadPartSource : cadReferenceSource).codec!.serialize(ref, signal)
+      (source === CAD_PART_SOURCE ? cadPartSource : cadReferenceSource).codec!.serialize(ref, signal, session)
     ),
     adjudicate: async () => undefined, resolveClaim: async () => undefined,
     openReference: () => false, toggleSource: () => {},
@@ -130,12 +137,12 @@ it('labels a triangle pick and rejects references that are not valid CAD selecti
 it('sends the chosen part as a logged marker that replays as its folder chip', async () => {
   const { shell, sink } = makeInput()
   shell.setDraft('加一个安装孔')
-  expect(shell.insertReference(cadPartReference('project-one', 'lid', '<盖>', 'parts/lid/'), { start: 0, end: 0, draftRev: shell.snapshot.draftRev })).toBe(true)
+  expect(shell.insertReference({ ...cadPartReference('project-one', 'lid', '<盖>', 'parts/lid/'), ref: JSON.stringify(choice(session.sessionId, project.id, lid)) }, { start: 0, end: 0, draftRev: shell.snapshot.draftRev })).toBe(true)
   expect(shell.snapshot.occurrences).toMatchObject([{ source: CAD_PART_SOURCE, appearance: 'folder', label: '<盖>' }])
   shell.submit()
   await vi.waitFor(() => expect(sink).toHaveBeenCalledOnce())
   const text = sink.mock.calls[0]![0] as string
-  expect(text).toBe('<cad-part>{"projectId":"project-one","part":"lid","name":"\\u003c盖>","folder":"parts/lid/"}</cad-part> 加一个安装孔')
+  expect(text).toBe('<cad-part>{"sessionId":"s","projectId":"project-one","partId":"unique","part":"lid","name":"\\u003c盖>","folder":"parts/lid/","revision":null}</cad-part> 加一个安装孔')
   expect(cadPartRule.match(text, 0, { read: () => undefined })).toMatchObject({ id: 'cad-part', start: 0, data: { name: '<盖>', folder: 'parts/lid/' } })
 })
 
@@ -145,8 +152,26 @@ it('rejects part references that are not valid CAD parts', async () => {
   expect(codec.clipboardText('not json')).toBe('@')
   await expect(codec.serialize(JSON.stringify({ projectId: 'project-one', part: '../x', name: 'x', folder: './' }), new AbortController().signal)).rejects.toThrow('Invalid CAD part reference')
   await expect(cadPartSource.candidates({} as never, {} as never)).resolves.toEqual([])
-  expect(cadPartSource.onPick({} as never)).toBeUndefined()
+  expect(cadPartSource.onPick({ candidate: {} } as never)).toBeUndefined()
   expect(cadPartRule.match('<cad-part>null</cad-part> <cad-part>{"projectId":"p"}</cad-part>', 0, { read: () => undefined })).toBeUndefined()
+})
+
+it('pins references at send, rejects reused slugs and never binds a write target', async () => {
+  const bind = vi.fn()
+  const rows = [{ ...lid, currentRevision: 'r1' }]
+  const source = partSource(false, () => project, async () => rows, bind, partLabels)
+  const signal = new AbortController().signal
+  const menu = await source.candidates(session, { query: '盖', signal, drilled: false, position: 'inline' })
+  expect(menu).toHaveLength(1)
+  const ref = menu[0]!.value!
+  rows[0]!.currentRevision = 'r2'
+  const text = await source.codec!.serialize(ref, signal, session)
+  expect(pinRule.match(text, 0, { read: () => undefined })?.data).toMatchObject({ revision: 'r2', partId: 'unique' })
+  expect(cadPartRule.match(text, 0, { read: () => undefined })).toBeUndefined()
+  await expect(source.codec!.serialize(ref, signal, { sessionId: 'another' as SessionId })).rejects.toThrow(partLabels.stale)
+  rows[0]!.partId = 'replacement'
+  await expect(source.codec!.serialize(ref, signal, session)).rejects.toThrow(partLabels.stale)
+  expect(bind).not.toHaveBeenCalled()
 })
 
 it('ignores references owned by other sources when deduplicating', () => {

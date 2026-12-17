@@ -1,5 +1,6 @@
 /** Localized copy owned by the CAStudio panel. */
 export const zh = {
+  projectParts: '本项目零件 · 只读', unpublished: '未发布', stalePart: '零件已更换或项目不匹配，请重新选择',
   cadFace: '面', cadTriangle: '三角面', cadViewerOpening: '正在 CAD 工作台中打开文件…',
   pickProject: '选择 CAD 项目', pickProjectHint: '选择或新建 CAD 项目，在当前原生对话中开始设计。',
   panel: 'CAStudio', title: 'CAStudio', subtitle: '设计、建模与仿真', projects: '项目',
@@ -32,6 +33,7 @@ export const zh = {
 } as const
 export type StudioKey = keyof typeof zh
 export const en: Record<StudioKey, string> = {
+  projectParts: 'Project parts · read only', unpublished: 'Unpublished', stalePart: 'Part replaced or project mismatch. Choose again.',
   cadFace: 'Face', cadTriangle: 'Triangle', cadViewerOpening: 'Opening the file in the CAD workspace…',
   pickProject: 'Choose CAD project', pickProjectHint: 'Choose or create a CAD project to start designing in the native conversation.',
   panel: 'CAStudio', title: 'CAStudio', subtitle: 'Design, modeling and simulation', projects: 'Project',

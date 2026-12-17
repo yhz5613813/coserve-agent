@@ -131,7 +131,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.get('/api/projects/:id/builds/:run', async (req, res) => res.json(await builds.read(req.params.id, req.params.run)));
   app.post('/api/projects/:id/builds/:run/cancel', async (req, res) => res.json(await builds.cancel(req.params.id, req.params.run)));
   app.post('/api/projects/:id/builds/:run/publish', async (req, res) => {
-    const value = await builds.publish(req.params.id, req.params.run);
+    const value = await builds.publish(req.params.id, req.params.run, false, req.body);
     partsChanged(req.params.id);
     res.json(value);
   });
@@ -217,6 +217,41 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     res.json(restored);
   });
   app.get('/api/projects/:id/parts', async (req, res) => res.json(await Promise.all((await store.parts(req.params.id)).map(partStatus))));
+  // Host choices live with project metadata, outside the editable workspace.
+  const targetPath = (id: string, client: string) => path.join(store.projectRoot(id), 'targets', createHash('sha256').update(client).digest('hex') + '.json');
+  type Binding = { partId: string };
+  const drafts = new Map<string, string>();
+  app.post('/api/projects/:id/target', async (req, res) => {
+    const { sessionId, partId, part, revision } = req.body;
+    if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');
+    const row = (await store.parts(req.params.id)).find(p => p.partId === partId && p.slug === part);
+    if (!row || ((await partStatus(row)).currentRevision ?? null) !== revision) throw new HttpError(409, '零件或修订已变化');
+    await modify(req.params.id, async () => {
+      const file = targetPath(req.params.id, sessionId);
+      const previous = await jsonRead<Binding | null>(file, null);
+      if (previous && previous.partId !== partId) throw new HttpError(409, '此会话已有修改目标，请在新会话选择其他零件');
+      await jsonWrite(file, { partId });
+    });
+    res.json({ ok: true });
+  });
+  app.put('/api/projects/:id/draft', async (req, res) => {
+    const { client, dirty } = req.body;
+    if (!client || typeof client !== 'string' || typeof dirty !== 'boolean') throw new HttpError(400, '草稿状态无效');
+    const key = JSON.stringify([req.params.id, client]);
+    if (dirty) drafts.set(key, req.params.id); else drafts.delete(key);
+    res.json({ ok: true });
+  });
+  app.get('/api/projects/:id/target', async (req, res) => {
+    if (typeof req.query.client !== 'string' || !req.query.client) throw new HttpError(400, '缺少会话');
+    await store.project(req.params.id);
+    const binding = await jsonRead<Binding | null>(targetPath(req.params.id, req.query.client), null);
+    if (!binding) return res.json(null);
+    const row = (await store.parts(req.params.id)).find(p => p.partId === binding.partId);
+    if (!row) throw new HttpError(409, '原零件已失效，请重新选择');
+    const target = await partStatus(row);
+    res.json({ ...target, revision: target.currentRevision ?? null,
+      dirty: [...drafts.values()].includes(row.id) });
+  });
   app.post('/api/projects/:id/parts', async (req, res) => {
     const part = await store.createPart(req.params.id, String(req.body?.name ?? ''), req.body?.derivedFrom);
     events.emit(req.params.id, 'parts_changed', {}); res.status(201).json(part);

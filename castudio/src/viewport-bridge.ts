@@ -94,6 +94,7 @@ export async function applyViewportCommand(command: ViewportCommand, deps: Viewp
   if (command.action === 'open') {
     const shown = () => { const state = deps.buildState(); return state.model.path === command.path && (command.part === undefined || (state.part?.slug ?? 'default') === command.part); };
     for (let i = 0; i < 20 && !shown(); i++) await (deps.wait ?? tick)();
+    if (!shown()) return { ok: false, error: '视口没有打开指定零件或文件' };
   }
   if (command.action === 'snapshot') {
     const snapshot = handle.snapshotData();

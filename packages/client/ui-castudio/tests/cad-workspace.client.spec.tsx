@@ -196,13 +196,32 @@ const asProps = <T,>(face: ReturnType<typeof props>): T => face as T
 const rerenderCad = (view: ReturnType<typeof renderCad>, face: ReturnType<typeof props>) =>
   view.rerender(<CadWorkspace {...asProps<ComponentProps<typeof CadWorkspace>>(face)} />)
 
+it('ignores old pages, revisions and sequences and replays only the newest request on reload', () => {
+  const state = withRequest({ seq: 4, part: 'arm', partId: 'unique', revision: 'r4', readOnly: true })
+  const view = renderCad(props('C:/CAD', state))
+  const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+  const send = (data: object) => fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data }))
+  const ready = { type: 'castudio:ready', projectId: 'cad-one' }
+  send({ ...ready, page: 'first' })
+  send({ ...ready, page: 'second' })
+  expect(post.mock.calls.filter(([m]) => m.type === 'castudio:open').map(([m]) => m.page)).toEqual(['first', 'second'])
+  const response = { ...state.openRequest, type: 'castudio:opened', page: 'second', error: 'unavailable' }
+  for (const stale of [{ seq: 3 }, { page: 'first' }, { revision: 'r3' }, { sessionId: 'other' }, { partId: 'replacement' }])
+    send({ ...response, ...stale })
+  expect(view.queryByText('unavailable')).toBeNull()
+  send(response)
+  expect(view.getByText('unavailable')).toBeTruthy()
+  post.mockRestore()
+})
+
 it('replays a file requested before the frame is ready once it reports ready, and only once', () => {
   const view = renderCad(props('C:/CAD', withRequest({ part: 'arm', path: 'b.stl' })))
   const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   const ready = new MessageEvent('message', { source: frame.contentWindow, origin, data: { type: 'castudio:ready', projectId: 'cad-one' } })
   fireEvent(window, ready)
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', projectId: 'cad-one', path: 'b.stl', part: 'arm' }, origin)
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', path: 'b.stl', part: 'arm' }, origin)
   fireEvent(window, ready)
   expect(post.mock.calls.filter(([message]) => (message as { type: string }).type === 'castudio:open')).toHaveLength(1)
   post.mockRestore()
@@ -214,9 +233,9 @@ it('sends a new file request straight away once the frame is ready, without a pa
   fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data: { type: 'castudio:ready', projectId: 'cad-one' } }))
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   rerenderCad(view, props('C:/CAD', withRequest()))
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', projectId: 'cad-one', path: 'a.step' }, origin)
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', path: 'a.step' }, origin)
   rerenderCad(view, props('C:/CAD', withRequest({ seq: 2, path: 'c.glb' })))
-  expect(post).toHaveBeenLastCalledWith({ type: 'castudio:open', projectId: 'cad-one', path: 'c.glb' }, origin)
+  expect(post).toHaveBeenLastCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 2, projectId: 'cad-one', path: 'c.glb' }, origin)
   post.mockRestore()
 })
 
@@ -228,7 +247,7 @@ it('keeps the frame ready when its load event follows the ready report', () => {
   fireEvent.load(frame)
   expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'castudio:theme' }), origin)
   rerenderCad(view, props('C:/CAD', withRequest()))
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', projectId: 'cad-one', path: 'a.step' }, origin)
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', path: 'a.step' }, origin)
   post.mockRestore()
 })
 
@@ -245,7 +264,7 @@ it('holds a file request back after the frame source changes until the new page 
   const target = (view.getByTitle(title) as HTMLIFrameElement).contentWindow!
   const post = vi.spyOn(target, 'postMessage')
   fireEvent(window, new MessageEvent('message', { source: target, origin: moved, data: { type: 'castudio:ready', projectId: 'cad-one' } }))
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', projectId: 'cad-one', path: 'a.step' }, moved)
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', path: 'a.step' }, moved)
   post.mockClear()
   for (const other of [{ sessionId: 'other-session' as SessionId }, { projectId: 'other' }])
     rerenderCad(view, props('C:/CAD', relocated({ seq: 5, ...other })))
@@ -259,6 +278,6 @@ it('opens a chosen part without a path when the part has no model file yet', () 
   fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data: { type: 'castudio:ready', projectId: 'cad-one' } }))
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   rerenderCad(view, props('C:/CAD', { ...base, openRequest: { seq: 1, sessionId: 'native-session' as SessionId, projectId: 'cad-one', part: 'lid' } }))
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', projectId: 'cad-one', part: 'lid' }, origin)
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:open', sessionId: 'native-session', seq: 1, projectId: 'cad-one', part: 'lid' }, origin)
   post.mockRestore()
 })

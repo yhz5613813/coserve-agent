@@ -70,6 +70,11 @@ class FakeCastudio {
         res.writeHead(404).end()
         return
       }
+      if (req.url === '/api/projects/project-a/target?client=bound') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ id: 'project-a--arm', partId: 'stable', slug: 'arm', name: 'PLATE', revision: 'r7', dirty: false }))
+        return
+      }
       if (req.url === '/api/dsh/projects') {
         this.projectsRequests += 1
         res.writeHead(this.status, { 'content-type': 'application/json' })
@@ -185,6 +190,18 @@ afterEach(async () => {
 })
 
 describe('castudio-context injection', () => {
+  it('limits a CAD session to the workspace and selected revision, excluding other clients', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    openMessageTurn(session, 1)
+    await fire(ctx, sessionAgent(session), 1, 1)
+    expect(contextTexts(session)[0]).toContain('"revision":"r7"')
+    expect(contextTexts(session)[0]).not.toContain('Bracket')
+  })
   it('injects the CAStudio project list on the first step of a turn', async () => {
     const fake = await fakeCastudio()
     const { ctx } = await mount({ url: fake.url })

@@ -17,7 +17,14 @@ export interface CadNotice { kind: 'created' | 'open-failed'; projectId: string;
  * `default` or the slug of a `parts/<slug>/` part; a file opened from the file tree omits it for the default part, and
  * a chosen part without a model file omits `path`.
  */
-export interface CadOpenTarget { projectId: string; path?: string; part?: string }
+export interface CadOpenTarget {
+  projectId: string
+  path?: string
+  part?: string
+  partId?: string
+  revision?: string | null
+  readOnly?: boolean
+}
 /**
  * The latest request to show a file in one Session's CAD frame;
  * `seq` increases with every request so the frame can tell a new one from one it already sent.
@@ -35,10 +42,21 @@ export type CadPartFlag = 'published' | 'structural' | 'thermal'
  * One part of a CAD project, as `GET /api/projects/:rootId/parts` lists it. `slug` is `default` for the
  * project root, otherwise the folder name under `parts/`; `updatedAt` is epoch milliseconds when reported.
  */
-export interface CadPart { id: string; slug: string; name: string; updatedAt?: number; flags: readonly CadPartFlag[] }
+export interface CadPart {
+  id: string
+  slug: string
+  name: string
+  partId?: string
+  currentRevision?: string
+  updatedAt?: number
+  flags: readonly CadPartFlag[]
+}
 
 const PART_FLAGS: readonly CadPartFlag[] = ['published', 'structural', 'thermal']
-const normalizePath = (value: string) => value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+const normalizePath = (value: string) => {
+  const path = value.replaceAll('\\', '/').replace(/\/+$/, '')
+  return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
+}
 
 /** Match the canonical Windows path without depending on Node in the renderer. */
 export function projectForWorkspace(projects: readonly CadProject[], directory: string | undefined): CadProject | undefined {
@@ -62,7 +80,9 @@ export function parseParts(response: unknown): CadPart[] {
       const value = fields.get(flag)
       return value !== undefined && value !== null && value !== false && value !== ''
     })
-    return { id: row.id, slug: row.slug, name: row.name, ...(Number.isFinite(updatedAt) && { updatedAt }), flags }
+    const partId = fields.get('partId'), currentRevision = fields.get('currentRevision')
+    return { id: row.id, slug: row.slug, name: row.name, ...(Number.isFinite(updatedAt) && { updatedAt }), flags,
+      ...(typeof partId === 'string' && { partId }), ...(typeof currentRevision === 'string' && { currentRevision }) }
   })
 }
 
@@ -247,16 +267,16 @@ export class CadController {
   }
 
   /**
-   * The part shown by the most recently reporting live CAD workbench of one project, in any Session.
+   * The part shown by this session's live CAD workbench.
    * @param project - root project whose workbenches count.
    * @returns the part slug, or undefined when no live workbench of the project reports one.
    */
-  async shownPart(project: CadProject): Promise<string | undefined> {
+  async shownPart(project: CadProject, sessionId: SessionId): Promise<string | undefined> {
     const rows = await this.bridge.request('/api/dsh/viewports')
     if (!Array.isArray(rows)) return undefined
     const root = normalizePath(project.workspacePath)
     for (const row of rows) {
-      if (typeof row !== 'object' || row === null || typeof row.workspacePath !== 'string') continue
+      if (typeof row !== 'object' || row === null || row.client !== sessionId || typeof row.workspacePath !== 'string') continue
       const path = normalizePath(row.workspacePath)
       if (path !== root && !path.startsWith(`${root}/parts/`)) continue
       const slug: unknown = row.state?.part?.slug
@@ -265,17 +285,6 @@ export class CadController {
     return undefined
   }
 
-  /**
-   * The first model file of one part, which the workbench can open to show that part.
-   * @param part - part whose files are listed.
-   * @returns the part-relative model path, or undefined when the part has no model yet.
-   */
-  async firstModel(part: CadPart): Promise<string | undefined> {
-    const files = await this.bridge.request(`/api/projects/${encodeURIComponent(part.id)}/files`)
-    if (!Array.isArray(files)) return undefined
-    const model = files.find(file => typeof file === 'object' && file !== null && file.kind === 'model' && typeof file.path === 'string')
-    return model === undefined ? undefined : String(model.path)
-  }
 
   dismissNotice(): void { this.notice(null) }
   setTheme(theme: 'light' | 'dark'): void { this.snapshot.update((state) => { state.theme = theme }) }
