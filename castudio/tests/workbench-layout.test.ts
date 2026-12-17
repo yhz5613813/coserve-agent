@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { expandPanel, layoutPresets, loadLayout, movePanel, placeLayout, saveLayout, shiftWeight, sideBySideWidth, sourceLinkFor, togglePanel } from '../src/workbench-layout.js';
+import { expandPanel, layoutPresets, loadLayout, movePanel, openCard, placeLayout, saveLayout, shiftWeight, sideBySideWidth, sourceLinkFor, toggleCard, togglePanel } from '../src/workbench-layout.js';
 
 const base = { ...layoutPresets.default.layout, floating: false };
 test('floating tools share one window and never collapse the model', () => {
@@ -10,7 +10,15 @@ test('floating tools share one window and never collapse the model', () => {
   assert.equal(togglePanel(editor, 'viewer'), editor);
   assert.deepEqual(expandPanel(editor, 'properties'), start);
 });
-const memory = () => { const data = new Map<string, string>(); return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
+test('the floating card starts open, folds to its tab strip and reopens on the last panel', () => {
+  const start = layoutPresets.default.layout;
+  assert.equal(openCard(start), 'properties');
+  const folded = toggleCard(expandPanel(start, 'files'), 'files');
+  assert.equal(openCard(folded), undefined);
+  assert.equal(folded.collapsed.includes('viewer'), false);
+  assert.equal(openCard(toggleCard(folded, 'files')), 'files');
+});
+const memory =() => { const data = new Map<string, string>(); return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }; };
 
 test('layout round-trips through storage and rejects stale or broken values', () => {
   const store = memory(), changed = movePanel(base, 'files', 1);

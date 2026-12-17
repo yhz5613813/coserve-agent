@@ -51,6 +51,13 @@ export function togglePanel(layout: WorkbenchLayout, id: PanelId): WorkbenchLayo
   if (layout.floating && id === 'viewer') return layout;
   return layout.collapsed.includes(id) ? expandPanel(layout, id) : { ...layout, collapsed: [...layout.collapsed, id] };
 }
+/** The panel open in the floating card, or undefined while the card is folded to its tab strip. */
+export const openCard = (layout: WorkbenchLayout) => layout.order.find(id => id !== 'viewer' && !layout.collapsed.includes(id));
+/** Folds the floating card, or reopens it on `last`. */
+export function toggleCard(layout: WorkbenchLayout, last: PanelId): WorkbenchLayout {
+  const open = openCard(layout);
+  return open ? togglePanel(layout, open) : expandPanel(layout, last);
+}
 export function movePanel(layout: WorkbenchLayout, id: PanelId, delta: -1 | 1): WorkbenchLayout {
   const from = layout.order.indexOf(id), to = from + delta;
   if (to < 0 || to >= layout.order.length) return layout;

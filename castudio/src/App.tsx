@@ -35,7 +35,7 @@ import { ExportMenu } from './components/ExportMenu';
 import { ViewOptionsMenu } from './components/ViewOptionsMenu';
 import { Popover, PopoverItem } from './components/Popover';
 import { currentModel, modelOrigin, originLabels, simulationInput } from './components/model-origin';
-import { expandPanel, loadLayout, saveLayout, sourceLinkFor, togglePanel, type PanelId } from './workbench-layout';
+import { expandPanel, loadLayout, openCard, saveLayout, sourceLinkFor, togglePanel, type PanelId } from './workbench-layout';
 
 const initialOptions: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 const sizeLabel = (bytes: number) => bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -434,7 +434,10 @@ export default function App() {
   const modelUrl = asset && project ? isAssembly ? `${api.assemblyUrl(project.id)}?v=${asset.modified}` : `${api.fileUrl(project.id, asset.path)}&v=${asset.modified}` : undefined;
   useEffect(() => {
     if (isAssembly) setAssemblyOpen(true);
-    if (isAssembly || comparison) setLayout(old => old.floating ? { ...old, collapsed: ['files', 'editor', 'properties'] } : old);
+    if (!isAssembly && !comparison) return;
+    const card = openCard(layout);
+    setLayout(old => old.floating ? { ...old, collapsed: ['files', 'editor', 'properties'] } : old);
+    return () => { if (card) setLayout(old => old.floating && !openCard(old) ? expandPanel(old, card) : old); };
   }, [isAssembly, comparison]);
   /** 新建装配 / 编辑装配: creates an empty assembly.json in the current part when there is none, then shows it with its component panel. */
   const openAssembly = async () => {
@@ -682,7 +685,7 @@ export default function App() {
       { id: 'properties', title: '检查器', purpose: '查看选择、发布特征和检查依据', target: selection?.name ?? currentPart.name, body: <div className="properties-dock">
         {selection && <SelectionProperties selection={selection} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}/>}
         {project && <PartInspector key={project.partId ?? project.id} project={project} files={files} path={asset?.path}
-          overlay={layout.floating && !comparison ? overlay : null} meshes={meshes} select={id => view.current?.select(id)}
+          overlay={layout.floating && !comparison ? overlay : null} meshes={meshes} selected={selection?.meshId} select={id => view.current?.select(id)}
           part={parts.find(p => p.id === project.id)} assembly={() => void openAssembly()} hasAssembly={hasAssembly}
           hash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined}
           blocked={busy || !!unsavedWork() || !!building}

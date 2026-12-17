@@ -36,7 +36,7 @@ export class CadRenderer {
   /** Apply host presentation without reloading geometry or changing the camera. */
   setAppearance(background: string, dark: boolean) {
     this.renderer.setClearColor(background);
-    (this.grid.material as THREE.Material).opacity = dark ? 0.16 : 0.58;
+    (this.grid.material as THREE.Material).opacity = dark ? 0.3 : 0.85;
     this.needsRender = true;
   }
   constructor(private host: HTMLElement, private onPick: (s: Selection | null) => void) {
@@ -55,7 +55,7 @@ export class CadRenderer {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x65778b, 1.3));
     const key = new THREE.DirectionalLight(0xffffff, 2); key.position.set(70, -100, 180); this.scene.add(key);
     const fill = new THREE.DirectionalLight(0xc9d7f0, 1); fill.position.set(-100, 40, 100); this.scene.add(fill);
-    this.grid = new THREE.GridHelper(300, 30, '#c9cec3', '#dfe3d9'); this.grid.rotation.x = Math.PI / 2; this.grid.position.z = -2;
+    this.grid = new THREE.GridHelper(900, 90, '#98a1a6', '#c3cacd'); this.grid.rotation.x = Math.PI / 2; this.grid.position.z = -2;
     (this.grid.material as THREE.Material).transparent = true;
     this.setAppearance('#f1f2ef', false);
     this.scene.add(this.grid, this.model, this.highlight);

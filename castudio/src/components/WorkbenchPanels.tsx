@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronRight, CodeXml, FolderOpen, LayoutPanelTop, ListTree, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronRight, CodeXml, FolderOpen, LayoutPanelTop, ListTree, PanelRightClose, PanelRightOpen, RotateCcw } from 'lucide-react';
 import { Popover, PopoverItem } from './Popover';
-import { layoutPresets, minPanelPx, movePanel, placeLayout, setSplit, shiftWeight, togglePanel, type PanelId, type PresetId, type Splitter, type WorkbenchLayout } from '../workbench-layout';
+import { layoutPresets, minPanelPx, movePanel, openCard, placeLayout, setSplit, shiftWeight, toggleCard, togglePanel, type PanelId, type PresetId, type Splitter, type WorkbenchLayout } from '../workbench-layout';
 import '../workbench.css';
 
 /** Each panel states what it is for (`purpose`), what it currently shows (`target`) and its state (`status`). */
@@ -16,6 +16,8 @@ export function WorkbenchPanels({ layout, onChange, panels }: { layout: Workbenc
   }, []);
   const place = placeLayout(layout, width), title = (id: PanelId) => panels.find(p => p.id === id)!.title;
   const latest = useRef(layout); latest.current = layout;
+  const card = openCard(layout), lastCard = useRef<PanelId>('properties');
+  if (card) lastCard.current = card;
 
   const dragRows = (splitter: Splitter, event: PointerEvent<HTMLDivElement>) => {
     const a = elements.current[splitter.a]!.getBoundingClientRect().height, b = elements.current[splitter.b]!.getBoundingClientRect().height;
@@ -36,7 +38,10 @@ export function WorkbenchPanels({ layout, onChange, panels }: { layout: Workbenc
   };
 
   return <div className="workbench" ref={root} style={layout.floating ? undefined : place.grid} data-floating={layout.floating || undefined} data-side-by-side={!layout.floating && place.sideBySide || undefined}>
-    {layout.floating && <nav className="wb-tools" aria-label="工作台浮窗">
+    {layout.floating && <nav className="wb-tools" aria-label="工作台浮窗" data-open={card}>
+      <button className="wb-fold" aria-expanded={!!card} aria-label={card ? '收起卡片' : '展开卡片'} title={card ? '收起卡片' : '展开卡片'} onClick={() => onChange(toggleCard(layout, lastCard.current))}>
+        {card ? <PanelRightClose/> : <PanelRightOpen/>}
+      </button>
       {panels.filter(p => p.id !== 'viewer').map(p => <button key={p.id} aria-pressed={!layout.collapsed.includes(p.id)}
         onClick={() => onChange(togglePanel(layout, p.id))}>
         {p.id === 'files' ? <FolderOpen size={14}/> : p.id === 'editor' ? <CodeXml size={14}/> : <ListTree size={14}/>}{p.title}
