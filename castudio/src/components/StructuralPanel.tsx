@@ -2,7 +2,7 @@ import {useEffect,useMemo,useState,useRef} from 'react';
 import {Activity,Box,LoaderCircle} from 'lucide-react';
 import {Empty,Step,Steps,type StepState} from './Steps';
 import {Numeric} from './Numeric';
-import {StageCard,StageRows} from './Stage';
+import {StageCard,StageRows,StageStatus} from './Stage';
 import {fileLabel} from './FilePanel';
 import type {Artifact} from '../../shared/types';
 import {SolidCaseEditor,SolidResult,initialSolidRows,type SolidRow} from './SolidStructural';
@@ -37,8 +37,9 @@ export function StructuralPanel({projectId,partName,files,initialSource,sourceRe
  const result=solidRun&&shown===3?run:undefined,summary=result?.state==='succeeded'?result.summary:undefined,stale=!!result&&!!source&&result.source!==source;
  const [badge,tone]=!result?['待计算',undefined] as const:result.state==='running'?['计算中','busy'] as const:result.state!=='succeeded'?[stateLabels[result.state]??result.state,'fail'] as const:stale?['旧版结果',undefined] as const:['已完成','pass'] as const;
  return <div className="structural-panel ui-stack">
- {active&&<StageCard icon={<Activity/>} title="仿真输出" badge={badge} tone={tone}><StageRows rows={[
-  ['模型',(result?.source??source).split('/').pop()||undefined],
+ {active&&<StageStatus tone={tone}>{badge}</StageStatus>}
+ {active&&result&&<StageCard icon={<Activity/>} title="仿真输出"><StageRows rows={[
+  ['模型',result.source.split('/').pop()],
   ['最大等效应力',summary&&`${(summary.maximum_von_mises_Pa/1e6).toFixed(2)} MPa`],
   ['最大位移',summary&&`${(summary.maximum_displacement_m*1000).toFixed(3)} mm`],
   ['安全系数',summary&&(summary.minimum_safety_factor!=null?summary.minimum_safety_factor.toFixed(2):'未填屈服强度'),summary?.minimum_safety_factor<1?'fail':undefined],

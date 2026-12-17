@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
+import { ruleLimit, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 
 const source = `import math
 SCALE = 3
@@ -36,4 +36,13 @@ test('writes values in place and reports the difference', () => {
   ]);
   assert.equal(withSourceValues(source, { thickness: 12 }), source);
   assert.throws(() => withSourceValues(source, { thickness: NaN }), /请输入数值/);
+});
+
+test('a written rule gives the limit for the current parameters and never a verdict', () => {
+  const parameters = [{ name: 'hole_diameter', label: '孔径', value: 10, unit: 'mm' }];
+  assert.deepEqual(ruleLimit('孔边距不小于 1.5 倍孔径', parameters), { subject: '孔边距', limit: '≥ 15 mm（1.5 × 10）' });
+  assert.deepEqual(ruleLimit('edge_distance >= 1.5 * hole_diameter', parameters), { subject: 'edge_distance', limit: '≥ 15 mm（1.5 × 10）' });
+  assert.deepEqual(ruleLimit('壁厚不超过 4 mm', parameters), { subject: '壁厚', limit: '≤ 4 mm' });
+  assert.equal(ruleLimit('孔边距不小于 1.5 倍板厚', parameters), null);
+  assert.equal(ruleLimit('四孔关于中心对称', parameters), null);
 });

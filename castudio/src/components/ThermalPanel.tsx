@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type MutableRefObject} from 'react';
 import {LoaderCircle,Thermometer} from 'lucide-react';
-import {StageCard,StageRows} from './Stage';
+import {StageCard,StageRows,StageStatus} from './Stage';
 import {request} from '../api';
 import type {Artifact} from '../../shared/types';
 import type {ThermalRun,ThermalConfig} from '../../shared/thermal';
@@ -19,6 +19,7 @@ const firstLine=(text:string)=>text.split('\n').find(line=>line.trim())||text;
 export function ThermalPanel({projectId,partName,files,currentModel,busy,changed,feedback,unsaved,active=true}:{projectId:string;partName:string;files:Artifact[];currentModel?:string;busy:boolean;changed:()=>Promise<void>;feedback:(text:string)=>void;unsaved?:MutableRefObject<boolean>;active?:boolean}){
   const [runs,setRuns]=useState<ThermalRun[]>([]),[selected,setSelected]=useState(''),[step,setStep]=useState(1);
   const [error,setError]=useState(''),[working,setWorking]=useState(false),[context,setContext]=useState<{source:string;config:ThermalConfig}|null>(null);
+  const [unavailable,setUnavailable]=useState(false);
   const seenRunning=useRef(''),initialPoll=useRef(true),editor=useRef<ThermalCaseHandle>(null),pose=useRef<ThermalPose|null>(null);
   const run=runs.find(row=>row.id===selected)||runs[0],computing=runs.some(row=>['queued','running'].includes(row.state)),base=`api/projects/${projectId}/thermal`;
   useEffect(()=>{
@@ -58,14 +59,15 @@ export function ThermalPanel({projectId,partName,files,currentModel,busy,changed
   const output=shown===4?run:undefined,figures=output&&summary;
   const [badge,tone]=!output?['待计算',undefined] as const:pending?['计算中','busy'] as const:output.state!=='succeeded'?[labels[output.state],'fail'] as const:output.stale?['旧版结果',undefined] as const:['已完成','pass'] as const;
   return <div className="thermal-panel ui-stack">
-    {active&&<StageCard icon={<Thermometer/>} title="热分析输出" badge={badge} tone={tone}><StageRows rows={[
-      ['分析',output&&(output.config.analysis_mode==='steady'?'稳态':`瞬态 ${String(output.config.duration_s??60)} s`)],
-      [output&&!output.result?'最新帧最高':'最高温度',figures&&`${figures.maximum_C.toFixed(2)} °C`],
-      [output&&!output.result?'最新帧最低':'最低温度',figures&&`${figures.minimum_C.toFixed(2)} °C`],
+    {active&&<StageStatus tone={unavailable&&!output?'fail':tone}>{unavailable&&!output?'环境不可用':badge}</StageStatus>}
+    {active&&output&&<StageCard icon={<Thermometer/>} title="热分析输出"><StageRows rows={[
+      ['分析',(output.config.analysis_mode==='steady'?'稳态':`瞬态 ${String(output.config.duration_s??60)} s`)],
+      [!output.result?'最新帧最高':'最高温度',figures&&`${figures.maximum_C.toFixed(2)} °C`],
+      [!output.result?'最新帧最低':'最低温度',figures&&`${figures.minimum_C.toFixed(2)} °C`],
     ]}/></StageCard>}
-    <Steps label="热仿真步骤">
+    <Steps label="热仿真步骤" only={unavailable&&!runs.length}>
       <ThermalCaseEditor ref={editor} projectId={projectId} partName={partName} files={files} currentModel={currentModel} visible={active} step={shown} onStep={setStep} busy={busy||computing} pose={pose} unsaved={unsaved} changed={changed}
-        onDraft={(source,config)=>setContext({source,config})} onRun={record=>{setSelected(record.id);setRuns(old=>[record,...old]);setStep(4);}}/>
+        onDraft={(source,config)=>setContext({source,config})} onRuntime={setUnavailable} onRun={record=>{setSelected(record.id);setRuns(old=>[record,...old]);setStep(4);}}/>
       <Step n={4} title="结果" state={shown===4?'current':!runs.length?'locked':shown>4&&run?.state==='succeeded'?'done':'open'} summary={!run?'运行热仿真后查看温度场':`${labels[run.state]}${summary?` · 最高 ${summary.maximum_C.toFixed(2)} °C`:''}`} onOpen={()=>setStep(4)}>
         {run&&<>
           <div className="ui-actions" role="status">{pending&&<LoaderCircle className="spin" size={14}/>}<span>{labels[run.state]}</span>{detail&&<span className="ui-hint">{detail}</span>}{pending&&<button className="text-button" disabled={working} onClick={()=>void act(async()=>{await request(base+'/'+run.id+'/cancel',send('POST',{}));setRuns(await request(base));})}>取消仿真</button>}</div>

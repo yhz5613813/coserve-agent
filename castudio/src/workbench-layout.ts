@@ -7,6 +7,10 @@ export type StageLayout = { card: boolean; drawer: Drawer | null };
 /** Work starts on the model with the studio card open. */
 export const initialLayout: StageLayout = { card: true, drawer: null };
 
+/** `wide` holds a drawer, 320 px of canvas and the studio card side by side; `medium` does so except with the wider parameter program. */
+export type StageRoom = 'narrow' | 'medium' | 'wide';
+export const stageRoom = (width: number): StageRoom => width < 1180 ? 'narrow' : width < 1420 ? 'medium' : 'wide';
+
 /** Applies a `panel` viewport command or the matching button. The viewer cannot be collapsed. */
 export function setPanel(layout: StageLayout, panel: ViewportPanel, open: boolean): StageLayout {
   switch (panel) {

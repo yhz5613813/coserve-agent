@@ -4,9 +4,9 @@ import { Check, ChevronRight } from 'lucide-react';
 /** `current` shows its body; `done` and `open` collapse to a one-line summary and can be reopened; `locked` shows why it is not available yet. */
 export type StepState = 'current' | 'done' | 'open' | 'locked';
 
-/** A page's primary path as an ordered list; only the current step is expanded. */
-export function Steps({ label, children }: { label: string; children: ReactNode }) {
-  return <ol className="ui-steps" aria-label={label}>{children}</ol>;
+/** A page's primary path as an ordered list; only the current step is expanded. `only` hides the steps that cannot be reached yet. */
+export function Steps({ label, only, children }: { label: string; only?: boolean; children: ReactNode }) {
+  return <ol className="ui-steps" data-only={only || undefined} aria-label={label}>{children}</ol>;
 }
 
 export function Step({ n, title, state, summary, onOpen, children }: { n: number; title: string; state: StepState; summary?: ReactNode; onOpen: () => void; children?: ReactNode }) {

@@ -2,9 +2,9 @@ import { createContext, useContext, type ReactNode, type RefObject } from 'react
 import { createPortal } from 'react-dom';
 import type { ViewportHandle } from './Viewport';
 
-/** What a panel needs to show its result on the model: the main viewport, the canvas layer above it, the column of small cards and the strip of key dimensions. */
-export type Stage = { view: RefObject<ViewportHandle | null>; layer: HTMLElement | null; cards: HTMLElement | null; values: HTMLElement | null };
-export const StageContext = createContext<Stage>({ view: { current: null }, layer: null, cards: null, values: null });
+/** What a panel needs to show its result on the model: the main viewport, the canvas layer above it, the column of small cards, the strip of key dimensions and the state in the studio card's header. */
+export type Stage = { view: RefObject<ViewportHandle | null>; layer: HTMLElement | null; cards: HTMLElement | null; values: HTMLElement | null; status: HTMLElement | null };
+export const StageContext = createContext<Stage>({ view: { current: null }, layer: null, cards: null, values: null, status: null });
 
 export type Tone = 'pass' | 'fail' | 'busy' | 'info';
 /** A small card beside the model with a title, an optional state and label/value rows. */
@@ -16,6 +16,11 @@ export function StageCard({ icon, title, badge, tone, aside, children }: { icon?
   </section>, cards);
 }
 
+/** State of the open analysis, beside its name in the studio card's header. */
+export function StageStatus({ tone, children }: { tone?: Tone; children: ReactNode }) {
+  const { status } = useContext(StageContext);
+  return status && createPortal(<span className="pi-badge" data-tone={tone}>{children}</span>, status);
+}
 /** Rows of a stage card; a row without a value shows a dash. */
 export function StageRows({ rows }: { rows: (readonly [label: string, value: ReactNode, tone?: Tone])[] }) {
   return <dl>{rows.map(([label, value, tone]) => <div key={label}><dt>{label}</dt><dd data-tone={tone}>{value ?? '–'}</dd></div>)}</dl>;

@@ -23,7 +23,8 @@ export type ThermalCaseHandle={reuse:(run:ThermalRun)=>void;rerun:()=>Promise<vo
  * `currentModel` is the part's current model resolved to a STEP/STL path when it has one (undefined when the part has no model): it is the case's model, also over a saved case, and a later change is followed; when it is not a thermal input the model stays unselected with a one-line reason.
  */
 type Props={projectId:string;partName:string;files:Artifact[];currentModel?:string;busy:boolean;visible:boolean;step:number;onStep:(step:number)=>void;pose:MutableRefObject<ThermalPose|null>;unsaved?:MutableRefObject<boolean>;
-  changed:()=>Promise<void>;onRun:(run:ThermalRun)=>void;onDraft:(source:string,config:ThermalConfig)=>void};
+  changed:()=>Promise<void>;onRun:(run:ThermalRun)=>void;onDraft:(source:string,config:ThermalConfig)=>void;
+  /** Whether the solver environment failed its check. */ onRuntime:(failed:boolean)=>void};
 
 /** One readable line for a failed runtime check; the raw interpreter output stays behind a disclosure. */
 const runtimeReason=(raw:string)=>/No module named|ModuleNotFoundError/.test(raw)?'所选 Python 解释器里没有安装 thermal-sim 包':/ENOENT|not found|No such file/i.test(raw)?'找不到所填的 Python 解释器':/绝对路径|设备/.test(raw)?raw:'环境检测未通过';
@@ -53,7 +54,7 @@ function legacyPatch(surface:ThermalSurface,faces:number[],row:Row):SurfacePatch
     width_m:dimensions.reduce((sum,value,i)=>sum+Math.abs(group.u_axis[i])*value,0),height_m:dimensions.reduce((sum,value,i)=>sum+Math.abs(group.v_axis[i])*value,0)};
 }
 
-export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function ThermalCaseEditor({projectId,partName,files,currentModel,busy,visible,step,onStep,pose,unsaved,changed,onRun,onDraft},ref){
+export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function ThermalCaseEditor({projectId,partName,files,currentModel,busy,visible,step,onStep,pose,unsaved,changed,onRun,onDraft,onRuntime},ref){
   const models=files.filter(file=>/\.(step|stp|stl)$/i.test(file.path)&&!file.path.startsWith('simulations/'));
   const latest=useRef({currentModel,models}),followed=useRef(currentModel);latest.current={currentModel,models};
   const pick=(saved?:string)=>{const {currentModel,models}=latest.current;return currentModel===undefined?saved||models[0]?.path||'':models.some(file=>file.path===currentModel)?currentModel:'';};
@@ -63,6 +64,8 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
   const [loaded,setLoaded]=useState(false),[saved,setSaved]=useState(''),[error,setError]=useState(''),[working,setWorking]=useState(false);
   const [inspection,setInspection]=useState<ThermalInspection|null>(null),[surface,setSurface]=useState<ThermalSurface|null>(null);
   const [catalog,setCatalog]=useState<ThermalCatalog|null>(null),[executable,setExecutable]=useState(''),[runtimeMessage,setRuntimeMessage]=useState(''),[runtimeError,setRuntimeError]=useState('');
+  const failed=!!runtimeError;
+  useEffect(()=>{onRuntime(failed);},[failed,onRuntime]);
   const [selected,setSelected]=useState(''),[mode,setMode]=useState<ThermalSelection['kind']>('rectangle'),[tool,setTool]=useState<'orbit'|'place'>('orbit');
   const [resolving,setResolving]=useState(false),[selectionError,setSelectionError]=useState(''),[preview,setPreview]=useState<ThermalSelection|null>(null);
   const [raw,setRaw]=useState(JSON.stringify(initial,null,2)),[rawError,setRawError]=useState(''),rawEditing=useRef(false);

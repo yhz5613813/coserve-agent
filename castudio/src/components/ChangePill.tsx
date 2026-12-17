@@ -15,7 +15,7 @@ export function editValue(edit: ParameterEdit, morph: number | null) {
 export function ChangePill({ text, edits = [], done, children }: { text: string; edits?: ParameterEdit[]; done?: boolean; children?: ReactNode }) {
   const morph = useMorph();
   return <div className="stage-pill" role="status" data-tone={done ? 'pass' : 'busy'}>{done ? <CircleCheck/> : <LoaderCircle className="spin"/>}
-    <span>{text}{edits.slice(0, 2).map(edit => <span key={edit.name}>{edit.label}<b>{!done && morph !== null ? editValue(edit, morph).text : `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${shorten(edit.to)}`}</b></span>)}{edits.length > 2 && `等 ${edits.length} 项`}</span>
+    <span>{text}{edits.slice(0, 2).map(edit => <span key={edit.name}>{edit.label}<b>{!done && morph !== null ? editValue(edit, morph).text : `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${shorten(edit.to)}`}{edit.unit && ` ${edit.unit}`}</b></span>)}{edits.length > 2 && `等 ${edits.length} 项`}</span>
     {children}
   </div>;
 }

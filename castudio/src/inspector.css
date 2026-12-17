@@ -5,11 +5,11 @@
 .part-inspector summary{cursor:pointer;list-style:none}
 .part-inspector summary::-webkit-details-marker{display:none}
 
-.pi-section+.pi-section{border-top:1px solid var(--wb-line)}
-.pi-section>summary{display:flex;align-items:center;gap:12px;height:48px;padding:0 16px}
+:is(.pi-section,[data-section])+:is(.pi-section,[data-section]){border-top:1px solid var(--wb-line)}
+.pi-section>summary{display:flex;align-items:center;gap:12px;height:42px;padding:0 16px}
 .pi-section>summary:hover{background:var(--embed-hover,var(--hover))}
 .studio .pi-section>summary>strong{flex:1;min-width:0;font-size:15px;font-weight:600}
-.pi-count{color:var(--wb-muted);font-size:13px;white-space:nowrap}
+.pi-count{color:var(--pi-tone,var(--wb-muted));font-size:13px;white-space:nowrap}
 .pi-section[open]>summary{border-bottom:1px solid var(--wb-line)}
 .pi-body{padding:8px 8px 10px}
 .pi-body>p,.pi-body>nav{padding:4px 8px}
@@ -69,23 +69,27 @@
 .pi-subhead~.pi-row{padding-left:22px}
 
 /* Parameter sliders. */
-.pc{display:flex;flex-direction:column;gap:12px;padding:6px 8px}
+.pc{display:flex;flex-direction:column;gap:8px;padding:0 8px}
 .part-inspector .pc .pi-note{margin:0;align-items:center}
-.pc-row{display:flex;flex-direction:column;gap:5px}
-.studio.embedded-workspace .pc-row>input[type=range]{appearance:none;width:100%;height:18px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
-.pc-row>input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:linear-gradient(90deg,var(--wb-text) var(--fill),var(--wb-line) var(--fill))}
-.pc-row>input[type=range]::-webkit-slider-thumb{appearance:none;width:17px;height:17px;margin-top:-6px;border-radius:50%;background:var(--embed-bg);border:1px solid color-mix(in srgb,var(--wb-text) 28%,var(--wb-line));box-shadow:0 1px 4px #00000029}
+.part-inspector .pc-bar{position:sticky;bottom:0;z-index:1;align-items:center;min-height:44px;margin:0 -8px;padding:0 8px;background:var(--card)}
+.pc-row{display:flex;flex-direction:column}
+.pc-row>label{order:-1;margin-bottom:-6px}
+.studio.embedded-workspace .pc-row>input[type=range]{appearance:none;width:100%;height:28px;margin:0;padding:0;border:0;background:transparent;cursor:pointer}
+.pc-row>input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--wb-text) var(--fill),var(--wb-line) var(--fill))}
+.pc-row>input[type=range]::-webkit-slider-thumb{appearance:none;width:17px;height:17px;margin-top:-7px;border-radius:50%;background:var(--embed-bg);border:1px solid color-mix(in srgb,var(--wb-text) 28%,var(--wb-line));box-shadow:0 1px 4px #00000029}
 [data-theme=dark] .pc-row>input[type=range]::-webkit-slider-thumb{background:var(--embed-text)}
-.pc-row>input[type=range]::-moz-range-track{height:5px;border-radius:3px;background:linear-gradient(90deg,var(--wb-text) var(--fill),var(--wb-line) var(--fill))}
+.pc-row>input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--wb-text) var(--fill),var(--wb-line) var(--fill))}
 .pc-row>input[type=range]:disabled{opacity:.5;cursor:default}
 .studio .pc-row>label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--wb-text)}
 .pc-row>label>span{flex:1;min-width:0}
+.pc-error{color:var(--pi-fail)!important}
 .pc-row em{color:var(--pi-busy);font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;order:3}
 .pc-row label:has(em)>small{order:4}
 .pc-row[data-state=busy]>input[type=range]::-webkit-slider-runnable-track{background:linear-gradient(90deg,var(--pi-busy) var(--fill),color-mix(in srgb,var(--pi-busy) 35%,var(--embed-bg)) var(--fill) max(var(--fill),var(--target)),var(--wb-line) max(var(--fill),var(--target)))}
 .pc-row s{color:var(--wb-muted);font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .studio.embedded-workspace .pc-row input[type=number]{width:82px;height:30px;padding:0 8px;border-color:transparent;background:transparent;text-align:right;font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;appearance:textfield}
 .studio.embedded-workspace .pc-row input[type=number]:is(:hover,:focus):enabled{border-color:var(--wb-line);background:var(--embed-bg)}
+.studio.embedded-workspace .pc-row input[aria-invalid]{border-color:var(--pi-fail)!important;color:var(--pi-fail)}
 .pc-row input::-webkit-inner-spin-button{display:none}
 .pc-row input:disabled{opacity:1}
 .pc-row[data-state=edited]{--wb-text:var(--pi-info)}

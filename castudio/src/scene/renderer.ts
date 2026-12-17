@@ -12,6 +12,11 @@ import { metricInput } from './metric-input';
 import { measureInWorker } from './measure';
 import type { ViewportState } from '../../shared/viewport';
 
+/** View direction, distance relative to a fitted view and target relative to the model centre in model radii. */
+export type Stance = { direction: [number, number, number]; zoom: number; pan: [number, number, number] };
+/** Camera distance per model radius that fits the model into the 34° view. */
+const fitDistance = 1.04 / Math.sin(THREE.MathUtils.degToRad(17));
+
 export type MeshInfo = { id: string; name: string; triangles: number; visible: boolean; group?: string; faceCount?: number; units?: 'mm' };
 export type Selection = { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
 export type ViewOptions = { edges: boolean; grid: boolean; ortho: boolean; section: number; explode: number; mode: 'component' | 'face' };
@@ -43,6 +48,9 @@ export class CadRenderer {
   private morph?: { began: number; zoom: number; time: number; rows: { attribute: THREE.BufferAttribute; from: Float32Array; to: Float32Array }[] };
   private following = false;
   private scale = 0;
+  private offset = { x: 0, y: 0 };
+  /** Running move to the area the cards leave free. */
+  private glide?: { began: number; done: number; zoom: number; from: { x: number; y: number }; to: { x: number; y: number } };
   private edgeColor = '#24313b';
   private options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
   /** Apply host presentation without reloading geometry or changing the camera. */
@@ -74,6 +82,7 @@ export class CadRenderer {
       if (this.disposed) return;
       this.controls.update();
       if (this.morph) this.stepMorph((performance.now() - this.morph.began) / 1500);
+      if (this.glide) this.stepGlide((performance.now() - this.glide.began) / 220);
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
       }
@@ -185,19 +194,42 @@ export class CadRenderer {
     const box = new THREE.Box3().setFromObject(this.field), tolerance = box.getSize(new THREE.Vector3()).length() * 0.1;
     if (this.bounds.isEmpty() || box.min.distanceTo(this.bounds.min) > tolerance || box.max.distanceTo(this.bounds.max) > tolerance) { this.grid.frame(box); this.fit(); }
   }
-  /** Redraws, keeping the model centred and as large relative to the area the cards leave free. */
+  /** Moves the model to the middle of the area the cards leave free, as large relative to that area as before. */
   refresh() {
-    const { scale } = coveredArea(this.host), target = this.controls.target;
-    if (this.scale && Math.abs(scale / this.scale - 1) > 0.01) {
-      this.camera.position.sub(target).multiplyScalar(scale / this.scale).add(target);
-      if (this.camera instanceof THREE.OrthographicCamera) this.camera.zoom *= this.scale / scale;
-      this.scale = scale; this.controls.update();
-    }
-    this.resize();
+    if (this.glide) this.stepGlide(1);
+    const { left, right, bottom, scale } = coveredArea(this.host), to = { x: (right - left) / 2, y: bottom / 2 }, zoom = this.scale ? scale / this.scale : 1;
+    this.scale = scale;
+    if (Math.abs(zoom - 1) < 0.01 && Math.abs(to.x - this.offset.x) + Math.abs(to.y - this.offset.y) < 1) return;
+    this.glide = { began: performance.now(), done: 0, zoom, from: this.offset, to };
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) this.stepGlide(1);
+  }
+  private stepGlide(time: number) {
+    const { done, zoom, from, to } = this.glide!, t = time >= 1 ? 1 : 1 - (1 - time) ** 3, step = zoom ** (t - done), target = this.controls.target;
+    this.glide!.done = t;
+    this.camera.position.sub(target).multiplyScalar(step).add(target);
+    if (this.camera instanceof THREE.OrthographicCamera) this.camera.zoom /= step;
+    this.offset = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+    if (t === 1) this.glide = undefined;
+    this.applyOffset(); this.controls.update();
+  }
+  private applyOffset() {
+    const width = Math.max(this.host.clientWidth, 1), height = Math.max(this.host.clientHeight, 1);
+    this.camera.setViewOffset(width, height, this.offset.x, this.offset.y, width, height);
+    this.camera.updateProjectionMatrix(); this.needsRender = true;
+  }
+  /** Overall size of the model in mm, or null without one. */
+  size(): [number, number, number] | null { return this.bounds.isEmpty() ? null : this.bounds.getSize(new THREE.Vector3()).toArray(); }
+  /** The view relative to the model, so it can be applied to a model of another size. */
+  stance(): Stance | null {
+    if (this.bounds.isEmpty() || !this.scale) return null;
+    if (this.glide) this.stepGlide(1);
+    const away = this.camera.position.clone().sub(this.controls.target), radius = this.bounds.getSize(new THREE.Vector3()).length() / 2;
+    const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / this.camera.zoom : away.length() / (radius * this.scale * fitDistance);
+    return { direction: away.normalize().toArray(), zoom, pan: this.controls.target.clone().sub(this.bounds.getCenter(new THREE.Vector3())).divideScalar(radius).toArray() };
   }
   /** Takes over the view direction, distance and centre of another renderer. */
   look(other: CadRenderer) {
-    this.following = true;
+    this.following = true; if (this.glide) this.glide.zoom = 1;
     this.camera.position.copy(other.camera.position); this.controls.target.copy(other.controls.target); this.camera.zoom = other.camera.zoom; this.scale = other.scale;
     this.camera.near = other.camera.near; this.camera.far = other.camera.far;
     this.camera.updateProjectionMatrix(); this.controls.update(); this.needsRender = true; this.following = false;
@@ -250,17 +282,17 @@ export class CadRenderer {
     this.clearHighlight(); this.onPick(null); this.resize();
   }
   setVisible(id: string, visible: boolean) { const m = this.meshes.find(m => m.uuid === id); if (m) m.visible = visible; this.needsRender = true; this.select(null); }
-  fit(view: 'iso' | 'top' | 'front' | 'right' = 'iso') {
+  fit(view: 'iso' | 'top' | 'front' | 'right' | Stance = 'iso') {
+    this.glide = undefined;
     const box = new THREE.Box3().setFromObject(this.field.children.length ? this.field : this.model); if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
     const { width, height, left, right, bottom, scale } = coveredArea(this.host), aspect = width / height; this.scale = scale;
-    const radius = size.length() * 0.5, distance = radius / Math.sin(THREE.MathUtils.degToRad(17)) * scale * 1.04;
-    const direction = view === 'top' ? new THREE.Vector3(0.001, 0, 1) : view === 'front' ? new THREE.Vector3(0, -1, 0.001) : view === 'right' ? new THREE.Vector3(1, 0, 0.001) : new THREE.Vector3(0.8, -1.25, 0.95);
+    const radius = size.length() * 0.5, stance = typeof view === 'object' ? view : undefined, zoom = stance?.zoom ?? 1, distance = radius * scale * fitDistance * zoom;
+    if (stance) center.addScaledVector(new THREE.Vector3(...stance.pan), radius);
+    const direction = stance ? new THREE.Vector3(...stance.direction) : view === 'top' ? new THREE.Vector3(0, -0.001, 1) : view === 'front' ? new THREE.Vector3(0, -1, 0.001) : view === 'right' ? new THREE.Vector3(1, 0, 0.001) : new THREE.Vector3(0.8, -1.25, 0.95);
     this.camera.position.copy(center).addScaledVector(direction.normalize(), distance); this.camera.near = Math.max(0.001, distance / 10000); this.camera.far = distance * 100;
-    if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * scale * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1; }
-    this.camera.setViewOffset(width, height, (right - left) / 2, bottom / 2, width, height);
-    this.needsRender = true;
-    this.camera.updateProjectionMatrix(); this.controls.target.copy(center); this.controls.update();
+    if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * scale * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1 / zoom; }
+    this.offset = { x: (right - left) / 2, y: bottom / 2 }; this.applyOffset(); this.controls.target.copy(center); this.controls.update();
   }
   snapshot() { this.settle(); this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
   /** Mesh export of the visible parts in studio coordinates (Z-up, mm) at their unexploded placement; GLB is rotated back to glTF Y-up. Edges, section and highlights are not exported. */
@@ -295,9 +327,7 @@ export class CadRenderer {
     const width = Math.max(this.host.clientWidth, 1), height = Math.max(this.host.clientHeight, 1); this.renderer.setSize(width, height);
     if (this.camera instanceof THREE.PerspectiveCamera) this.camera.aspect = width / height;
     else { const half = (this.camera.top - this.camera.bottom) / 2; this.camera.left = -half * width / height; this.camera.right = half * width / height; }
-    const { left, right, bottom } = coveredArea(this.host);
-    this.camera.setViewOffset(width, height, (right - left) / 2, bottom / 2, width, height);
-    this.camera.updateProjectionMatrix();
+    this.applyOffset(); this.refresh();
   }
   clearModel() { this.settle(); this.disposeModel(); this.onPick(null); this.bounds.makeEmpty(); this.renderer.clippingPlanes = []; this.needsRender = true; }
   private disposeGroup(group: THREE.Group) {

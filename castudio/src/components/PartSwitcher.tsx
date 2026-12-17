@@ -12,6 +12,8 @@ export function PartSwitcher({ parts, current, onSwitch, onCreate, onRename, onD
   const [naming, setNaming] = useState(false), [name, setName] = useState(''), [creating, setCreating] = useState(false);
   const [mode, setMode] = useState<'rename' | 'delete' | null>(null), [draft, setDraft] = useState(''), [working, setWorking] = useState(false), [error, setError] = useState('');
   const part = parts.find(p => p.slug === current), isDefault = current === 'default';
+  // A few parts sit side by side and switch with one click; more of them are listed in the menu.
+  const side = parts.length > 1 && parts.length < 4 ? parts : [];
   const cancel = () => { setName(''); setNaming(false); };
   const submit = async () => { if (!name.trim() || creating) return; setCreating(true); try { if (await onCreate(name.trim())) cancel(); } finally { setCreating(false); } };
   const open = (next: 'rename' | 'delete') => { setDraft(part?.name ?? ''); setError(''); setMode(next); };
@@ -33,7 +35,8 @@ export function PartSwitcher({ parts, current, onSwitch, onCreate, onRename, onD
         <button className="button danger" disabled={working} onClick={() => void run(() => onDelete(current))}>删除零件</button>
         <button className="button" autoFocus disabled={working} onClick={close}>取消</button>
         {error && <span className="part-error" role="alert">{error}</span>}</>
-      : <Popover label="零件" className="part-picker" width={290} icon={<><Box/><strong>{part?.name ?? current}</strong><ChevronDown/></>}>
+      : <>{side.map(item => <button key={item.slug} className="part-tab" aria-pressed={item.slug === current} title={[item.name, partStatusText(item)].filter(Boolean).join(' · ')} onClick={() => onSwitch(item.slug)}>{item.slug === current && <Check/>}<span>{item.name}</span></button>)}
+        <Popover label={side.length ? '零件菜单' : '零件'} className="part-picker" width={290} icon={<>{!side.length && <><Box/><strong>{part?.name ?? current}</strong></>}<ChevronDown/></>}>
           {parts.map(item => <PopoverItem key={item.partId ?? item.id} icon={<Box/>} label={item.name} hint={partStatusText(item) || undefined}
             checked={item.slug === current} onSelect={() => onSwitch(item.slug)}/>)}
           <hr/>
@@ -43,6 +46,6 @@ export function PartSwitcher({ parts, current, onSwitch, onCreate, onRename, onD
           {!isDefault && <><hr/>
             <PopoverItem icon={<Pencil/>} label="重命名" onSelect={() => open('rename')}/>
             <PopoverItem icon={<Trash2/>} label="删除零件" onSelect={() => open('delete')}/></>}
-        </Popover>}
+        </Popover></>}
   </div>;
 }

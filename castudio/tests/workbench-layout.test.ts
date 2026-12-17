@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
+import { stageRoom, initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
 
 test('work starts on the model with the studio card open and no drawer', () => {
   assert.deepEqual(initialLayout, { card: true, drawer: null });
@@ -25,4 +25,10 @@ test('sourceLinkFor reads only server-written provenance', () => {
   assert.equal(sourceLinkFor('parametric/exports/r2/plate.step', files), null);
   assert.equal(sourceLinkFor('builds/zzz/out.step', files), null);
   assert.equal(sourceLinkFor(undefined, files), null);
+});
+
+test('a drawer and the card share the canvas only when 320 px stay free between them', () => {
+  assert.equal(stageRoom(1179), 'narrow');
+  assert.equal(stageRoom(1180), 'medium');
+  assert.equal(stageRoom(1420), 'wide');
 });

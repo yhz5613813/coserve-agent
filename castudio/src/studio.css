@@ -3,7 +3,7 @@
 .studio{
   --wb-line:var(--embed-border);--wb-head:var(--embed-panel);--wb-muted:var(--embed-muted);--wb-text:var(--embed-text);
   --pi-pass:#1d8a4e;--pi-fail:#c23a2c;--pi-busy:#6b3fc4;--pi-info:#2a639b;
-  --card:var(--embed-bg);--card-shadow:0 1px 2px #1521340a,0 6px 22px #15213414;--gap:14px;--card-width:340px;--drawer-width:0px
+  --card:var(--embed-bg);--card-shadow:0 1px 2px #1521340a,0 6px 22px #15213414;--gap:14px;--card-width:350px;--drawer-width:0px
 }
 .studio[data-theme=dark]{--pi-pass:#63cf93;--pi-fail:#f0877a;--pi-busy:#b89bf5;--pi-info:#8dbdea;--card-shadow:0 1px 2px #0006,0 8px 26px #00000059}
 [data-tone=pass]{--pi-tone:var(--pi-pass)}
@@ -34,17 +34,20 @@
 .studio-card{right:var(--gap);width:min(var(--card-width),calc(100% - 2*var(--gap)));max-height:calc(100% - var(--gap) - 122px)}
 .studio-card:not([data-open]){width:auto}
 .studio-card:has(.structural-panel,.thermal-panel){--card-width:380px}
-.studio-drawer{left:var(--gap);bottom:var(--gap);width:var(--drawer-width)}
+.studio-drawer{left:var(--gap);bottom:74px;width:var(--drawer-width)}
 .studio-drawer[hidden],.studio-card-body[hidden],.studio [hidden]{display:none!important}
 .studio-stage[data-drawer]{--drawer-width:min(440px,calc(100cqw - 2*14px))}
 .studio-stage[data-drawer=parametric]{--drawer-width:min(680px,56cqw)}
-:is(.studio-card,.studio-drawer)>header{display:flex;align-items:center;gap:4px;flex-shrink:0;height:50px;padding:0 10px}
+:is(.studio-card,.studio-drawer)>header{display:flex;align-items:center;gap:4px;flex-shrink:0;height:54px;padding:0 10px}
 :is(.studio-card[data-open],.studio-drawer)>header{border-bottom:1px solid var(--wb-line)}
 .studio :is(.studio-card,.studio-drawer)>header>strong{padding:0 6px;font-size:15px;font-weight:600;white-space:nowrap}
-.studio-card>header>strong{flex:1}
+.studio-card>header{gap:0}
+.studio-card>header>strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.studio-card>header>strong>small{display:block;overflow:hidden;text-overflow:ellipsis;font:500 13px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--wb-muted)}
+.card-status{margin-right:4px}
 .studio-drawer>header>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wb-muted);font-size:13px}
-.studio .studio-card .icon-button[aria-pressed=true]{background:var(--embed-active);color:var(--wb-text)}
-.studio.embedded-workspace :is(.icon-button,.tool-button){width:34px;min-width:34px;height:34px;border-radius:9px}
+.studio :is(.studio-card,.studio-drawer) .icon-button[aria-pressed=true]{background:var(--embed-active);color:var(--wb-text)}
+.studio.embedded-workspace :is(.icon-button,.tool-button){position:relative;width:36px;min-width:36px;height:36px;border-radius:9px}
 .studio.embedded-workspace :is(.icon-button,.tool-button,.part-picker,.stage-card,.stage-pill,.ui-menu-item) svg{width:18px;height:18px;stroke-width:1.75}
 .studio.embedded-workspace :is(.button,.text-button) svg{width:16px;height:16px}
 .studio.embedded-workspace :is(.button,.text-button){height:32px;min-height:32px;padding:0 11px;border-radius:8px;font-size:13px}
@@ -56,10 +59,14 @@
 .studio.embedded-workspace .ui-menu-item{min-height:34px;font-size:14px;border-radius:8px}
 .studio .ui-popover{padding:6px;border-radius:12px;background:var(--card);box-shadow:var(--card-shadow)}
 
+/* The name of an icon button shows on keyboard focus as it does on hover. */
+.studio :is(.icon-button,.tool-button):focus-visible:after{content:attr(aria-label);position:absolute;z-index:20;top:calc(100% + 7px);right:0;padding:4px 9px;border-radius:7px;background:var(--wb-text);color:var(--card);font-size:12px;line-height:1.5;white-space:nowrap;pointer-events:none}
+.studio .stage-tools .tool-button:focus-visible:after{top:auto;bottom:calc(100% + 11px);right:auto;left:50%;translate:-50% 0}
+
 /* Part menu and the cards that explain what is selected or computed. */
 .stage-side{position:absolute;z-index:5;top:var(--gap);left:var(--gap);width:min(286px,calc(100% - 2*var(--gap)));max-height:calc(100% - 100px);display:flex;flex-direction:column;align-items:flex-start;gap:10px;pointer-events:none}
 .stage-side>*{pointer-events:auto}
-.studio-stage[data-drawer] .stage-side{left:calc(var(--drawer-width) + 2*var(--gap))}
+.studio-stage[data-drawer] .stage-side{left:calc(var(--drawer-width) + 2*var(--gap));width:min(286px,calc(100% - var(--drawer-width) - 3*var(--gap)))}
 .stage-cards{display:flex;flex-direction:column;gap:10px;width:100%;min-height:0;overflow-y:auto;border-radius:14px}
 .stage-cards{scrollbar-width:none}
 .stage-cards:empty{display:none}
@@ -74,6 +81,7 @@
 .stage-card dd{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere;font:500 14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--pi-tone,var(--wb-text))}
 .stage-card>p{margin:2px 0;font-size:13px;line-height:1.5;color:var(--wb-muted);overflow-wrap:anywhere}
 .stage-card>.button{align-self:flex-start;margin-top:4px}
+.studio.embedded-workspace .stage-card>.text-button{align-self:flex-start;margin:2px -9px -4px;padding:0 9px}
 .stage-card>input[type=range]{width:100%;margin:8px 0 2px}
 .studio .stage-face{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--wb-muted)}
 .studio.embedded-workspace .stage-face input{width:72px;margin-left:auto;text-align:right}
@@ -82,9 +90,15 @@
 .stage-scale>i{flex-basis:100%;height:14px;border-radius:5px;background:linear-gradient(90deg,#000080,#00f 12.5%,#0080ff 25%,#0ff 37.5%,#80ff80 50%,#ff0 62.5%,#ff8000 75%,#f00 87.5%,#800000);mask:repeating-linear-gradient(90deg,#000 0 calc(100%/18 - 1px),#0009 calc(100%/18 - 1px) calc(100%/18))}
 .studio-note{margin:0;padding:10px 14px;border-radius:12px;background:var(--card);color:var(--wb-muted)}
 .studio-note[role=alert]{color:var(--pi-fail)}
-.part-switcher{display:flex;align-items:center;gap:4px;max-width:100%;padding:5px;color:var(--wb-muted)}
+.part-switcher{display:flex;align-items:center;gap:4px;max-width:calc(100cqw - 2*var(--gap));padding:5px;color:var(--wb-muted)}
 .studio .part-picker{display:flex;align-items:center;gap:9px;max-width:100%;height:36px;padding:0 10px;border-radius:10px}
 .part-picker:is(:hover,.selected){background:var(--embed-hover)}
+.studio .part-tab{display:flex;align-items:center;justify-content:center;gap:7px;min-width:80px;height:36px;padding:0 12px;border-radius:10px;color:var(--wb-muted);font-size:14px;font-weight:500}
+.studio .part-tab:hover{background:var(--embed-hover)}
+.studio .part-tab[aria-pressed=true]{background:var(--embed-active);color:var(--wb-text);font-weight:600}
+.part-tab>svg{flex-shrink:0;width:16px;height:16px}
+.part-tab>span{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.studio .part-tab~.ui-popover-anchor .part-picker{padding:0 8px}
 .part-picker svg{flex-shrink:0;color:var(--wb-muted)}
 .studio .part-picker strong{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:600}
 .studio.embedded-workspace .part-switcher input{flex:1;width:170px;height:34px;font-size:14px}
@@ -94,8 +108,10 @@
 /* Foot of the canvas: main dimensions, live progress and the view tools. */
 /* Values, tools and axis widget in three columns: the outer two are equal, so the tools sit in the middle. */
 .stage-foot{position:absolute;z-index:4;inset:auto var(--gap) var(--gap);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:12px;pointer-events:none}
+:is(.stage-foot,.stage-side):has(.ui-popover){z-index:8}
 .stage-foot :is(.stage-tools,.stage-pill,.stage-values){pointer-events:auto}
-.studio-stage[data-drawer] .stage-foot{left:calc(var(--drawer-width) + 2*var(--gap))}
+/* Above a drawer's lower edge a message keeps to the free canvas. */
+.studio-stage[data-drawer] .stage-pill{translate:calc(var(--drawer-width)/2) 0}
 .stage-values{display:flex;justify-self:start;max-width:100%;min-width:0;height:46px;overflow:hidden}
 .stage-values:empty{display:none}
 .stage-values>span{display:flex;align-items:center;gap:9px;padding:0 14px;white-space:nowrap;color:var(--wb-muted);transition:color 200ms}
@@ -114,6 +130,8 @@
 .stage-pill b{margin-left:7px;font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .stage-pill>button:not(.icon-button){padding:4px 10px;margin-right:-8px;border-radius:14px;background:var(--embed-active);font-size:13px;white-space:nowrap}
 .studio-stage .viewport-notice{top:auto;bottom:126px;left:50%;translate:-50% 0;transform:none;width:max-content;max-width:80%;padding:8px 16px;border-radius:20px;background:var(--card);box-shadow:var(--card-shadow);font-size:14px}
+/* A replacement of the model on screen is already reported by the pill. */
+.studio-stage:has(.stage-pill[data-tone=busy]) .viewport-notice{display:none}
 .studio-stage .axis-widget{right:var(--gap);bottom:var(--gap);transform:scale(1.25);transform-origin:100% 100%}
 .axis-widget button{font-size:12px}
 .axis-widget .axis-x{background:#f3d4cf;color:#a33a2a!important}
@@ -143,27 +161,26 @@ a.artifact-name{text-decoration:none;color:inherit}
 /* Less room: dimensions move above the tools, then card and drawer become sheets above the axis widget. */
 @container stage (max-width:1180px){
   .stage-values{position:absolute;left:0;bottom:58px}
-  .stage-foot:has(.stage-pill) .stage-values{display:none}
+  :is(.stage-foot:has(.stage-pill),.studio-stage:is([data-drawer],[data-compare])) .stage-values{display:none}
 }
 @container stage (max-width:760px){
   .studio-card{top:auto;left:var(--gap);bottom:122px;width:auto;max-height:46%}
   .studio-card:not([data-open]){left:auto;top:var(--gap);bottom:auto}
   .studio-drawer{top:var(--gap);bottom:122px;width:auto;right:var(--gap)}
-  .studio-stage:is([data-drawer],[data-compare]) :is(.stage-side,.studio-card[data-open]){display:none}
-  .studio-card[data-open]>header{height:46px}
+  .studio-stage[data-drawer] :is(.stage-side,.studio-card),.studio-stage[data-compare] :is(.stage-side,.studio-card[data-open]){display:none}
   .stage-side{max-height:calc(54% - 140px);overflow-y:auto}
   .stage-values{display:none}
-  .studio-stage[data-drawer] .stage-foot{left:var(--gap)}
-  .stage-tools .tool-button>span{display:none}
-  .studio.embedded-workspace .stage-tools .tool-button:has(>span){width:34px;padding:0}
-  .studio.embedded-workspace .thermal-stage .tool-button>span{display:inline}
-  .studio.embedded-workspace .thermal-stage .stage-tools .tool-button{width:auto;padding:0 8px}
+  .studio-stage[data-drawer] .stage-pill{translate:none}
   .studio-stage .compare{flex-direction:column}
   .studio-stage .compare .viewport+.viewport{border-left:0;border-top:1px solid var(--wb-line)}
 }
-@container stage (max-width:470px){
-  .stage-foot{display:flex;justify-content:center;right:120px}
-  .thermal-stage>.stage-tools{left:calc(50% - 53px)}
+@container stage (max-width:640px){
+  .stage-foot{display:flex;justify-content:center;right:126px}
+  .thermal-stage>.stage-tools{left:calc(50% - 56px)}
+}
+@container stage (max-width:520px){
+  .studio.embedded-workspace .stage-foot .tool-button>span{display:none}
+  .studio.embedded-workspace .stage-foot .stage-tools .tool-button:has(>span){width:36px;padding:0}
 }
 @keyframes studio-reveal{from{opacity:0;translate:0 6px}to{opacity:1;translate:0 0}}
 @media(prefers-reduced-motion:no-preference){
@@ -176,6 +193,7 @@ a.artifact-name{text-decoration:none;color:inherit}
 .studio.embedded-workspace .studio-card .workspace-content{padding:0}
 .studio-card :is(.assembly-panel,.structural-panel>.form-error,.thermal-panel>.form-error){margin:12px 14px}
 .studio-card .ui-steps{gap:0}
+.ui-steps[data-only]>.locked{display:none}
 .studio-card .ui-step,.studio-card .ui-step.current{border:0;border-radius:0;background:none}
 .studio-card .ui-step+.ui-step{border-top:1px solid var(--wb-line)}
 .studio .studio-card .ui-step-head{min-height:48px;padding:0 16px;gap:11px;font-size:14px}

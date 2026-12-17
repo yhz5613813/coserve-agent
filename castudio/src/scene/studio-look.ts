@@ -43,7 +43,7 @@ export class StudioGrid extends THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMate
           return max(line.x, line.y);
         }
         void main(){
-          float fade = 1.0 - smoothstep(0.12, 1.0, distance(vGround, uCenter) / uRadius);
+          float far = distance(vGround, uCenter) / uRadius, fade = mix(1.0, 0.2, smoothstep(0.08, 0.5, far)) * (1.0 - smoothstep(0.6, 1.0, far));
           gl_FragColor = vec4(uInk, max(lines(uCell) * 0.36, lines(uCell * 5.0) * 0.6) * fade * uStrength);
           #include <colorspace_fragment>
         }`,
@@ -52,7 +52,7 @@ export class StudioGrid extends THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMate
   }
   setInk(dark: boolean) {
     this.material.uniforms.uInk.value.set(dark ? '#8e979e' : '#a9b2b7');
-    this.material.uniforms.uStrength.value = dark ? 0.42 : 0.85;
+    this.material.uniforms.uStrength.value = dark ? 0.42 : 0.36;
   }
   /** Places the grid just below `box`; the cell is the 1-2-5 step that gives a model about twenty small cells. */
   frame(box: THREE.Box3) {

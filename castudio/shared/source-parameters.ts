@@ -53,3 +53,18 @@ export function parameterEdits(before: string, after: string): ParameterEdit[] {
   return sourceParameters(after).filter(p => old.get(p.name) !== p.value)
     .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }) }));
 }
+
+/**
+ * A written rule such as `孔边距不小于 1.5 倍孔径` split into what it is about and the limit it sets, worked out from the current parameters.
+ * Returns null when the text names no limit this can read; it never says whether the rule holds.
+ */
+export function ruleLimit(text: string, parameters: Pick<SourceParameter, 'name' | 'label' | 'value' | 'unit'>[]): { subject: string; limit: string } | null {
+  const match = /^(.*?)(不小于|不低于|至少为?|大于等于|>=|≥|不大于|不超过|至多为?|小于等于|<=|≤)\s*(\d+(?:\.\d+)?)\s*(.*)$/.exec(text.trim());
+  if (!match || !match[1].trim()) return null;
+  const [, subject, word, number, rest] = match, sign = /不小于|不低于|至少|大于|>|≥/.test(word) ? '≥' : '≤';
+  const factor = /^(?:倍|[*×])\s*(.+)$/.exec(rest);
+  if (!factor) return /^(mm|°|度|毫米)$/.test(rest) ? { subject: subject.trim(), limit: `${sign} ${number} ${rest}` } : null;
+  const base = parameters.find(p => p.label === factor[1].trim() || p.name === factor[1].trim());
+  if (!base) return null;
+  return { subject: subject.trim(), limit: `${sign} ${Number((Number(number) * base.value).toPrecision(6))}${base.unit ? ` ${base.unit}` : ''}（${number} × ${base.value}）` };
+}

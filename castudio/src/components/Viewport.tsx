@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertCircle, Box, LoaderCircle } from 'lucide-react';
-import { CadRenderer, type MeshInfo, type Selection, type ViewOptions } from '../scene/renderer';
+import { CadRenderer, type Stance, type MeshInfo, type Selection, type ViewOptions } from '../scene/renderer';
 import { createDemo } from '../scene/demo';
 import { loadAssembly, loadModel } from '../scene/loaders';
 import type { StepQuality } from '../scene/step';
@@ -10,8 +10,10 @@ import type { PreviewState } from '../scene/review-selection';
 import type { MeshMetrics } from '../../shared/measurements';
 import type { ViewportState } from '../../shared/viewport';
 export type ViewportHandle = { fit: (view?: 'iso' | 'top' | 'front' | 'right') => void; snapshot: () => void; snapshotData: () => string | null; state: () => { camera: ViewportState['camera'] }; select: (id: string | null) => void; selectFace: (id: string, face: number) => boolean; visible: (id: string, visible: boolean) => void; locateReview: (anchor: ReviewAnchor) => { meshId?: string; error?: string }; measure: (anchor: ReviewAnchor, signal: AbortSignal) => Promise<MeshMetrics>; exportModel: (format: 'glb' | 'stl' | 'obj') => Promise<Blob>; field: CadRenderer['setField']; refresh: () => void; engine: () => CadRenderer | null };
-type Props = { appearance?: { background: string; dark: boolean }; url?: string; name?: string; demo?: boolean; options: ViewOptions; quality?: StepQuality; onMeshes?: (meshes: MeshInfo[]) => void; onSelection?: (selection: Selection | null) => void; onPackage?: (info: PackageInfo | null) => void; onPreview?: (state: PreviewState) => void; label?: string };
-export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ appearance, url, name, demo, options, quality = 'standard', onMeshes, onSelection, onPackage, onPreview, label }, ref) {
+/** Views by part, and the direction used last, so a part opens as it was left and a new one is seen from the same side. */
+export type ViewMemory = { parts: Map<string, Stance>; last?: Stance['direction'] };
+type Props = { memory?: { store: ViewMemory; part: string }; appearance?: { background: string; dark: boolean }; url?: string; name?: string; demo?: boolean; options: ViewOptions; quality?: StepQuality; onMeshes?: (meshes: MeshInfo[]) => void; onSelection?: (selection: Selection | null) => void; onPackage?: (info: PackageInfo | null) => void; onPreview?: (state: PreviewState) => void; label?: string };
+export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ memory, appearance, url, name, demo, options, quality = 'standard', onMeshes, onSelection, onPackage, onPreview, label }, ref) {
   const host = useRef<HTMLDivElement>(null), engine = useRef<CadRenderer | null>(null);
   const appearanceRef = useRef(appearance); appearanceRef.current = appearance;
   const callbacks = useRef({ onMeshes, onSelection, onPackage, onPreview }); callbacks.current = { onMeshes, onSelection, onPackage, onPreview };
@@ -23,7 +25,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ap
   useEffect(() => {
     try { engine.current = new CadRenderer(host.current!, s => callbacks.current.onSelection?.(s)); setReady(true); }
     catch (e) { setError(`无法创建三维视口：${(e as Error).message}`); }
-    return () => { engine.current?.dispose(); engine.current = null; };
+    return () => {
+      const stance = engine.current?.stance();
+      if (memory && stance) { memory.store.parts.set(memory.part, stance); memory.store.last = stance.direction; }
+      engine.current?.dispose(); engine.current = null;
+    };
   }, []);
   useEffect(() => {
     if (!ready || !engine.current) return;
@@ -46,7 +52,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({ ap
           group = name === 'assembly.json' ? await loadAssembly(await response.json(), options) : await loadModel(name || 'model.glb', await response.arrayBuffer(), options);
         }
         if (cancelled || controller.signal.aborted) { group.traverse(o => { const object = o as { geometry?: { dispose(): void }; material?: { dispose(): void } | { dispose(): void }[] }; object.geometry?.dispose(); if (object.material) (Array.isArray(object.material) ? object.material : [object.material]).forEach(m => m.dispose()); }); if (!cancelled) { setError('预览已取消，可点击重试'); callbacks.current.onPreview?.({ url, status: 'error', error: '预览已取消' }); } return; }
-        const meshes = engine.current!.setModel(group, keep); shown.current = name ?? '';
+        const first = !shown.current, meshes = engine.current!.setModel(group, keep); shown.current = name ?? '';
+        const known = memory?.store.parts.get(memory.part);
+        if (first && memory && (known || memory.store.last)) engine.current!.fit(known ?? { direction: memory.store.last!, zoom: 1, pan: [0, 0, 0] });
         if (appearanceRef.current) engine.current!.setAppearance(appearanceRef.current.background, appearanceRef.current.dark);
         callbacks.current.onMeshes?.(meshes);
         callbacks.current.onPackage?.(group.userData.scenePackage || null);

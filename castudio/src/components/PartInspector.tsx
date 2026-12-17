@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Box, ChevronRight, Eye, EyeOff, FlaskConical, History, Link2, ListTree, Lock, MoveHorizontal, ScanLine, Shapes, SlidersHorizontal, Thermometer, X } from 'lucide-react';
 import type { MeshInfo } from '../scene/renderer';
 import type { Artifact, Part, Project } from '../../shared/types';
 import type { CadInspectionJob } from '../../shared/cad-inspections';
-import type { ParameterEdit } from '../../shared/source-parameters';
+import { ruleLimit, sourceParameters, type ParameterEdit } from '../../shared/source-parameters';
 import { api, request } from '../api';
 import { ParameterControls, type Rebuild } from './ParameterControls';
 import { StageCard, StageRows, StageValues, type Tone } from './Stage';
@@ -19,15 +19,23 @@ type Feature = { name: string; kind: string; line: number; source: string; input
 type Props = {
   meshes: MeshInfo[]; selected?: string; select(id: string): void; visibility(ids: string[], visible: boolean): void;
   project: Project; files: Artifact[]; path?: string; hash?: string; blocked: boolean;
-  part?: Part; assembly(): void; hasAssembly: boolean;
+  part?: Part; partName: string; assembly(): void; hasAssembly: boolean;
+  /** Whether the inspector is the page shown in the studio card. */
+  active: boolean;
+  /** The model is being read: without `meshes` for the first time, with them to replace the one shown. */
+  loading: boolean;
+  /** Which sections are open; kept by the caller so it carries over to another part. */
+  sections: Sections; setSections(next: (old: Sections) => Sections): void;
+  openSource(path: string): void;
   /** Values a running build applies; undefined when nothing is being rebuilt. */
   edits?: ParameterEdit[]; agent: boolean; source?: string;
   rebuild(request: Rebuild): Promise<boolean>; onEdit(state: { dirty: boolean; working: boolean }): void;
   inspect(): void; tree(): void; analyze(mode: 'structural' | 'thermal' | 'parametric'): void;
   compare(revision: string, path: string, label: string): void; restored(): void;
 };
-/** One line of the constraint list and the card that explains it. */
-type Constraint = { key: string; title: string; state: string; tone?: Tone; rows?: Parameters<typeof StageRows>[0]['rows']; evidence?: string; detail?: string };
+export type Sections = Record<'tree' | 'parameters' | 'features' | 'analysis' | 'history', boolean>;
+/** One line of the constraint list and the card that explains it; `definedIn` is the source that declares it. */
+type Constraint = { definedIn?: string; key: string; title: string; state: string; tone?: Tone; rows?: Parameters<typeof StageRows>[0]['rows']; evidence?: string; detail?: string };
 
 /** Splits a published `name = value  # note` line for display; the whole line stays available as the title. */
 function assignment(line: string) {
@@ -35,9 +43,9 @@ function assignment(line: string) {
   return match ? { name: match[1], value: match[2], note: match[3] } : { name: line, value: '', note: undefined };
 }
 
-function Section({ icon, title, count, open, children }: { icon: ReactNode; title: string; count: string; open?: boolean; children: ReactNode }) {
-  return <details className="pi-section" open={open}>
-    <summary><ChevronRight className="pi-chevron"/>{icon}<strong>{title}</strong><span className="pi-count">{count}</span></summary>
+function Section({ icon, title, count, tone, open, onToggle, children }: { icon: ReactNode; title: string; count: ReactNode; tone?: Tone; open: boolean; onToggle(open: boolean): void; children: ReactNode }) {
+  return <details className="pi-section" open={open} onToggle={event => onToggle(event.currentTarget.open)}>
+    <summary><ChevronRight className="pi-chevron"/>{icon}<strong>{title}</strong><span className="pi-count" data-tone={tone}>{count}</span></summary>
     <div className="pi-body">{children}</div>
   </details>;
 }
@@ -69,7 +77,7 @@ function Snapshot({ project, revision, node, icon, title }: { project: string; r
 }
 
 /** The studio card's sections for the current part: assembly and constraints, features, live parameters, analysis and published versions. */
-export function PartInspector({ project, files, path, hash, blocked, inspect, tree, analyze, compare, restored, meshes, selected, select, visibility, part, assembly, hasAssembly, edits, agent, source, rebuild, onEdit }: Props) {
+export function PartInspector({ project, files, path, hash, blocked, inspect, tree, analyze, compare, restored, meshes, selected, select, visibility, part, assembly, hasAssembly, edits, agent, source, rebuild, onEdit, partName, active, loading, sections, setSections, openSource }: Props) {
   const base = 'api/projects/' + encodeURIComponent(project.id);
   const [releases, setReleases] = useState<Release[]>([]);
   const [graph, setGraph] = useState<{ revision: string; nodes: Feature[] }>();
@@ -113,7 +121,27 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
     finally { setSaving(false); setConfirm(undefined); }
   }
 
-  const [focus, setFocus] = useState('');
+  const [focus, setFocus] = useState(''), [parameterCount, setParameterCount] = useState<number>();
+  const section = (key: keyof Sections) => ({ open: sections[key], onToggle: (open: boolean) => setSections(old => old[key] === open ? old : { ...old, [key]: open }) });
+  // While values are being rebuilt their rows are on top; afterwards the card returns to where it was, unless the user scrolled meanwhile.
+  const root = useRef<HTMLDivElement>(null), changing = !!edits?.length;
+  useLayoutEffect(() => {
+    const scroller = root.current?.closest<HTMLElement>('.studio-card-body'), target = root.current?.querySelector<HTMLElement>('[data-section=parameters]');
+    if (!changing || !active || !scroller || !target) return;
+    const before = { top: scroller.scrollTop, open: sections.parameters }, gestures = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    let following = true;
+    const release = () => { following = false; };
+    setSections(old => ({ ...old, parameters: true }));
+    const follow = () => { if (following) scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top; };
+    const resized = new ResizeObserver(follow); resized.observe(target); follow();
+    gestures.forEach(type => scroller.addEventListener(type, release, { passive: true }));
+    return () => {
+      resized.disconnect(); gestures.forEach(type => scroller.removeEventListener(type, release));
+      if (!following) return;
+      setSections(old => ({ ...old, parameters: before.open }));
+      requestAnimationFrame(() => { scroller.scrollTop = before.top; });
+    };
+  }, [changing, active]);
   const operations = features.filter(n => n.kind === 'feature');
   const values = features.filter(n => n.kind === 'params').flatMap(n => n.parameters);
   const current3d = !!path && !!current?.formats.includes(path), building = edits !== undefined;
@@ -136,18 +164,26 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
       detail: [check.reason && '请核对实体、单位、测量基准和公差来源', `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
     }));
   });
-  const declared: Constraint[] = features.flatMap(n => n.constraints).map((text, i) => ({ key: `declared-${i}`, title: text, state: '未测量', detail: '源码中声明的设计关系，尚未用几何测量核对。' }));
+  const declaredValues = sourceParameters(['# ---- params', ...values].join('\n'));
+  const declared: Constraint[] = features.flatMap(n => n.constraints.map(text => ({ text, source: n.source }))).map(({ text, source: definedIn }, i) => {
+    const rule = ruleLimit(text, declaredValues);
+    return { key: `declared-${i}`, title: text, state: '未测量', definedIn, rows: [['对象', rule ? `${partName} · ${rule.subject}` : partName], ['要求', rule?.limit ?? text], ['实测', undefined]] };
+  });
   const constraints = [...measured, ...checked, ...declared], focused = constraints.find(c => c.key === focus);
+  const locked = building ? '重建中，暂不可改' : agent ? 'AI 修改中，暂不可改' : blocked ? '源码未保存，暂不可改' : '';
   const missing = <p>{current ? '源码没有特征标注' : '还没有发布版本'}</p>;
-  return <div className="part-inspector">
+  const toggles = (['structural', 'thermal'] as const).flatMap(mode => part?.[mode] ? [{ name: mode === 'thermal' ? '热' : '结构', mode, text: runs[part[mode]][0], tone: runs[part[mode]][1] }] : []);
+  const ran = toggles.find(run => run.tone === 'fail') ?? toggles.find(run => run.tone === 'busy') ?? toggles[0];
+  return <div className="part-inspector" ref={root}>
     {error && <p className="pi-note" role="alert">{error}</p>}
-    {focused && <StageCard icon={<Link2/>} title={focused.title} badge={focused.state} tone={focused.tone} aside={<button className="icon-button" aria-label="关闭约束详情" onClick={() => setFocus('')}><X/></button>}>
+    {active && focused && <StageCard icon={<Link2/>} title={focused.title} badge={focused.state} tone={focused.tone} aside={<button className="icon-button" aria-label="关闭约束详情" onClick={() => setFocus('')}><X/></button>}>
       {focused.rows && <StageRows rows={focused.rows}/>}
       {focused.evidence && <p>依据 · {focused.evidence}</p>}
       {focused.detail && <p>{focused.detail}</p>}
+      {focused.definedIn && <button className="text-button" onClick={() => openSource(focused.definedIn!)}>查看约束定义</button>}
     </StageCard>}
 
-    <Section open icon={<Box/>} title="装配树" count={`${meshes.length} 个部件`}>
+    <Section {...section('tree')} icon={<Box/>} title="装配树与约束" count={!meshes.length ? loading ? '读取中…' : '暂无部件' : `${meshes.length} 个部件${loading ? ' · 更新中' : ''}`}>
       {meshes.slice(0, visibleMeshes).map(mesh => <div className="pi-row" key={mesh.id} data-selected={selected === mesh.id || undefined} data-hidden={!mesh.visible || undefined}>
         <button aria-pressed={selected === mesh.id} onClick={() => select(mesh.id)}><Box/><span title={mesh.name}>{mesh.name}</span></button>
         <button className="pi-eye" aria-label={`${mesh.visible ? '隐藏' : '显示'} ${mesh.name}`} onClick={() => visibility([mesh.id], !mesh.visible)}>{mesh.visible ? <Eye/> : <EyeOff/>}</button>
@@ -159,21 +195,21 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
         <Link2/><span title={c.title}>{c.title}</span><small>{c.state}</small></button>)}
     </Section>
 
-    <Section icon={<ListTree/>} title="特征树" count={`${operations.length} 个`}>
-      {operations.length ? operations.map(node => <Snapshot key={current.id + node.source + node.line} project={project.id} revision={current.id} node={node} icon={<Shapes/>} title={node.name}/>) : missing}
-    </Section>
-
-    <Section open icon={<SlidersHorizontal/>} title="参数" count={source?.split('/').pop() ?? ''}>
+    <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title="参数" count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
       {!source ? <p>{path ? '当前模型没有关联的源码，不能调参。' : '还没有模型。在对话中描述零件，或从模板开始。'}</p>
         : source.startsWith('parametric/') ? <>
           <StageValues rows={values.map(assignment).filter(v => /^-?[\d.]+$/.test(v.value)).map(v => ({ label: v.note && !v.note.startsWith('ui:') ? v.note : v.name, value: v.value }))}/>
           <dl>{values.map((line, i) => { const { name, value, note } = assignment(line); return [<dt key={'t' + i} title={line}>{name}{note && !note.startsWith('ui:') && <small>{note}</small>}</dt>, <dd key={'d' + i}>{value}</dd>]; })}</dl>
         </> : <ParameterControls key={source} projectId={project.id} source={source} version={`${current?.id}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source.replace(/\.py$/i, '.parameters.json'))?.modified}`}
-          locked={agent ? 'AI 正在修改模型，参数暂时锁定。' : building ? '正在重建模型，参数暂时锁定。' : blocked ? '源码有未保存的修改，保存或放弃后再调参。' : ''} edits={edits ?? []} rebuild={rebuild} onEdit={onEdit}/>}
+          locked={!!locked} onCount={setParameterCount} edits={edits ?? []} rebuild={rebuild} onEdit={onEdit}/>}
       {(!source || source.startsWith('parametric/')) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? '打开参数程序' : '参数化建模'}</button></nav>}
+    </Section></div>
+
+    <Section {...section('features')} icon={<ListTree/>} title="特征树" count={operations.length || ''}>
+      {operations.length ? operations.map(node => <Snapshot key={current.id + node.source + node.line} project={project.id} revision={current.id} node={node} icon={<Shapes/>} title={node.name}/>) : missing}
     </Section>
 
-    <Section open icon={<FlaskConical/>} title="分析" count="">
+    <Section {...section('analysis')} icon={<FlaskConical/>} title="分析" count={ran ? `${ran.name}${ran.text}` : ''} tone={ran?.tone}>
       {(['structural', 'thermal'] as const).map(mode => {
         const [text, tone] = part?.[mode] ? runs[part[mode]] : ['未运行', undefined];
         return <button key={mode} className="pi-row" data-tone={tone} data-state={tone === 'busy' ? tone : undefined} onClick={() => analyze(mode)}>
@@ -184,7 +220,7 @@ export function PartInspector({ project, files, path, hash, blocked, inspect, tr
       <button className="pi-row" onClick={inspect}><ScanLine/><span>几何检查</span><small>{checked.length ? `${checked.length} 项` : '未运行'}</small><ChevronRight className="pi-go"/></button>
     </Section>
 
-    <Section icon={<History/>} title="发布历史" count={`${releases.length} 版`}>
+    <Section {...section('history')} icon={<History/>} title="发布历史" count={`${releases.length} 版`}>
       {!releases.length && <p>还没有发布版本</p>}
       {blocked && releases.length > 1 && <p className="pi-note"><Lock/>正在处理或有未保存的修改，暂时不能恢复历史版本。</p>}
       <ol className="pi-timeline">{releases.map((r, i) => {

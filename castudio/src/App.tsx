@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ArrowLeft, Box, Camera, Check, ChevronDown, Circle, CircleCheck, Code2, Columns2, FileCode2, FilePlus2, FolderOpen, Grid2X2, History, Layers3, LoaderCircle, Maximize, MessageSquare, MoreHorizontal, MousePointer2, Package, PanelRight, Play, Plus, Save, ScanLine, Scissors, Sparkles, Spline, Square, Terminal, Workflow, X } from 'lucide-react';
 import type { Artifact, BuildRun, Part, Plugin, Project, StudioEvent } from '../shared/types';
 import { api, request as apiRequest } from './api';
-import { Viewport, type ViewportHandle } from './components/Viewport';
+import { Viewport, type ViewMemory, type ViewportHandle } from './components/Viewport';
 import { applyViewportCommand, buildViewportState, type ViewportBridgeDeps, type ViewportCommandResult } from './viewport-bridge';
 import type { ViewportCommand, ViewportPanel, ViewportPart } from '../shared/viewport';
 import { PartSwitcher } from './components/PartSwitcher';
@@ -21,7 +21,7 @@ import { CadInspectionPanel } from './components/CadInspectionPanel';
 import type { ReviewNote } from '../shared/types';
 import type { PreviewState } from './scene/review-selection';
 import { SceneInspector } from './components/SceneInspector';
-import { PartInspector } from './components/PartInspector';
+import { PartInspector, type Sections } from './components/PartInspector';
 import type { PackageInfo } from './scene/package';
 import type { StepQuality } from './scene/step';
 import { useMorphing } from './scene/morph';
@@ -37,7 +37,7 @@ import { FilePanel, fileLabel, uploadNotice, uploadOpenPath } from './components
 import { ExportMenu } from './components/ExportMenu';
 import { Popover, PopoverItem } from './components/Popover';
 import { currentModel, modelOrigin, simulationInput } from './components/model-origin';
-import { initialLayout, setPanel, sourceLinkFor } from './workbench-layout';
+import { initialLayout, setPanel, sourceLinkFor, stageRoom, type StageRoom } from './workbench-layout';
 
 const initialOptions: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 function ToolButton({ label, active, onClick, children }: { label: string; active?: boolean; onClick: () => void; children: React.ReactNode }) { return <button className={`tool-button ${active ? 'active' : ''}`} title={label} aria-label={label} aria-pressed={active} onClick={onClick}>{children}</button>; }
@@ -93,10 +93,21 @@ export default function App() {
   const analysis = workspaceMode === 'thermal' || workspaceMode === 'structural';
   const [visited, setVisited] = useState<Workspace[]>(['model']);
   const [layout, setLayout] = useState(initialLayout);
+  const stage = useRef<HTMLElement>(null), [room, setRoom] = useState<StageRoom>('wide');
+  useLayoutEffect(() => {
+    const resized = new ResizeObserver(([entry]) => setRoom(stageRoom(entry.contentRect.width)));
+    resized.observe(stage.current!);
+    return () => resized.disconnect();
+  }, []);
+  /** Opening the studio card closes a drawer there is no room for beside it. */
+  const changePanel = (panel: ViewportPanel, open: boolean) => setLayout(old => {
+    const next = setPanel(old, panel, open);
+    return panel === 'properties' && open && room === 'narrow' ? { ...next, drawer: null } : next;
+  });
   /** 结构 and 热 open inside the studio card, 参数程序 in the left drawer; the model stays on screen in every mode. */
   const openWorkspace = (mode: Workspace) => {
     setWorkspaceMode(mode); setVisited(old => old.includes(mode) ? old : [...old, mode]);
-    if (mode === 'structural' || mode === 'thermal') { setComparison(false); setLayout(old => ({ card: true, drawer: window.innerWidth < 720 ? null : old.drawer })); }
+    if (mode === 'structural' || mode === 'thermal') { setComparison(false); setLayout(old => ({ card: true, drawer: room === 'narrow' ? null : old.drawer })); }
   };
   // `rootProject` is the CAD project (one per DSH workspace); `project` is the part being worked on, the root itself for `default`.
   const [rootProject, setRootProject] = useState<Project | null>(null), [parts, setParts] = useState<Part[]>([]);
@@ -121,11 +132,17 @@ export default function App() {
   const [dialog, updateDialog] = useState<'plugins' | 'new' | 'projects' | 'resources' | 'history' | 'scene' | 'reviews' | 'builds' | 'structural' | 'parametric' | 'thermal' | 'measurements' | null>(null), [newName, setNewName] = useState(''), [toast, setToast] = useState('');
   const [geometryTab, setGeometryTab] = useState<'cad' | 'mesh'>('cad');
   const [layer, setLayer] = useState<HTMLDivElement | null>(null), [cards, setCards] = useState<HTMLDivElement | null>(null), [values, setValues] = useState<HTMLDivElement | null>(null);
+  const [status, setStatus] = useState<HTMLSpanElement | null>(null);
   const [quality, setQuality] = useState<StepQuality>('standard');
+  const [sections, setSections] = useState<Sections>({ tree: true, parameters: false, features: false, analysis: false, history: false });
+  const viewMemory = useRef<ViewMemory>({ parts: new Map() }), cardBody = useRef<HTMLDivElement>(null);
+  /** Card scroll position each part was left at. */
+  const cardScroll = useRef(new Map<string, number>());
+  const leavePart = () => { if (project && cardBody.current) cardScroll.current.set(project.id, cardBody.current.scrollTop); };
   /** Reveal the requested tool while retaining the mounted editor and camera. */
   const setDock = (panel: 'files' | 'source' | 'properties') => {
     if (panel !== 'properties') setWorkspaceMode(old => old === 'parametric' ? 'model' : old);
-    setLayout(old => setPanel(old, panel === 'source' ? 'editor' : panel, true));
+    changePanel(panel === 'source' ? 'editor' : panel, true);
   };
   /** What an Agent or the user is rebuilding now, and the last finished rebuild for a short while. */
   const [liveBuild, setLiveBuild] = useState<BuildRun | null>(null), [doneBuild, setDoneBuild] = useState<BuildRun | null>(null), [operation, setOperation] = useState('');
@@ -307,8 +324,11 @@ export default function App() {
     if (!rootProject || !part || part.id === project?.id) return;
     if (parameterEdits.current.working) { notify('正在保存或提交参数，请稍候。'); return; }
     const lost = unsavedWork();
-    confirmDiscard(!!lost, `${lost}有未保存修改，切换到零件 ${part.name} 会丢弃这些修改。`, () => { parameterEdits.current = { dirty: false, working: false }; setProject(partRecord(rootProject, part)); });
+    confirmDiscard(!!lost, `${lost}有未保存修改，切换到零件 ${part.name} 会丢弃这些修改。`, () => { parameterEdits.current = { dirty: false, working: false }; leavePart(); setProject(partRecord(rootProject, part)); });
   };
+  // The card of a part opened again is back where it was once its model is shown.
+  const shownPart = meshes.length ? project?.id : undefined;
+  useEffect(() => { if (shownPart && cardBody.current) cardBody.current.scrollTop = cardScroll.current.get(shownPart) ?? 0; }, [shownPart]);
   /** Resolves to whether the part was created, so the switcher keeps the typed name after a failure. */
   const createPart = async (name: string) => {
     if (!rootProject) return false;
@@ -407,7 +427,7 @@ export default function App() {
     events.onmessage = event => {
       if (!live) return; const payload = JSON.parse(event.data) as StudioEvent, data = payload.data;
       if (['annotations_changed', 'artifacts_changed', 'history_changed'].includes(payload.type)) setReviewRevision(n => n + 1);
-      if (payload.type === 'artifacts_changed' && typeof data.open === 'string') { requestedPreview.current = { projectId: id, path: data.open }; 
+      if (payload.type === 'artifacts_changed' && typeof data.open === 'string') { requestedPreview.current = { projectId: id, path: data.open };
         // The new version replaces the model in place, so an analysis or a drawer the user has open stays open.
         if (liveRef.current?.state === 'succeeded') { setDoneBuild(liveRef.current); setLiveBuild(null); }
       }
@@ -507,7 +527,7 @@ export default function App() {
   const currentViewportState = () => buildViewportState({ ...viewportLive.current, camera: view.current?.state().camera ?? null });
   const movePanel = (panel: ViewportPanel, state: 'expand' | 'collapse') => {
     if (state === 'expand' && (panel === 'files' || panel === 'editor')) setWorkspaceMode(old => old === 'parametric' ? 'model' : old);
-    setLayout(old => setPanel(old, panel, state === 'expand'));
+    changePanel(panel, state === 'expand');
   };
   const viewportDeps = (): ViewportBridgeDeps => ({ handle: view.current, meshes: viewportLive.current.meshes, setOptions, setMeshes, openWorkspace, openModel, setPanel: movePanel, buildState: currentViewportState });
   viewportDepsRef.current = viewportDeps;
@@ -597,8 +617,20 @@ export default function App() {
   }, [liveBuild]);
   useEffect(() => { if (!doneBuild) return; const timer = setTimeout(() => setDoneBuild(null), 10000); return () => clearTimeout(timer); }, [doneBuild]);
   const drawer = workspaceMode === 'parametric' ? 'parametric' : layout.drawer;
+  /** Without room for both, the drawer stands in for the card, which comes back as it was when the drawer closes. */
+  const replaced = !!drawer && (room === 'narrow' || room === 'medium' && drawer === 'parametric'), cardOpen = layout.card && !replaced;
+  const closeDrawer = () => { if (workspaceMode === 'parametric') openWorkspace('model'); setLayout(old => ({ ...old, drawer: null })); };
   // Keep the model centred in the area the cards leave free.
-  useEffect(() => { const frame = requestAnimationFrame(() => view.current?.refresh()); return () => cancelAnimationFrame(frame); }, [layout.card, drawer, comparison]);
+  useEffect(() => { const frame = requestAnimationFrame(() => view.current?.refresh()); return () => cancelAnimationFrame(frame); }, [cardOpen, drawer, comparison, room]);
+  // As a sheet below the model the card covers more or less of it whenever a section opens or closes.
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!cardOpen || !card.current) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const resized = new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(() => view.current?.refresh(), 120); });
+    resized.observe(card.current);
+    return () => { clearTimeout(timer); resized.disconnect(); };
+  }, [cardOpen, project?.id]);
   const [sourceMatches, setSourceMatches] = useState<boolean | null>(null);
   useEffect(() => {
     const hash = linkedSource?.hash;
@@ -689,6 +721,7 @@ export default function App() {
   const setVisible = (ids: string[], visible: boolean) => { const affected = new Set(ids); ids.forEach(id => view.current?.visible(id, visible)); setMeshes(old => old.map(mesh => affected.has(mesh.id) ? { ...mesh, visible } : mesh)); };
   const cardView = analysis ? workspaceMode : isAssembly && assemblyOpen ? 'assembly' : 'inspector';
   const cardTitle = { structural: '结构仿真', thermal: '热分析', assembly: '组件位置', inspector: '设计工作室', model: '', parametric: '' }[cardView];
+  const size = meshes.length && asset ? view.current?.engine()?.size() : null;
   const loadingModel = !!asset && (preview?.url !== modelUrl || preview?.status === 'loading');
   const morphing = useMorphing();
   /** The change on its way to the screen: building, publishing, loading and then growing into shape. */
@@ -697,7 +730,7 @@ export default function App() {
     : operation ? operation === 'publish' ? '正在发布参数程序' : 'AI 正在编辑参数程序'
     : loadingModel && meshes.length ? '正在更新模型'
     : busy ? 'AI 正在处理' : '';
-  return <StageContext.Provider value={{ view, layer, cards, values }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
+  return <StageContext.Provider value={{ view, layer, cards, values, status }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
     {pinned && <section className="studio-pinned">
       <header>正在查看 {pinned.name} · {pinned.request.revision ?? '引用时未发布'} · 只读
         <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>返回 {currentPart.name}</button>
@@ -709,11 +742,11 @@ export default function App() {
 
     {!embedding.enabled && <header className="studio-appbar">
       <strong>CAStudio</strong>
-      <button className="button" onClick={() => setDialog('projects')} title="切换、新建或重命名项目"><FolderOpen/>{rootProject?.name || '正在打开项目'}<ChevronDown/></button>
+      <button className="button" onClick={() => setDialog('projects')} title="切换、新建或重命名项目"><FolderOpen/>{rootProject ? `项目 ${rootProject.name}` : '正在打开项目'}<ChevronDown/></button>
     </header>}
-    <main className="studio-stage" aria-label="模型工作区" data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
+    <main ref={stage} className="studio-stage" aria-label="模型工作区" data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
       <div className={`viewports ${comparison ? 'compare' : ''}`}>
-        <Viewport appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} demo={demo} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
+        <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} demo={demo} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
         {comparison && <Viewport onPreview={state => { if (state.status === 'ready') linkViews(); }} appearance={viewportAppearance} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} quality={quality} label={reference ? reference.revision ? `${currentPart.name} · ${reference.revisionLabel}` : `${reference.name} · 参考` : undefined}/>}
       </div>
       <div className="stage-layer" ref={setLayer}/>
@@ -728,17 +761,20 @@ export default function App() {
       {project && <aside className="studio-drawer" data-covers="left" data-view={drawer ?? undefined} hidden={!drawer} aria-label="文件与源码">
         <header><strong>{drawer === 'files' ? '文件' : drawer === 'editor' ? '源码' : '参数程序'}</strong>
           <span title={drawer === 'editor' ? sourcePath : undefined}>{drawer === 'files' ? `${files.length} 个` : drawer === 'editor' ? sourceStatus : modelSource?.name}</span>
-          <button className="icon-button" aria-label="关闭" onClick={() => { if (workspaceMode === 'parametric') openWorkspace('model'); setLayout(old => ({ ...old, drawer: null })); }}><X/></button></header>
+          {replaced && <><button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', 'expand')}><FolderOpen/></button>
+            <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={() => { if (drawer !== 'editor') showSource(); }}><Code2/></button></>}
+          <button className="icon-button" aria-label="关闭" title={replaced && layout.card ? `关闭，返回${cardTitle}` : '关闭'} onClick={closeDrawer}><X/></button></header>
         {drawer === 'files' && <div className="files-dock">{files.length === 0 ? <div className="ui-empty"><FilePlus2/><p>还没有文件。导入 STEP、GLB、STL、OBJ 或 CATIA 模型，或在对话中描述设计。</p><button className="button" onClick={() => upload.current?.click()}><Plus/>导入文件</button></div> : <FilePanel projectId={project!.id} files={files} activePath={asset?.path} openModel={setAsset} openSource={file => void openSource(file)} setReference={file => { setReference(file); setComparison(true); }} onConverted={async c => { const list = await api.files(project!.id); setFiles(list); const f = c.step && list.find(x => x.path === c.step); if (f) setAsset(f); }}/>}</div>}
-        {drawer === 'editor' && <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embedding.nativeHarness ? embeddedTheme : undefined} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div>}
+        {drawer === 'editor' && <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embeddedTheme} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div>}
         {visited.includes('parametric') && <section className="workspace-content parametric-workspace" hidden={drawer !== 'parametric'} aria-label="参数程序"><ParametricPanel active={workspaceMode === 'parametric'} key={project.id} projectId={project.id} model={modelSource} convert={embedding.enabled ? convertModel : undefined} changed={() => refreshFiles(project.id)} open={path => { showPreview(project.id, path); setComparison(false); openWorkspace('model'); }} simulate={source => { setStructuralSource(source); setStructuralSourceRequest(n => n + 1); void refreshFiles(project.id); setDialog('structural'); }} describe={embedding.enabled ? describePart : undefined} importModel={() => { openWorkspace('model'); upload.current?.click(); }}/></section>}
       </aside>}
 
-      {project && <aside className="studio-card" data-covers={layout.card ? 'right' : undefined} data-open={layout.card || undefined} aria-label={cardTitle}>
+      {project && <aside ref={card} className="studio-card" hidden={replaced} data-covers={cardOpen ? 'right' : undefined} data-open={cardOpen || undefined} aria-label={cardTitle}>
         <header>
           {cardView !== 'inspector' && layout.card ? <button className="icon-button" aria-label="返回设计工作室" onClick={() => { if (analysis) openWorkspace('model'); else setAssemblyOpen(false); }}><ArrowLeft/></button>
             : <button className="icon-button" aria-label={layout.card ? '收起设计工作室' : '展开设计工作室'} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>}
-          <strong>{cardTitle}</strong>
+          <strong>{cardOpen && cardView === 'inspector' ? <>{currentPart.name} · {cardTitle}</> : cardTitle}{cardOpen && cardView === 'inspector' && size && <small>{size.map(value => String(Number(value.toPrecision(5)))).join(' × ')} mm</small>}</strong>
+          <span className="card-status" ref={setStatus} hidden={!analysis}/>
           <button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', drawer === 'files' ? 'collapse' : 'expand')}><FolderOpen/></button>
           <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={showSource}><Code2/></button>
           <Popover label="更多工具" icon={<MoreHorizontal/>} width={210}>
@@ -751,9 +787,11 @@ export default function App() {
             <PopoverItem icon={<Package/>} label="扩展" onSelect={() => setDialog('plugins')}/>
           </Popover>
         </header>
-        <div className="studio-card-body" hidden={!layout.card}>
+        <div className="studio-card-body" ref={cardBody} hidden={!cardOpen}>
           <div hidden={cardView !== 'inspector'}><PartInspector key={project.partId ?? project.id} project={project} files={files} path={asset?.path}
             meshes={meshes} selected={selection?.meshId} select={id => view.current?.select(id)} visibility={setVisible}
+            active={cardView === 'inspector'} loading={loadingModel} partName={currentPart.name} sections={sections} setSections={setSections}
+            openSource={path => { const file = files.find(f => f.path === path); if (file) openSource(file); else notify(`${path} 已不在项目中`); }}
             part={part} assembly={() => void openAssembly()} hasAssembly={hasAssembly}
             hash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined}
             edits={changing} agent={busy} source={linkedSource?.source}
