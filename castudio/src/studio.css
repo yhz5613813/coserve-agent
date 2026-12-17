@@ -140,6 +140,12 @@
 .axis-widget i,.axis-widget i:is(:before,:after){background:#7d8589}
 .studio.embedded-workspace .toast{bottom:76px}
 
+/* Without a model the hint stands in the middle of the area the card and the drawer leave free. */
+.studio.embedded-workspace .studio-stage .viewport-empty{width:max-content;max-width:min(340px,calc(100% - 2*var(--gap)));border:0;background:none}
+.studio.embedded-workspace .viewport-empty :is(strong,span){font-size:14px}
+.studio-stage:not([data-compare]) .viewport-empty{left:calc(50% + var(--drawer-width)/2)}
+.studio-stage:not([data-compare]):has(.studio-card[data-open]) .viewport-empty{left:calc(50% + (var(--drawer-width) - var(--card-width))/2)}
+
 /* Files and source. */
 .file-panel{display:flex;flex-direction:column;min-height:100%}
 .file-filters{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;background:var(--card);border-bottom:1px solid var(--wb-line)}
@@ -171,6 +177,7 @@ a.artifact-name{text-decoration:none;color:inherit}
   .stage-side{max-height:calc(54% - 140px);overflow-y:auto}
   .stage-values{display:none}
   .studio-stage[data-drawer] .stage-pill{translate:none}
+  .studio-stage:not([data-compare]):not(#_) .viewport-empty{left:50%;top:27%}
   .studio-stage .compare{flex-direction:column}
   .studio-stage .compare .viewport+.viewport{border-left:0;border-top:1px solid var(--wb-line)}
 }

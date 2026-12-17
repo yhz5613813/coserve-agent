@@ -267,7 +267,7 @@ export class CadRenderer {
   }
   setOptions(options: ViewOptions) {
     const wasOrtho = this.options.ortho; this.options = options;
-    this.grid.visible = options.grid; this.edges.forEach(e => e.visible = options.edges);
+    this.grid.visible = options.grid && !this.bounds.isEmpty(); this.edges.forEach(e => e.visible = options.edges);
     if (wasOrtho !== options.ortho) {
       const old = this.camera, distance = old.position.distanceTo(this.controls.target), half = distance * Math.tan(THREE.MathUtils.degToRad(17)), aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
       const camera = options.ortho ? new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, 0.01, 1000000) : new THREE.PerspectiveCamera(34, aspect, 0.01, 1000000);
@@ -329,7 +329,7 @@ export class CadRenderer {
     else { const half = (this.camera.top - this.camera.bottom) / 2; this.camera.left = -half * width / height; this.camera.right = half * width / height; }
     this.applyOffset(); this.refresh();
   }
-  clearModel() { this.settle(); this.disposeModel(); this.onPick(null); this.bounds.makeEmpty(); this.renderer.clippingPlanes = []; this.needsRender = true; }
+  clearModel() { this.settle(); this.disposeModel(); this.onPick(null); this.bounds.makeEmpty(); this.grid.visible = false; this.renderer.clippingPlanes = []; this.needsRender = true; }
   private disposeGroup(group: THREE.Group) {
     group.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) { o.geometry.dispose(); (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose()); } });
   }
