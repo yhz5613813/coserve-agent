@@ -5,7 +5,7 @@ import type { CadResult } from '../src/client/turn-results.ts'
 
 const origin = 'http://127.0.0.1:4317'
 const first: CadResult = { kind: 'revision', request: 'one' }, second: CadResult = { kind: 'revision', request: 'two' }
-const drawing = (total: number): CadDrawing => ({ part: { slug: 'default', name: 'PLATE' }, file: 'a.step', size: null, images: [], notes: [], loose: [], total })
+const drawing = (version: number): CadDrawing => ({ part: { slug: 'default', name: 'PLATE' }, file: 'a.step', size: null, images: [], notes: [], loose: [], version })
 let room: CadDrawingRoom
 
 beforeEach(() => { vi.useFakeTimers(); room = new CadDrawingRoom(async id => `${origin}/?project=${id}`) })
@@ -31,9 +31,10 @@ it('draws one result at a time in a hidden frame and keeps the pictures', async 
   await vi.advanceTimersByTimeAsync(0)
   expect(asked().map(row => row.source)).toEqual([first, second])
   say({ type: 'castudio:drawn', id: asked()[1]!.id, error: '没有模型' })
-  expect(room.state.getSnapshot().rows[drawingKey('root', first, false)]?.drawing?.total).toBe(4)
+  expect(room.state.getSnapshot().rows[drawingKey('root', first, false)]?.drawing?.version).toBe(4)
   expect(room.state.getSnapshot().rows[drawingKey('root', second, false)]?.error).toBe('没有模型')
-  expect(room.state.getSnapshot().latest).toEqual({ 'root/default': 4 })
+  room.draw('root', first, false)
+  expect(asked()).toHaveLength(2)
 })
 
 it('ignores messages of another origin', async () => {

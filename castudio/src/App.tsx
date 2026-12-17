@@ -1,3 +1,4 @@
+import { readConversationRecord, type RecordTarget } from './conversation-record';
 import { choosePreview } from './scene/preview-file';
 import { readHostTheme } from './host-theme';
 import type { CSSProperties } from 'react';
@@ -52,7 +53,8 @@ export default function App() {
   useEffect(() => { if (embedding.locale) document.documentElement.lang = embedding.locale; }, [embedding.locale]);
   const [projectError, setProjectError] = useState('');
   const [page] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join('-'));
-  type Open = { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; partId?: string; revision?: string | null; readOnly?: boolean; compare?: string; workspace?: 'check' | 'structural' };
+  type Open = RecordTarget & { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; revision?: string | null; readOnly?: boolean; compare?: string };
+  const [record, setRecord] = useState<{ request: Open; name: string; result: Awaited<ReturnType<typeof readConversationRecord>> }>();
   const [requested, setRequested] = useState<Open>();
   const latest = useRef(0);
   const [pinned, setPinned] = useState<{ request: Open; name: string; url?: string; file?: string; version?: number; before?: { url: string; name: string; version: number } }>();
@@ -78,6 +80,7 @@ export default function App() {
       if (event.data.type === 'castudio:open' && event.data.sessionId === embedding.client && event.data.page === page
         && Number.isSafeInteger(event.data.seq) && event.data.seq > latest.current) {
         latest.current = event.data.seq;
+        setRecord(undefined);
         setPinned(undefined);
         setOpened(undefined);
         setRequested(event.data);
@@ -283,6 +286,13 @@ export default function App() {
       const row = (await api.parts(rootProject.id)).find(p => p.slug === (req.part ?? 'default'));
       if (!active()) return;
       if (!row || (req.partId && req.partId !== row.partId)) throw new Error('原零件已失效，请重新选择');
+      if (req.workspace) {
+        const result = await readConversationRecord(row, req);
+        if (!active()) return;
+        setRecord({ request: req, name: row.name, result });
+        acknowledge(req);
+        return;
+      }
       if (req.readOnly) {
         if (!req.partId || req.revision === undefined) throw new Error('引用缺少身份或修订');
         if (req.revision === null) {
@@ -312,8 +322,7 @@ export default function App() {
         pendingOpen.current = file ? { projectId: row.id, path: file.path } : null;
         setProject(partRecord(rootProject, row));
       } else if (file) { assetRef.current = file; setAsset(file); }
-      openWorkspace(req.workspace === 'structural' ? 'structural' : 'model');
-      if (req.workspace === 'check') { setGeometryTab('cad'); setDialog('measurements'); }
+      openWorkspace('model');
       setOpened(req);
     };
     void show().catch(error => { if (active()) acknowledge(req, error.message); })
@@ -742,6 +751,23 @@ export default function App() {
     : loadingModel && meshes.length ? '正在更新模型'
     : busy ? 'AI 正在处理' : '';
   return <StageContext.Provider value={{ view, layer, cards, values, status }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
+    {record && <Dialog title={record.name + (record.result.kind === 'check' ? ' · 历史几何检查' : ' · 历史结构分析')}
+      subtitle={record.result.job.createdAt + ' · ' + record.result.job.id}
+      close={() => { acknowledge(record.request, undefined, true); setRecord(undefined); }}>
+      <p>模型快照 {record.request.sourceHash?.slice(0, 12)}</p>
+      <strong>{record.result.kind === 'check' && (record.result.job.stale || record.result.job.staleInputs?.length)
+        ? '输入已变化，不能作为当前模型的结论' : '仅描述当时的模型，当前状态未核实'}</strong>
+      {record.result.kind === 'check' ? <ol>{record.result.checks.map(({ request, status, actual, unit, reason }, i) =>
+        <li key={i}>{String(request.kind)} · {{ pass: '当时通过', fail: '未通过', unknown: '未判定' }[status]}
+          {actual != null && ` · 实测 ${actual} ${unit ?? ''}`}
+          {request.target != null && ` · 要求 ${request.target} ± ${request.tolerance ?? '未指定'}`}
+          {reason && ' · ' + reason}{request.evidence != null && ' · ' + String(request.evidence)}</li>)}</ol>
+        : <ul>
+          <li>最大等效应力 {record.result.summary.maximum_von_mises_Pa ?? '—'} Pa</li>
+          <li>最大位移 {record.result.summary.maximum_displacement_m ?? '—'} m</li>
+          <li>最小安全系数 {record.result.summary.minimum_safety_factor ?? '—'}</li>
+        </ul>}
+    </Dialog>}
     {pinned && <section className="studio-pinned">
       <header>正在查看 {pinned.name} · {pinned.before ? `版本 ${pinned.before.version} 与版本 ${pinned.version} 对比` : pinned.version ? `版本 ${pinned.version}` : '引用时未发布'} · 只读
         <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>返回 {currentPart.name}</button>

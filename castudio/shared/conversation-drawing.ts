@@ -10,11 +10,15 @@ export type DrawingNote = {
   /** Local check: its kind code, limits and cited source. */
   check?: { kind: string; target?: number; tolerance?: number; evidence?: string };
 };
-/** The drawn card: PNG images with their labels. `version` and `total` count the publications of the part, oldest first. */
+/** A result refers to its frozen input even when the current file has the same name. */
+export type ResultSnapshot = {
+  run: string; sourceHash: string; sourceRevision?: string; stale?: boolean; staleInputs?: Array<'source' | 'baseline'>;
+};
+/** The drawn card with the publication number or the analysis snapshot. */
 export type Drawing = {
   part: { slug: string; name: string; partId?: string }; file: string; size: [number, number, number] | null;
   images: string[]; notes: DrawingNote[];
   /** Parameter edits no face gives evidence for, and checks whose face is hidden; listed without a place. */
   loose: Omit<DrawingNote, 'image' | 'x' | 'y'>[];
-  version?: number; total?: number; revision?: string; previous?: string; changedFaces?: number;
+  version?: number; revision?: string; previous?: string; changedFaces?: number; snapshot?: ResultSnapshot;
 };

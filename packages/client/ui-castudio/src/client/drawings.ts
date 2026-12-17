@@ -27,15 +27,15 @@ export interface CadDrawing {
   notes: CadNote[]
   loose: CadReading[]
   version?: number
-  total?: number
+  snapshot?: { run: string; sourceHash: string; sourceRevision?: string; stale?: boolean; staleInputs?: ('source' | 'baseline')[] }
   revision?: string
   previous?: string
   changedFaces?: number
 }
 /** A finished or failed drawing; an absent row is not drawn yet. */
 export type CadDrawingRow = { drawing: CadDrawing; error?: undefined } | { drawing?: undefined; error: string }
-/** Rows by {@link drawingKey} and the highest version seen of each part, by project and part slug. */
-export interface CadDrawings { rows: Record<string, CadDrawingRow>; latest: Record<string, number> }
+/** Immutable result pictures by {@link drawingKey}. */
+export interface CadDrawings { rows: Record<string, CadDrawingRow> }
 
 interface Job { key: string; projectId: string; source: CadResult; dark: boolean }
 
@@ -56,7 +56,7 @@ export function drawingKey(projectId: string, source: CadResult, dark: boolean):
 /** Own the hidden frame, its queue and the finished pictures. */
 export class CadDrawingRoom {
   /** Finished pictures and failures. */
-  readonly state = createSnapshotStore<CadDrawings>({ rows: {}, latest: {} })
+  readonly state = createSnapshotStore<CadDrawings>({ rows: {} })
   private readonly jobs = new Map<string, Job>()
   private frame: { element: HTMLIFrameElement; origin: string; ready: boolean } | undefined
   private active: { id: number; job: Job } | undefined
@@ -147,11 +147,6 @@ export class CadDrawingRoom {
     this.jobs.delete(job.key)
     this.state.update((state) => {
       state.rows[job.key] = row
-      const drawing = row.drawing
-      if (drawing?.total !== undefined) {
-        const part = `${job.projectId}/${drawing.part.slug}`
-        state.latest[part] = Math.max(state.latest[part] ?? 0, drawing.total)
-      }
     })
     void this.advance()
   }

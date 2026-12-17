@@ -110,6 +110,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
       }
       if (event.data.type === 'castudio:opened' && request && event.data.page === page.current
         && event.data.sessionId === sessionId && event.data.seq === request.seq && event.data.part === request.part
+        && event.data.workspace === request.workspace && event.data.run === request.run && event.data.sourceHash === request.sourceHash
         && event.data.path === request.path && event.data.partId === request.partId && event.data.revision === request.revision) {
         setFailure(typeof event.data.error === 'string' ? { seq: request.seq, error: event.data.error } : undefined)
         if (event.data.closed === true && request.readOnly) props.dismissReference(sessionId, request.seq)

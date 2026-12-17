@@ -22,13 +22,13 @@ const cad = {
 } as never as CadState
 const revision: CadResult = { kind: 'revision', request: 'run' }
 const drawing: CadDrawing = {
-  part: { slug: 'default', name: 'PLATE' }, file: 'PLATE.step', size: [95, 60, 12], images: ['data:a', 'data:b'], version: 2, total: 2,
+  part: { slug: 'default', name: 'PLATE' }, file: 'PLATE.step', size: [95, 60, 12], images: ['data:a', 'data:b'], version: 2,
   revision: 'r2', previous: 'r1', changedFaces: 3, loose: [{ tone: 'change', label: '圆角', from: 2, to: 3, unit: 'mm' }],
   notes: [{ image: 1, x: 0.9, y: 0.6, tone: 'change', label: '宽度', from: 80, to: 95, unit: 'mm' }],
 }
 
 function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/CAD') {
-  const drawings: CadDrawings = { rows: row === undefined ? {} : { [drawingKey('root', source, false)]: row }, latest: { 'root/default': 2 } }
+  const drawings: CadDrawings = { rows: row === undefined ? {} : { [drawingKey('root', source, false)]: row } }
   const face = {
     sessionId: 's', turn: { data: new Map([['cadResults', [source]]]) }, t: (key: keyof typeof zh) => zh[key],
     useCad: (select: (state: CadState) => unknown) => select(cad),
@@ -51,7 +51,7 @@ it('shows both versions, counts every edit and opens their comparison', () => {
   const face = mount(revision, { drawing })
   expect(screen.getByText('2 项尺寸已修改')).toBeTruthy()
   expect(screen.getByText('变化的 3 个面已标出')).toBeTruthy()
-  expect(screen.getAllByRole('img').map(image => image.getAttribute('alt'))).toEqual(['PLATE · 版本 1', 'PLATE · 版本 2 · 最新'])
+  expect(screen.getAllByRole('img').map(image => image.getAttribute('alt'))).toEqual(['PLATE · 版本 1', 'PLATE · 版本 2'])
   expect(screen.getAllByRole('listitem').map(item => [item.textContent, item.hasAttribute('data-unplaced')]))
     .toEqual([['宽度 80 → 95 mm', false], ['圆角 2 → 3 mm', true]])
   fireEvent.click(screen.getByRole('button', { name: zh.openComparison }))
@@ -60,15 +60,37 @@ it('shows both versions, counts every edit and opens their comparison', () => {
 
 it('shows a first publication as one picture with its size', () => {
   const { previous: _previous, ...first } = drawing
-  mount(revision, { drawing: { ...first, images: ['data:a'], version: 1, total: 1, notes: [], loose: [] } })
+  mount(revision, { drawing: { ...first, images: ['data:a'], version: 1, notes: [], loose: [] } })
   expect(screen.getByText('PLATE 已发布')).toBeTruthy()
   expect(screen.getByText('95 × 60 × 12 mm')).toBeTruthy()
   expect(screen.getByRole('button', { name: zh.openVersion })).toBeTruthy()
 })
 
+it('keeps the cached version number after another window publishes without a chat event', () => {
+  const cached = { ...drawing, version: 11, revision: 'r11' }
+  mount(revision, { drawing: cached })
+  cleanup()
+  mount(revision, { drawing: cached })
+  expect(screen.getByAltText('PLATE · 版本 11')).toBeTruthy()
+  expect(screen.queryByText(/最新/)).toBeNull()
+})
+
+it('marks a cached pass as historical and suppresses the pass headline when the source changed', () => {
+  const check: CadResult = { kind: 'check', request: 'old' }
+  const snapshot = { run: 'old', sourceHash: 'abcd', sourceRevision: 'r1' }
+  const old: CadDrawing = { ...drawing, snapshot, notes: [], loose: [{ tone: 'pass', label: '孔径' }] }
+  mount(check, { drawing: old })
+  expect(screen.getByText(zh.historical)).toBeTruthy()
+  expect(screen.getByText(/来源修订 r1/)).toBeTruthy()
+  cleanup()
+  mount(check, { drawing: { ...old, snapshot: { ...snapshot, stale: true, staleInputs: ['source'] } } })
+  expect(screen.getByText(zh.stale)).toBeTruthy()
+  expect(screen.queryByText(zh.checksPassed)).toBeNull()
+})
+
 it('counts failed checks and names the required value and its source', () => {
   mount({ kind: 'check', request: 'job' }, { drawing: {
-    ...drawing, images: ['data:a'], notes: [], loose: [
+    ...drawing, snapshot: { run: 'job', sourceHash: 'new' }, images: ['data:a'], notes: [], loose: [
       { tone: 'fail', label: '', to: 24.3, unit: 'mm', check: { kind: 'diameter', target: 24, tolerance: 0.1, evidence: '图纸 A-1' } },
       { tone: 'pass', label: '', to: 90, unit: '°', check: { kind: 'axis_angle', target: 90 } },
     ],

@@ -213,13 +213,14 @@ export function apply(ctx: Context): void {
     hooks: { cad: controller.snapshot, drawings: drawings.state },
     draw: (projectId, source, dark) => { drawings.draw(projectId, source, dark) },
     redraw: (projectId, source, dark) => { drawings.retry(projectId, source, dark) },
-    openResult: (sessionId, projectId, source, { part, revision, previous }) => {
+    openResult: (sessionId, projectId, source, { part, revision, previous, snapshot }) => {
       openCad()
       controller.requestOpen(sessionId, {
         projectId, part: part.slug, ...(part.partId === undefined ? {} : { partId: part.partId }),
         ...(source.kind === 'revision'
           ? { readOnly: true, ...(revision === undefined ? {} : { revision }), ...(previous === undefined ? {} : { compare: previous }) }
-          : { workspace: source.kind }),
+          : { readOnly: true, workspace: source.kind, run: source.request,
+            ...(snapshot?.run === source.request ? { sourceHash: snapshot.sourceHash } : {}) }),
       })
     },
   }

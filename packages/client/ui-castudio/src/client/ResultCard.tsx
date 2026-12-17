@@ -60,6 +60,8 @@ function headline(source: CadResult, drawing: CadDrawing, t: Translate): [string
   }
   const all = [...drawing.notes, ...drawing.loose]
   if (source.kind === 'check') {
+    if (!drawing.snapshot?.sourceHash || drawing.snapshot.run !== source.request || !all.length) return [t('resultCheck'), t('missingSnapshot')]
+    if (drawing.snapshot?.stale || drawing.snapshot?.staleInputs?.length) return [t('resultCheck'), t('stale')]
     const failed = all.filter(row => row.tone === 'fail').length, open = all.filter(row => row.tone === 'plain').length
     return [failed > 0 ? fill(t('checksFailed'), { count: failed }) : open > 0 ? fill(t('checksOpen'), { count: open }) : t('checksPassed'), fill(t('checkCount'), { count: all.length })]
   }
@@ -130,7 +132,6 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   const dark = useCad(state => state.theme === 'dark')
   const key = drawingKey(projectId, source, dark)
   const row = useDrawings(state => state.rows[key])
-  const latest = useDrawings(state => row?.drawing === undefined ? undefined : state.latest[`${projectId}/${row.drawing.part.slug}`])
   const [seen, setSeen] = useState(false)
   // Old turns draw only when the reader scrolls to them.
   useEffect(() => {
@@ -141,12 +142,13 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   }, [])
   useEffect(() => { if (seen) draw(projectId, source, dark) }, [seen, key, draw])
   const drawing = row?.drawing
-  const version = drawing?.version
+  const version = source.kind === 'revision' ? drawing?.version : undefined
+  const snapshot = drawing?.snapshot
   const [lead, rest] = drawing === undefined ? ['', ''] : headline(source, drawing, t)
   const before = version === undefined || drawing?.previous === undefined || drawing.images.length < 2 ? undefined : version - 1
   const tags = version === undefined ? [] : [
     ...(before === undefined ? [] : [source.since === undefined ? fill(t('version'), { number: before }) : t('versionBefore')]),
-    `${fill(t('version'), { number: version })}${version === latest ? ` · ${t('latest')}` : ''}`,
+    fill(t('version'), { number: version }),
   ]
   const listed = drawing === undefined ? [] : [...drawing.notes, ...drawing.loose]
   const unplaced = drawing === undefined ? []
@@ -154,6 +156,11 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       placeLabels(drawing.notes.filter(note => note.image === index), drawing.images.length > 1).rest)]
   const evidence = [...new Set(listed.flatMap(row => row.check?.evidence ?? []))]
   return <section ref={root} className={css.root} aria-label={t(TITLES[source.kind])} data-cad-result={source.kind}>
+    {drawing && source.kind !== 'revision' && <p className={css.headline} title={snapshot?.sourceHash}>
+      <strong>{snapshot?.sourceHash ? fill(t('snapshot'), { id: snapshot.sourceHash.slice(0, 12) }) : t('missingSnapshot')}</strong>
+      {snapshot?.sourceRevision && <span>{fill(t('sourceRevision'), { id: snapshot.sourceRevision.slice(0, 8) })}</span>}
+      {!snapshot?.stale && !snapshot?.staleInputs?.length && <> <span>{t('historical')}</span></>}
+    </p>}
     {drawing !== undefined && <p className={css.headline}><strong>{lead}</strong>{rest !== '' && <span>{rest}</span>}</p>}
     <div className={css.card}>
       {row?.error !== undefined

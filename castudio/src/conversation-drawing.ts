@@ -1,3 +1,4 @@
+import type { StructuralRecord } from './conversation-record';
 import type { Drawing, DrawingNote, DrawingSource } from '../shared/conversation-drawing';
 import type { CadInspectionJob } from '../shared/cad-inspections';
 import { sourceParameters, type ParameterEdit } from '../shared/source-parameters';
@@ -63,7 +64,7 @@ class DrawingRoom {
     await this.load(after, file(current.id, path), path);
     const drawing: Drawing = {
       part: { slug: part.slug, name: part.name, partId: part.partId }, file: path.split('/').pop()!, size: after.size(), images: [], notes: [], loose: [],
-      version: list.length - at, total: list.length, revision: current.id,
+      version: list.length - at, revision: current.id,
     };
     if (!old) return { ...drawing, images: [after.snapshot()] };
 
@@ -99,6 +100,7 @@ class DrawingRoom {
     const view = this.view(0, wideSize, dark);
     await this.load(view, `api/projects/${encodeURIComponent(part.id)}/file?path=${encodeURIComponent(job.outputPath + '/source.step')}`, 'source.step');
     const faces = readFaces(view.faceMeshes() ?? []), drawing: Drawing = {
+      snapshot: { run: job.id, sourceHash: job.source.sha256, sourceRevision: job.source.revision, stale: job.stale, staleInputs: job.staleInputs },
       part: { slug: part.slug, name: part.name, partId: part.partId }, file: job.source.path.split('/').pop()!, size: view.size(), images: [], notes: [], loose: [],
     };
     const locate = (index: unknown) => {
@@ -118,8 +120,7 @@ class DrawingRoom {
   }
 
   private async structural(project: string, run: string, dark: boolean): Promise<Drawing> {
-    type Run = { state: string; error?: string; source: string; summary?: { minimum_safety_factor?: number | null } };
-    const { part, found: job } = await this.owner(project, row => request<Run>(`api/projects/${encodeURIComponent(row.id)}/structural/${run}`).catch(() => undefined));
+    const { part, found: job } = await this.owner(project, row => request<StructuralRecord>(`api/projects/${encodeURIComponent(row.id)}/structural/${run}`).catch(() => undefined));
     if (job.state !== 'succeeded') throw new Error(job.error || '计算尚未完成');
     const surface = await request<SolidSurface>(`api/projects/${encodeURIComponent(part.id)}/structural/${run}/file?path=static/display.json`);
     const stress = surface.fields?.stress;
@@ -127,6 +128,7 @@ class DrawingRoom {
     const view = this.view(0, wideSize, dark), peak = stress.reduce((best, v, i) => Math.abs(v) > Math.abs(stress[best]) ? i : best, 0);
     view.setField(solidField(surface, { values: stress, maximum: Math.abs(stress[peak]), label: '' }).group); view.fit(closer);
     const drawing: Drawing = { part: { slug: part.slug, name: part.name, partId: part.partId }, file: job.source.split('/').pop()!, size: null, images: [], notes: [], loose: [] };
+    drawing.snapshot = { run: job.id, sourceHash: job.sourceHash };
     const moved = (surface.displacements ?? []).reduce((most, d) => Math.max(most, Math.hypot(...d)), 0), safety = job.summary?.minimum_safety_factor;
     const top: Loose = { tone: 'fail', label: 'stress', to: Math.abs(stress[peak]) / 1e6, unit: 'MPa' }, spot = view.spotOfPoint(surface.points[peak].map(v => v * 1000));
     if (spot) drawing.notes.push({ image: 0, ...spot, ...top }); else drawing.loose.push(top);

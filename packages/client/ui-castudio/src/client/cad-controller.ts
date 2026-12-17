@@ -27,8 +27,10 @@ export interface CadOpenTarget {
   readOnly?: boolean
   /** With `readOnly`: an earlier revision shown beside `revision`. */
   compare?: string
-  /** Show the geometry checks or the structural analysis of the part instead of its model. */
+  /** Open only the analysis whose run and source match this card. */
   workspace?: 'check' | 'structural'
+  run?: string
+  sourceHash?: string
 }
 /**
  * The latest request to show a file in one Session's CAD frame;
