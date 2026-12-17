@@ -32,6 +32,8 @@ Opening a `.step`, `.stp`, `.stl`, `.glb`, `.gltf`, `.obj`, `.CATPart` or `.CATP
 
 A blank CAD session shows “Choose a part to edit” above the composer, including when the only part is an unpublished root. The card lists `GET /api/projects/:rootId/parts` and recommends a part using the session's viewport, recent sessions and update times. “Set edit target” inserts a chip at the start of the draft and opens the workbench. Submit checks the identity and revision. “Read-only chat” leaves the session without a write target. Other parts mentioned with @ open at their recorded revisions. Each session retains its latest open request independently. Dismissing a read-only preview prevents replay on reconnect.
 
+A finished Turn shows what it produced as picture cards below the reply (`conversation.chat.turnTail`), read from its successful `cad_part` calls: the last published model, the last geometry check with checks and the last finished structural run. A publication that follows another one shows both versions side by side, marks the faces whose surface changed and labels a changed parameter only on a face that measures its new value; the others are listed below. `CadDrawingRoom` renders the pictures in one hidden CAStudio frame (`view=drawings`), one at a time when a card scrolls into view, and removes the frame after a minute without work. “Open the comparison” sends `castudio:open` with `revision` and `compare`; a check or an analysis opens its own workbench page through `workspace`. The blank page offers four openings of a CAD request (`conversation.hero.suggestions`); each one fills the composer and sends nothing.
+
 The Host face registers the `cadPart` Session projection when `sessionProjections` is present. Its value is `{ projectId, slug, name }` from the latest human `user/message` carrying a valid `<cad-part>` marker, or `null` before one; messages without a marker leave it unchanged. The value is part of Session summaries. Session rows in the sidebar show the part name as a compact trailing badge (`sidebar.session.row.trailing`). The package also registers the `castudio.part` Session subgroup provider, so each workspace groups its Sessions by part with Sessions that name no part last. The recommendation reads the same summary values.
 
 ## Simulation-driven CAD optimization
@@ -59,6 +61,7 @@ References and optimization history are submitted as ordinary message content wi
 ## Known Limitations and Deferred Work
 
 - Historical Pi chats remain separate files. Existing standalone CAStudio operation is preserved. Non-Chinese locales use the English CAD dictionary.
+- Result cards need CAStudio to draw; when it is unreachable the card says so and offers a retry. Older turns are drawn again after a page reload.
 - The Session list has no filter by part; its search matches only titles, workspaces and Session ids.
 
 ### Dev Note

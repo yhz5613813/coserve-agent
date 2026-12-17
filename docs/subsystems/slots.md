@@ -200,7 +200,8 @@ Factory: conversation.content [ConversationContent]
 ├─ conversation.hero.workspace
 │  └─ conversation.hero.workspace.directoryFlow
 ├─ conversation.hero.agentPreset
-└─ conversation.hero.options
+├─ conversation.hero.options
+└─ conversation.hero.suggestions
 
 Factory: conversation.chat.user.content [UserContent]
 ├─ conversation.chat.user.images [MessageImages]

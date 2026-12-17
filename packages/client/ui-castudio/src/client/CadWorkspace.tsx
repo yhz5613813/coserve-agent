@@ -190,7 +190,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     </div> : state.error && <div className={css.notice} role="alert">
       {state.error.kind === 'connection' ? t('connectionFailed') : t('operationFailed')} {state.error.message}
     </div>}
-    {failure && failure.seq === request?.seq && <div role="alert">{failure.error}</div>}
+    {failure && failure.seq === request?.seq && <div className={css.notice} role="alert"><span className={css.noticeText}>{failure.error}</span></div>}
     {project ? <iframe ref={frame} key={`${project.id}:${sessionId}:${state.serviceEpoch}`} className={css.frame} title={t('workspace')} src={source} onLoad={() => sendTheme()} />
       : <div className={css.empty} role="status">{state.pending ? t('loading') : t('pickProjectHint')}</div>}
   </section>

@@ -1,6 +1,6 @@
 /** Running Turn clock isolated from the transcript's render cycle. */
 import { memo, useEffect, useState } from 'react'
-import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FishLogo, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { formatRunDuration, LIVE_RUN_CLOCK_INTERVAL_MS } from './message-chrome.ts'
 import a11yCss from './accessibility.module.css'
@@ -39,6 +39,7 @@ export const RunningStatus = memo(function RunningStatus({ startTime, paused, ho
       )}
       <span className={css.runningDivider} aria-hidden="true" />
       <span className={css.runningContent}>
+        <span className={css.runningMark}><FishLogo size={22} /></span>
         <TextShimmer active={!holding} className={css.runningText}>{label}</TextShimmer>
       </span>
     </div>

@@ -17,7 +17,8 @@
 - button "账号菜单": 更多
 - banner:
   - button "打开右侧边栏"
-- text: 开始一个新的任务 预览版
+- text: 开始一个新的任务
+- paragraph: 描述零件、附上图纸或引用已有模型，CoServe AI 负责建模与检查，并保留每个版本。
 - button "选择工作区": workspace
 - button "标准模式"
 - textbox "描述你想要构建的内容, / 调用指令, @ 文件或对话"
@@ -26,3 +27,4 @@
 - button "计划模式已开启，按下关闭": 计划
 - button "选择模型，当前 DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "发送消息" [disabled]
+- paragraph: 内容由 AI 生成，关键尺寸请核对

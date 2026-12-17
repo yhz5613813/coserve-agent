@@ -1,17 +1,44 @@
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+}
+
+.mark {
+  display: inline-flex;
+  flex: none;
+}
+
+.name {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  font-weight: 500;
+}
+
+/* From this width the Turn's content is indented (ChatView.module.css) and the mark hangs beside it. */
+@container (min-width: 620px) {
+  .mark {
+    margin-left: -38px;
+    width: 28px;
+    justify-content: center;
+  }
+}
+
 .root {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  width: 100%;
   min-width: 0;
-  height: calc(33px + var(--dsh-content-font-delta, 0px));
-  padding: 0 0 8px;
+  height: 100%;
+  padding: 0;
   border: none;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
   background: none;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: var(--dsh-content-font-size, 14px);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   cursor: pointer;
   text-align: left;
   transition: color 100ms ease;

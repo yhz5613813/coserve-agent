@@ -92,6 +92,13 @@
   --dsh-chat-flow-gap: 12px;
 }
 
+/* With room for it, everything but the user's own messages is indented past the assistant's mark. */
+@container (min-width: 620px) {
+  :is(.column, :global([data-slot="conversation.chat.flow"])) > :is(.flowItem, [data-chat-group-key], .running):not([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]) {
+    padding-left: 38px;
+  }
+}
+
 /* Settled-flow identity boundary. It is neutral until it becomes the natural
    measurement/mount unit for a virtualizer without changing the column gap. */
 .flowItem {
@@ -266,6 +273,19 @@
   gap: 6px;
   margin-top: 4px;
   height: calc(28px + var(--dsh-content-font-delta, 0px));
+}
+
+.runningMark {
+  display: inline-flex;
+}
+
+@container (min-width: 620px) {
+  .runningMark {
+    justify-content: center;
+    width: 28px;
+    margin-left: -38px;
+    margin-right: 4px;
+  }
 }
 
 .runningText {

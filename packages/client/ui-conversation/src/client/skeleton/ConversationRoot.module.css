@@ -631,6 +631,36 @@
   display: none;
 }
 
+/* Openings for a first request, one centered wrapping row under the card. */
+.heroSuggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px var(--dsh-composer-side-clearance) 0;
+}
+
+.heroSuggestions:empty {
+  display: none;
+}
+
+.heroNote {
+  margin: 6px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* The home's dot field: even dots that fade towards the middle, where the headline and the composer stand. */
+.root[data-phase='hero'] .scrollBody,
+.embeddedBody[data-content-phase='hero'] .scrollBody {
+  --hero-dot: color-mix(in srgb, var(--dsw-alias-label-tertiary) 55%, transparent);
+  background:
+    radial-gradient(ellipse 60% 46% at 50% 50%, var(--dsw-alias-bg-base) 30%, transparent) 50% 50%,
+    radial-gradient(circle, var(--hero-dot) 0.9px, transparent 1.3px) 50% 50% / 32px 32px;
+}
+
 /* Hero: the composer sits inside the session scroll body; center there so
    the tree seat matches active (sticky footer) without a Root remount. */
 .root[data-phase='hero'] .scrollBody,

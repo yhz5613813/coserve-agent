@@ -4710,8 +4710,8 @@ describe('ChatView', () => {
     expect([...column.children].filter(child => !child.hasAttribute('data-text-interaction-surface')).at(-1)).toBe(status)
     expect(within(status as HTMLElement).getByRole('status').textContent).toBe('coserving 中')
     expect(status?.lastElementChild?.textContent).toBe('coserving 中')
-    // The running status carries no decorative mark: only the shimmering label.
-    expect(status?.querySelector('svg')).toBeNull()
+    // The brand mark stands where the finished Turn shows it; the label alone is announced.
+    expect(status?.querySelectorAll('svg')).toHaveLength(1)
     // The running bit clears before the Turn closes: the status keeps its slot unseen and unannounced.
     act(() => { h.setSession({ running: false }) })
     const held = column.querySelector<HTMLElement>('[data-chat-running]')

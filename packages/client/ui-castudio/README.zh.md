@@ -33,6 +33,8 @@ kind: "package-reference"
 
 空白 CAD 会话的输入框上方显示「选择修改目标」。即使项目只有未发布的默认零件，也可以选它完成首次建模。列表来自 `GET /api/projects/:rootId/parts`，按本会话视口、最近会话和更新时间推荐零件。点击「设为修改目标」会在草稿开头插入零件标签并打开工作台，发送时核对身份和修订。选择「只读对话」则不绑定修改目标。用 @ 引用其他零件时，打开的是消息记录的版本。各会话独立保留最后一次打开请求，关闭只读预览后不会在重连时再次打开它。
 
+一轮结束后，回复下方以图片卡片显示该轮的产出（`conversation.chat.turnTail`），依据是该轮成功的 `cad_part` 调用：最后发布的模型、最后一次带检查项的几何检查、最后完成的结构分析。在前一版之后发布时，卡片并排显示两个版本，标出表面有变化的面；只有当某个面量得参数的新值时，才把该参数标在这个面上，其余参数列在图片下方。`CadDrawingRoom` 在一个隐藏的 CAStudio 页面（`view=drawings`）中逐张绘制，卡片滚动到可见范围时才开始，空闲一分钟后移除该页面。「打开对比」发送带 `revision` 和 `compare` 的 `castudio:open`；几何检查和结构分析通过 `workspace` 打开各自的工作台页面。空白页提供四个 CAD 请求的开头（`conversation.hero.suggestions`），点击后只填入输入框，不发送。
+
 宿主端在 `sessionProjections` 存在时注册 `cadPart` Session projection。其值为最近一条带有效 `<cad-part>` 标记的人类 `user/message` 给出的 `{ projectId, slug, name }`，出现标记之前为 `null`；不带标记的消息不改变该值。该值属于 Session 摘要。侧栏的 Session 行以紧凑的尾部徽标（`sidebar.session.row.trailing`）显示零件名称。本包还注册 `castudio.part` Session 分组提供者，使每个工作区按零件对 Session 分组，未指定零件的 Session 排在最后。推荐规则读取同一摘要值。
 
 <a id="simulation-driven-cad-optimization"></a>
@@ -63,6 +65,7 @@ DSH 通过正常工作区发现机制读取项目 AGENTS.md 并发现工程技�
 ## 已知限制与延期工作
 
 - 历史 Pi 对话保留为独立文件。现有独立 CAStudio 运行方式保持可用。非中文语言使用英文 CAD 字典。
+- 结果卡片由 CAStudio 绘制；服务不可用时，卡片会说明原因并提供重试。页面重新加载后，旧轮次会重新绘制。
 - Session 列表不支持按零件筛选；其搜索只匹配标题、工作区和 Session id。
 
 ### 开发备注

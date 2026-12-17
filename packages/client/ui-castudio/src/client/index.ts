@@ -6,6 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
@@ -17,6 +18,10 @@ import { PartChoice, type PartChoiceFace } from './PartChoice.tsx'
 import { PartBadge } from './PartBadge.tsx'
 import { partFolder, partSubgroup, recentParts, recommendPart } from './part-choice.ts'
 import { CadWorkspace, CadOpenButton, type CadFace } from './CadWorkspace.tsx'
+import { CadResults, type CadResultFace } from './ResultCard.tsx'
+import { CadSuggestions } from './Suggestions.tsx'
+import { CadDrawingRoom } from './drawings.ts'
+import { cadResultsDefinition } from './turn-results.ts'
 import { CadViewer } from './CadViewer.tsx'
 import { CAD_VIEWER_ID, cadOpenTarget, cadViewerDefinition } from './cad-viewer.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -200,6 +205,34 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
     name: 'conversation.hero.options', id: 'cad-workspace', order: -10, locale: 'castudio', inject: buttonFace,
   }, CadOpenButton)), 'castudio.hero')
+  // A finished Turn shows what it published, checked or analysed as a picture card.
+  ctx.uiConversation.events.register(cadResultsDefinition)
+  const drawings = new CadDrawingRoom(id => bridge.workspaceUrl(id))
+  ctx.effect(() => () => { drawings.dispose() }, 'castudio.drawings')
+  const resultFace: CadResultFace = {
+    hooks: { cad: controller.snapshot, drawings: drawings.state },
+    draw: (projectId, source, dark) => { drawings.draw(projectId, source, dark) },
+    redraw: (projectId, source, dark) => { drawings.retry(projectId, source, dark) },
+    openResult: (sessionId, projectId, source, { part, revision, previous }) => {
+      openCad()
+      controller.requestOpen(sessionId, {
+        projectId, part: part.slug, ...(part.partId === undefined ? {} : { partId: part.partId }),
+        ...(source.kind === 'revision'
+          ? { readOnly: true, ...(revision === undefined ? {} : { revision }), ...(previous === undefined ? {} : { compare: previous }) }
+          : { workspace: source.kind }),
+      })
+    },
+  }
+  ctx.effect(() => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail', id: 'cad-results', order: -10, locale: 'castudio', inject: () => resultFace,
+  }, CadResults)), 'castudio.results')
+  ctx.effect(() => ctx.slots.inject('conversation.hero.suggestions', () => ctx.slots.register({
+    name: 'conversation.hero.suggestions', id: 'cad', locale: 'castudio',
+    inject: () => ({ startDraft: (id: SessionId, text: string) => {
+      const binding = ctx.sessions.binding(id)
+      if (binding) ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
+    } }),
+  }, CadSuggestions)), 'castudio.suggestions')
   // A blank CAD Session asks which part it continues; the answer is a chip its first, logged message carries.
   const declinedParts = createSnapshotStore<{ declined: SessionId[] }>({ declined: [] })
   const partChoiceFace = (sessionId: SessionId): PartChoiceFace => ({
