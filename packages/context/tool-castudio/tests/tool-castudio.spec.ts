@@ -188,8 +188,10 @@ describe('cad_part selected target', () => {
     try {
       let cwd = root
       if (folder === 'prepared') {
-        const { Store } = await import('../../../../castudio/server/storage.js')
-        const { prepareDshWorkspace } = await import('../../../../castudio/server/dsh-workspace.js')
+        // CAStudio has its own TypeScript project. Load the real fixture at runtime.
+        const server = new URL('../../../../castudio/server/', import.meta.url)
+        const { Store } = await import(new URL('storage.ts', server).href)
+        const { prepareDshWorkspace } = await import(new URL('dsh-workspace.ts', server).href)
         const store = new Store(root)
         await store.init()
         const project = await store.createProject('offline')
