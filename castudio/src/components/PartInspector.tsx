@@ -377,17 +377,19 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     if (edit && row === edit.row) {
       const value = edit.value.trim(), ready = !!value && value !== c.title && !agent && !building;
       return <form className="pi-constraint-edit" key={c.key} onSubmit={event => { event.preventDefault(); if (ready) requestRow(row, value); }}>
-        <textarea autoFocus rows={2} aria-label={'修改约束 ' + c.title} value={edit.value}
+        <textarea autoFocus rows={1} aria-label={'修改约束 ' + c.title} value={edit.value}
           onChange={event => setEditing({ ...edit, value: event.target.value.replace(/[\r\n]+/g, ' ') })}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeEdit(row); }
             if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
           }}/>
-        <nav><small>{agent || building ? '正在处理，暂不能提交' : '写入对话，确认后生效'}</small>
-          <button type="button" className="text-button" disabled={agent || building} onClick={() => requestRow(row,'')}>移除约束</button>
+        <small role="status">{agent || building ? '正在处理，暂不能提交' : '发送草稿并确认后生效'}</small>
+        <div className="pi-edit-actions">
+          <button type="button" className="text-button pi-remove" disabled={agent || building} onClick={() => requestRow(row,'')}>移除约束</button>
           <button type="button" className="text-button" onClick={() => closeEdit(row)}>取消</button>
-          <button type="submit" className="text-button" disabled={!ready}>写入草稿</button></nav>
+          <button type="submit" className="button primary" disabled={!ready}>写入草稿</button>
+        </div>
       </form>;
     }
     const line = <button type="button" className="pi-row" key={c.key} data-tone={c.tone} data-state={c.tone} data-review={c.tone ? undefined : c.reference?.status}

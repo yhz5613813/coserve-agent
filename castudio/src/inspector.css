@@ -44,10 +44,20 @@
 .part-inspector .pi-constraint-actions button:disabled{opacity:.45;cursor:default}
 .part-inspector .pi-constraint-actions svg{width:15px;height:15px}
 @media(hover:none){.pi-constraint>.pi-constraint-actions{width:auto;overflow:visible;opacity:1}}
-.pi-constraint-edit{display:flex;flex-direction:column;gap:4px;padding:6px 8px}
-.part-inspector .pi-constraint-edit textarea{box-sizing:border-box;width:100%;resize:vertical;padding:6px 8px;border:1px solid var(--wb-line);border-radius:8px;background:var(--embed-bg);color:var(--wb-text);font:inherit}
-.pi-constraint-edit nav{display:flex;align-items:center;gap:8px}
-.pi-constraint-edit nav>small{flex:1}
+.pi-constraint-edit{display:flex;flex-direction:column;gap:6px;padding:8px;container-type:inline-size}
+.part-inspector .pi-constraint-edit textarea{
+  box-sizing:border-box;width:100%;min-height:36px;max-height:6em;line-height:1.5;
+  field-sizing:content;resize:none;padding:7px 9px;border:1px solid var(--wb-line);border-radius:8px;
+  background:var(--embed-bg);color:var(--wb-text);font:inherit;
+}
+.part-inspector .pi-constraint-edit textarea:focus-visible{outline:1px solid var(--embed-accent,var(--wb-text));outline-offset:-1px}
+.part-inspector .pi-constraint-edit small{font-size:12px;line-height:1.5}
+.pi-edit-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.studio .part-inspector .pi-edit-actions button{white-space:nowrap;padding-inline:8px;min-height:30px;font-size:13px}
+.studio .part-inspector .pi-edit-actions .pi-remove{margin-right:auto;color:var(--embed-danger,#b64646);padding-inline:4px}
+@container (max-width:195px){
+  .pi-edit-actions .pi-remove{flex-basis:100%;justify-content:flex-start;text-align:left}
+}
 .pi-constraint-note:empty{display:none}
 .part-inspector .pi-constraint-note{padding:4px 8px}
 .pi-check-list .pi-kind{flex-shrink:0;color:var(--wb-muted);font-size:11px;font-style:normal}
