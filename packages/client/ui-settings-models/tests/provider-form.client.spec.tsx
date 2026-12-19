@@ -645,8 +645,7 @@ describe('endpoint interrogation', () => {
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} 2`).value).toBe('fresh')
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelName} 2`).value).toBe('Fresh')
     expandModel(2)
-    // The disclosed context window is left to the route default; the output cap is kept.
-    expect(screen.getByLabelText<HTMLInputElement>(`${en.contextWindow} 2`).value).toBe('')
+    expect(screen.getByLabelText<HTMLInputElement>(`${en.contextWindow} 2`).value).toBe('4096')
     expect(screen.getByLabelText<HTMLInputElement>(`${en.maxTokens} 2`).value).toBe('2048')
 
     expect(within(screen.getByRole('group', { name: `${en.modelInputTypes} 2` })).getByRole<HTMLInputElement>('checkbox', { name: en.modelInputImage }).checked).toBe(true)
@@ -654,7 +653,7 @@ describe('endpoint interrogation', () => {
     await waitFor(() => { expect(mutate).toHaveBeenCalled() })
     expect(firstMutate(mutate).ops[0]?.value).toEqual([
       { id: 'kept', contextWindow: 111 },
-      { id: 'fresh', maxTokens: 2048, name: 'Fresh', input: ['text', 'image'] },
+      { id: 'fresh', contextWindow: 4096, maxTokens: 2048, name: 'Fresh', input: ['text', 'image'] },
     ])
   })
 
@@ -846,6 +845,7 @@ describe('endpoint interrogation', () => {
     fireEvent.click(first)
     fireEvent.click(first)
     fireEvent.click(screen.getByText(en.fetchAdopt))
+    await waitFor(() => { expect(screen.getByText<HTMLButtonElement>(en.apply).disabled).toBe(false) })
     fireEvent.click(screen.getByText(en.apply))
 
     await waitFor(() => { expect(mutate).toHaveBeenCalled() })

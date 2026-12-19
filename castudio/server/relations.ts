@@ -1,18 +1,34 @@
 import { createHash } from 'node:crypto';
+import { offsetStatus } from '../shared/offset-status.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Euler, Vector3 } from 'three';
 import type { Assembly } from '../shared/types.js';
 import type { History } from './history.js';
-import { HttpError, jsonRead, rootOf, safePath, Store } from './storage.js';
+import { HttpError, jsonRead, jsonWrite, rootOf, safePath, Store } from './storage.js';
 import { runProcess } from './process.js';
 
 type XYZ = [number, number, number];
 type Anchor = { name: string; point: XYZ; direction?: XYZ; component?: string; partId?: string; revision?: string; path?: string };
 type Offset = { a: string; b: string; axis: 'x' | 'y' | 'z'; mm: number; tolerance: number; evidence: string; toleranceSource: string };
 export type Relations = { anchors: Anchor[]; offsets: Offset[] };
-export type Binding = { partId: string; relations?: { step?: Relations; assembly?: Relations }; relationVersion?: number };
+type Plans = { step?: Relations; assembly?: Relations };
+export type Binding = { baseline?: number; partId: string; relations?: Plans; relationVersion?: number; inactive?: Record<string, Plans> };
+
+// One atomic file per session. Never reuse an earlier pin, even on A → B → A.
+export function switchBinding(previous: Binding | null, partId: string, expectedVersion?: number | null): Binding {
+  const version = previous ? previous.relationVersion ?? 0 : null;
+  if (expectedVersion !== undefined ? expectedVersion !== version : previous && previous.partId !== partId)
+    throw new HttpError(409, '修改目标或约束已变化，请重新选择');
+  if (!previous) return { partId };
+  if (previous.partId === partId) return previous;
+  const inactive = { ...previous.inactive };
+  if (previous.relations) inactive[previous.partId] = previous.relations;
+  const relations = inactive[partId];
+  delete inactive[partId];
+  return { partId, relations, inactive, relationVersion: (previous.relationVersion ?? 0) + 1 };
+}
 export type RelationPin = { sessionId: string; version: number };
 export const targetPath = (store: Store, id: string, client: string) =>
   path.join(store.projectRoot(rootOf(id)), 'targets', createHash('sha256').update(client).digest('hex') + '.json');
@@ -64,11 +80,68 @@ export function validateRelations(plan: Relations) {
   return assembly ? 'assembly' : 'step';
 }
 
+// Part state is authoritative even when the caller is the UI or a restore.
+type Shared = { generation:number; relations?:Plans; reason?:string }
+const relationFile = (store:Store,id:string,partId:string) =>
+  path.join(store.projectRoot(rootOf(id)), 'relations', createHash('sha256').update(partId).digest('hex')+'.json');
+
+async function shared(store:Store,id:string,partId:string):Promise<Shared> {
+  const file = relationFile(store,id,partId);
+  const saved = await jsonRead<Shared|null>(file,null);
+  if (saved) return saved;
+  // Older sessions stored active and inactive plans with the target selection.
+  const folder = path.dirname(targetPath(store,id,''));
+  const files = await fs.readdir(folder).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [] as string[];
+  });
+  const plans:Plans = {};
+  for (const name of files.filter(f => /^[a-f0-9]{64}\.json$/.test(f))) {
+    const b = await jsonRead<Binding|null>(path.join(folder,name),null);
+    const previous = b?.partId===partId ? b.relations : b?.inactive?.[partId];
+    for (const mode of ['step','assembly'] as const) {
+      const plan = previous?.[mode];
+      if (!plan) continue;
+      if (plans[mode] && JSON.stringify(plans[mode])!==JSON.stringify(plan))
+        throw new HttpError(409,'多个旧会话的约束不同，请先核对并合并');
+      plans[mode] = plan;
+    }
+  }
+  return { generation:0, relations:Object.keys(plans).length ? plans : undefined };
+}
+
+export async function activeBinding(store:Store,id:string,client:string) {
+  const b = await jsonRead<Binding|null>(targetPath(store,id,client),null);
+  if (!b) return null;
+  const state = await shared(store,id,b.partId);
+  return {...b, relations:state.relations, baseline:state.generation,
+    relationVersion:(b.relationVersion ?? 0)+state.generation-(b.baseline ?? 0)};
+}
+
+export async function bindPart(store:Store,id:string,client:string,next:Binding) {
+  const state = await shared(store,id,next.partId);
+  // Keep only legacy plans that have not yet migrated to part storage.
+  const inactive:Record<string,Plans> = {};
+  for (const [partId,plan] of Object.entries(next.inactive ?? {})) {
+    if (!await jsonRead<Shared|null>(relationFile(store,id,partId),null)) inactive[partId]=plan;
+  }
+  await jsonWrite(targetPath(store,id,client),{partId:next.partId,baseline:state.generation,
+    inactive, relations:state.generation===0 ? state.relations : undefined,
+    relationVersion:Math.max(next.relationVersion ?? 0,state.generation)});
+}
+
+export async function saveRelations(store:Store,id:string,binding:Binding,relations:Plans,reason?:string) {
+  await jsonWrite(relationFile(store,id,binding.partId),{
+    generation:(binding.baseline ?? 0)+1, relations, reason
+  });
+}
+
 async function pinnedRelations(store: Store, id: string, pin?: RelationPin) {
-  if (pin === undefined) return;
+  const partId = (await store.project(id)).partId!;
+  if (pin === undefined) return (await shared(store,id,partId)).relations;
   if (!label(pin?.sessionId)) throw new HttpError(400, '缺少约束会话');
-  const binding = await jsonRead<Binding | null>(targetPath(store, id, pin.sessionId), null);
-  if (!binding || binding.partId !== (await store.project(id)).partId || (binding.relationVersion ?? 0) !== pin.version)
+  const binding = await activeBinding(store,id,pin.sessionId);
+  if (!binding || binding.partId !== partId || binding.relationVersion !== pin.version)
     throw new HttpError(409, '零件或约束已更新，请重新读取');
   return binding.relations;
 }
@@ -76,7 +149,7 @@ async function pinnedRelations(store: Store, id: string, pin?: RelationPin) {
 function verify(plan: Relations, points: Map<string, Vector3>) {
   return plan.offsets.map(r => {
     const actual = points.get(r.b)![r.axis] - points.get(r.a)![r.axis];
-    if (!Number.isFinite(actual) || Math.abs(actual - r.mm) > r.tolerance + 1e-9)
+    if (offsetStatus(actual, r.mm, r.tolerance) !== 'pass')
       throw new HttpError(409, `${r.a} → ${r.b} 沿 ${r.axis} 实测 ${actual} mm，要求 ${r.mm} ± ${r.tolerance} mm（${r.evidence}）`);
     return { ...r, actual };
   });
@@ -93,13 +166,17 @@ export async function checkAssembly(history: History, id: string, assembly: Asse
     const c = assembly.components.find(c => c.id === a.component);
     const part = parts.find(p => p.partId === a.partId);
     if (!c || !part || c.part !== part.slug || c.path !== a.path) throw new HttpError(409, '装配引用已变化：' + a.name);
-    const key = JSON.stringify([part.id, a.revision, c.path]);
+    if (c.revision && (c.partId !== a.partId || c.revision !== a.revision)) throw new HttpError(409, '装配零件修订已变化：' + a.name);
+    const key = JSON.stringify([part.id, a.revision, c.path, c.revision]);
     if (!verified.has(key)) {
-      const current = (await history.publications(part.id))[0];
+      const releases = await history.publications(part.id);
+      const current = c.revision ? releases.find(r => r.id === c.revision) : releases[0];
       if (!current || current.id !== a.revision || !current.formats.includes(c.path)) throw new HttpError(409, '装配零件修订已变化：' + a.name);
       const saved = await history.file(part.id, current.id, c.path);
-      const disk = await fs.readFile(await safePath(store.workspace(part.id), c.path));
-      if (!saved.equals(disk)) throw new HttpError(409, '装配模型在发布后已变化：' + a.name);
+      if (!c.revision) {
+        const disk = await fs.readFile(await safePath(store.workspace(part.id), c.path));
+        if (!saved.equals(disk)) throw new HttpError(409, '装配模型在发布后已变化：' + a.name);
+      }
       verified.add(key);
     }
     const [x,y,z] = c.rotation.map(deg => deg * Math.PI / 180);

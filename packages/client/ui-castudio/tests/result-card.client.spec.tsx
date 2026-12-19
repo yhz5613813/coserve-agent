@@ -18,7 +18,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const cad = {
-  theme: 'light', projects: [{ id: 'root', name: 'CAD', workspacePath: 'C:/CAD', workspaceUrl: 'http://127.0.0.1:4317/' }],
+  theme: 'light', preference: 'system', projects: [{ id: 'root', name: 'CAD', workspacePath: 'C:/CAD', workspaceUrl: 'http://127.0.0.1:4317/' }],
 } as never as CadState
 const revision: CadResult = { kind: 'revision', request: 'run' }
 const drawing: CadDrawing = {
@@ -28,9 +28,10 @@ const drawing: CadDrawing = {
 }
 
 function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/CAD') {
+  source = { ...source, cacheScope: JSON.stringify(['s','root',1]) }
   const drawings: CadDrawings = { rows: row === undefined ? {} : { [drawingKey('root', source, false)]: row } }
   const face = {
-    sessionId: 's', turn: { data: new Map([['cadResults', [source]]]) }, t: (key: keyof typeof zh) => zh[key],
+    sessionId: 's', turn: { turn: 1, data: new Map([['cadResults', [source]]]) }, t: (key: keyof typeof zh) => zh[key],
     useCad: (select: (state: CadState) => unknown) => select(cad),
     useSessions: (select: (state: object) => unknown) => select({ byId: { s: { cwd } } }),
     useDrawings: (select: (state: CadDrawings) => unknown) => select(drawings),
@@ -43,7 +44,7 @@ function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/C
 it('asks for the picture once the card is in view', () => {
   const face = mount(revision)
   expect(screen.getByRole('status').textContent).toBe(zh.drawing)
-  expect(face.draw).toHaveBeenCalledWith('root', revision, false)
+  expect(face.draw).toHaveBeenCalledWith('root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, false)
   expect(screen.queryByRole('button')).toBeNull()
 })
 
@@ -55,7 +56,44 @@ it('shows both versions, counts every edit and opens their comparison', () => {
   expect(screen.getAllByRole('listitem').map(item => [item.textContent, item.hasAttribute('data-unplaced')]))
     .toEqual([['宽度 80 → 95 mm', false], ['圆角 2 → 3 mm', true]])
   fireEvent.click(screen.getByRole('button', { name: zh.openComparison }))
-  expect(face.openResult).toHaveBeenCalledWith('s', 'root', revision, drawing)
+  expect(face.openResult).toHaveBeenCalledWith('s', 'root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, drawing)
+})
+
+it('separates references from nominal checks and preserves drawing evidence', async () => {
+  mount(revision, { drawing: { ...drawing, checks: [{title:'外径',status:'pass',actual:'165 mm'}],
+    references:[{title:'轮廓随图',evidence:{image:1,x:10,y:30}}] } })
+  const list=screen.getByText('约束 · 2 项 · 1 参考 · 数值全部吻合').closest('details')!
+  expect(list.open).toBe(true)
+  expect([...list.querySelectorAll('i')].map(el=>el.textContent)).toEqual(['参考','数值'])
+  expect(screen.getByText('附图 1 · 查看标记')).toBeTruthy()
+})
+
+it('expands a reference-only result without requiring a measurement', () => {
+  mount(revision, { drawing: { ...drawing, checks: [], references:[{title:'开口朝外'}] } })
+  expect(screen.getByText('开口朝外').closest('details')?.open).toBe(true)
+})
+
+it('opens exceptions first and shows each nominal measurement once', () => {
+  mount(revision, { drawing: { ...drawing, checks: [
+    { title: '外径', status: 'pass', actual: '165 mm' },
+    { title: '孔距', status: 'unknown', actual: '未测量' },
+    { title: '厚度', status: 'fail', actual: '12 mm' },
+  ] } })
+  const details = screen.getByText('约束 · 3 项 · 1 不满足 · 1 未验证').closest('details')!
+  expect(details.open).toBe(true)
+  expect([...details.querySelectorAll('small')].map(item => item.textContent)).toEqual(['12 mm', '未测量', '165 mm'])
+  expect(screen.getByRole('alert').textContent).not.toContain('12 mm')
+})
+
+it('offers a reversible disclosure when more than four readings share a narrow card', () => {
+  const loose = Array.from({ length: 5 }, (_, i) => ({ ...drawing.loose[0]!, label: '尺寸' + i }))
+  mount(revision, { drawing: { ...drawing, notes: [], loose } })
+  const button = screen.getByRole('button', { name: '查看全部 5 项' })
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(button)
+  expect(screen.getByRole('list').hasAttribute('data-expanded')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: zh.collapseReadings }))
+  expect(screen.getByRole('list').hasAttribute('data-expanded')).toBe(false)
 })
 
 it('shows a first publication as one picture with its size', () => {
@@ -106,7 +144,7 @@ it('reports a failed drawing with its reason and draws it again on request', () 
   const face = mount(revision, { error: '模型文件读取失败' })
   expect(screen.getByRole('status').textContent).toContain('模型文件读取失败')
   fireEvent.click(screen.getByRole('button', { name: zh.retry }))
-  expect(face.redraw).toHaveBeenCalledWith('root', revision, false)
+  expect(face.redraw).toHaveBeenCalledWith('root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, false)
 })
 
 it('renders nothing for a Session outside a CAD project', () => {

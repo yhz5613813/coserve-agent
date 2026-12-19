@@ -71,6 +71,7 @@ export async function loadAssembly(assembly: AssemblyView, options: ImportOption
     const response = await fetch(component.url, { signal: options.signal });
     if (!response.ok) throw new Error(`组件 ${label} 读取失败`);
     const node = new THREE.Group(); node.name = label; node.userData.assembly_group = label;
+    node.userData.componentId = component.id;
     node.position.fromArray(component.position);
     node.rotation.set(...component.rotation.map(THREE.MathUtils.degToRad) as [number, number, number]);
     node.add(await loadModel(component.path, await response.arrayBuffer(), { ...options, progress: text => options.progress?.(`${label}：${text}`) }));

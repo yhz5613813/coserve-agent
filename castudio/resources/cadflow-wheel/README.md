@@ -7,18 +7,19 @@ runtime DLL closure, all bundled inside the `cadflow/` package directory.
 
 ## Provenance
 
-- Source: <https://github.com/yhz5613813/CadFlow> `main` @ `76b1045`
-  (`76b1045813065c0df920a10ecdb50001d9ec1e70`). Upstream still reports
-  0.2.0. This build includes G2 fillets, surface blends and surface analysis.
+- Source: <https://github.com/yhz5613813/CadFlow> `main` @ `8d377be`
+  (`8d377be5e0fb785b2a41b3de93f592d3c5715a70`). Upstream still reports
+  0.2.0. This build adds verified spline fits and fixes revolved profiles.
 - Built with MSVC 2022 and CMake/Ninja using the upstream OCCT headers
   and import libraries generated from the existing OCCT 7.9.3 DLL exports.
   The bundled OCCT runtime is unchanged.
-- Apply `official-windows.patch` to the upstream checkout before building.
-  It resolves Windows OCCT import libraries and avoids the Windows `near`
-  macro in the surface continuity check.
-- `build_wheel_official.ps1` builds the base wheel from the official source;
-  `bundle_wheel.py` unpacks it, copies the native DLL closure into `cadflow/`
-  and repacks. Both are kept for reproducibility.
+- Run `build-native.cmd <directory-containing-OCCT-DLLs>` from a clean
+  checkout of that commit. Windows import library support is now upstream.
+  Unpack the previous 0.2.0 wheel with `python -m wheel unpack`, refresh
+  `cadflow/` from `python/cadflow/`, `cadflow/include/cadflow_core.h` from
+  `native/include/` and `cadflow/cadflow_core.dll` from `out/`, then run
+  `python -m wheel pack`. Preserve the OCCT libraries and scene contracts.
+  The older patch and D-drive build scripts apply only to the previous revision.
 
 ## Installing
 

@@ -136,12 +136,12 @@ function capacitySpelling(value: number | undefined): string {
 }
 
 /**
- * Adopt a candidate, preserving its disclosed output cap and input types. The disclosed context window is not copied:
- * gateways report it unreliably (a 1M model listed with a few thousand tokens), and an empty field uses the route default.
+ * Copy advertised capacities into editable fields. Missing values inherit the route defaults.
  */
 function adopt(candidate: LlmDiscoveredModel): ModelDraft {
   return {
     id: candidate.id,
+    ...candidate.contextWindow === undefined ? {} : { contextWindow: candidate.contextWindow },
     ...candidate.name === undefined ? {} : { name: candidate.name },
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
     ...candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] },

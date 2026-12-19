@@ -29,6 +29,9 @@ export const RIGHTBAR_MIN = 300
 export const RIGHTBAR_MAX_RATIO = 0.7
 /** First-open right panel preference as a fraction of the frame. */
 export const RIGHTBAR_DEFAULT_RATIO = 0.45
+export const CAD_DEFAULT_RATIO = 0.73
+export const CAD_MAX_RATIO = 0.85
+export const CAD_CENTER_MIN = 344
 
 /**
  * Clamp a panel width into its contract range.
@@ -49,16 +52,19 @@ export function clampWidth(px: number, min: number, max: number): number {
  * @param collapsedWidth - track width of the closed sidebar; the default keeps
  *   the icon rail, 0 hides the column entirely (macOS desktop).
  * @param centeredSidebar - place an expanded sidebar's edge at the frame midpoint.
+ * @param cad - use the compact conversation width and larger workspace limit.
  * @returns actual widths after shrinking or removing the right track; only
  *   without that track may the center fall below its minimum, down to zero.
  */
 export function computeColumns(
   viewport: number, sidebar: number, rightbar: number, collapsedWidth = SIDEBAR_COLLAPSED, centeredSidebar = false,
+  cad = false,
 ): Columns {
   const s = sidebar === 0 ? collapsedWidth : centeredSidebar ? viewport / 2 : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
-  const available = viewport - s - CENTER_MIN
+  const available = viewport - s - (cad ? CAD_CENTER_MIN : CENTER_MIN)
+  const maxRatio = cad ? CAD_MAX_RATIO : RIGHTBAR_MAX_RATIO
   const r = rightbar === 0 || available < RIGHTBAR_MIN
     ? 0
-    : Math.min(available, clampWidth(rightbar, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO))
+    : Math.min(available, clampWidth(rightbar, RIGHTBAR_MIN, viewport * maxRatio))
   return { sidebar: s, center: Math.max(0, viewport - s - r), rightbar: r }
 }

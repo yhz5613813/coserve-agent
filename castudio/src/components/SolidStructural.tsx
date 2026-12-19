@@ -1,5 +1,5 @@
 import {useContext,useEffect,useMemo,useRef,useState} from 'react';
-import {Gauge,LoaderCircle} from 'lucide-react';
+import {LoaderCircle} from 'lucide-react';
 import {Numeric} from './Numeric';
 import {solidField,type FieldScale,type SolidSurface} from '../scene/solid-field';
 import {StageCard,StageContext,StageScale} from './Stage';
@@ -96,10 +96,12 @@ export function SolidResult({run,file,active}:{run:any;file:(p:string,download?:
  const scale=useMemo(()=>{const values=display?.fields?.[field];return values&&solidFieldScale(values,field);},[display,field]);
  useStageField({surface:scale&&display,scale,factor,active});
  return <>
-  <p className="ui-hint">线弹性小变形静力分析{run.material&&` · E ${run.material.E_MPa} MPa · ν ${run.material.nu}`}{safety==null?' · 未填写屈服强度，不计算安全系数':''}。</p>
+  <p className="ui-hint">线弹性小变形{safety==null?' · 缺少屈服强度':''}</p>
   <div className="ui-actions"><select className="ui-select sm" aria-label="云图变量" value={field} onChange={e=>setField(e.target.value)}><option value="stress">Mises 应力</option><option value="displacement">总位移</option></select><Numeric required label="变形倍率" className="ui-check" inputClassName="ui-input sm" style={{width:56}} min={0} max={1000} step={10} value={factor} onCommit={v=>{if(v!==undefined)setFactor(Math.max(0,v));}}/></div>
   {error&&<p className="form-error" role="alert">{error}</p>}
-  {active&&scale&&<StageCard icon={<Gauge/>} title={field==='stress'?'等效应力 · 表面节点':'总位移 · 表面节点'}><StageScale low="0" high={scale.label}/></StageCard>}
+  {active&&scale&&<StageCard title={field==='stress'?'von Mises 等效应力':'总位移'} aside={<span className="field-meta">表面节点</span>}>
+    <StageScale low={field==='stress'?'0 MPa':'0 mm'} high={scale.label}/>
+  </StageCard>}
   <div className="ui-actions">{s.report_error?<span role="alert" className="form-error">{s.report_error}</span>:<a className="button primary" href={file('static/report.pdf',true)}>下载报告</a>}<a className="button" href={file('static/analysis.inp',true)}>求解输入文件</a></div>
  </>;
 }

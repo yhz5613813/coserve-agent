@@ -1,5 +1,13 @@
 .workspace { display: flex; flex: 1; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
+.toolbar { display: flex; align-items: center; gap: 4px; padding: 0 10px 1px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
+.preview { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 6px 12px; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); overflow-wrap: anywhere; }
+.toolbar button, .rename input, .open { font-family: inherit; font-size: 13px; font-weight: 500; line-height: 20px; letter-spacing: .01em; }
+.toolbar button { min-height: 32px; padding-inline: 10px; border-radius: 9px; color: var(--dsw-alias-label-secondary); }
+.toolbar .project { color: var(--dsw-alias-label-primary); min-width: 0; margin-right: auto; }
+.appearance { display: flex; margin-left: auto; flex-shrink: 0; }
+.appearance button { width: 32px; padding: 0; }
+.appearance svg { width: 17px; height: 17px; }
+.toolbar .project::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); margin-left: 6px; }
 .project { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frame { flex: 1; width: 100%; min-width: 0; min-height: 0; border: 0; font-family: inherit; }
 .notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; font-size: 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); overflow-wrap: anywhere; }
@@ -7,5 +15,14 @@
 .noticeActions { display: flex; align-items: center; gap: 4px; }
 .hint { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px; color: var(--dsw-alias-label-tertiary); font-size: 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
 .empty { display: grid; place-items: center; flex: 1; padding: 24px; color: var(--dsw-alias-label-tertiary); font-size: 13px; line-height: 1.7; text-align: center; }
-.rename { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.rename input { width: 150px; min-width: 80px; }
+.rename { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; }
+.rename input { flex: 1 1 140px; min-width: 100px; height: 32px; padding: 0 11px; background: var(--dsw-alias-bg-base); color: inherit; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 9px; }
+.rename input:focus { border-color: var(--dsw-alias-label-primary); outline: 3px solid var(--dsw-alias-interactive-bg-active); }
+.rename button:first-of-type { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); }
+.open { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 9px; padding: 6px 10px; font-size: 14px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; }
+.open { white-space: nowrap; flex: none; }
+@container (max-width: 360px) {
+  .open { padding: 6px; }
+  .open span { display: none; }
+}
+.open:hover { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }

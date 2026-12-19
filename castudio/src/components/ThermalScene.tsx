@@ -40,6 +40,7 @@ export function ThermalScene(props:Props){
       const bounds=geometry.boundingBox!,center=bounds.getCenter(new THREE.Vector3()),span=Math.max(bounds.getSize(new THREE.Vector3()).length(),1e-6);
       const camera=new THREE.PerspectiveCamera(34,1,span/1000,span*100);camera.up.set(0,0,1);
       const distance=()=>span*.5/Math.sin(THREE.MathUtils.degToRad(17))*1.04*coveredArea(target).scale;
+      let fitted=coveredArea(target).scale;
       camera.position.copy(center).addScaledVector(new THREE.Vector3(.8,-1.25,.95).normalize(),distance());
       const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));target.appendChild(renderer.domElement);
       const controls=new OrbitControls(camera,renderer.domElement);controls.target.copy(center);
@@ -146,7 +147,10 @@ export function ThermalScene(props:Props){
         if(position&&embeddedStart){embeddedStart=null;latest.current.onCommit?.({kind:'embedded',center_m:position});}latest.current.onPreview?.(null);
       });
       renderer.domElement.addEventListener('pointerdown',pointerDown,true);renderer.domElement.addEventListener('pointermove',pointerMove,true);renderer.domElement.addEventListener('pointerup',pointerUp,true);renderer.domElement.addEventListener('pointercancel',cancelDrag);window.addEventListener('keydown',escape);
-      const resize=new ResizeObserver(()=>{if(target.clientWidth<2||target.clientHeight<2)return;renderer.setSize(target.clientWidth,target.clientHeight);camera.aspect=target.clientWidth/target.clientHeight;const {width,height,left,right,bottom}=coveredArea(target);camera.setViewOffset(width,height,(right-left)/2,bottom/2,width,height);render();});resize.observe(target);
+      const resize=new ResizeObserver(()=>{if(target.clientWidth<2||target.clientHeight<2)return;renderer.setSize(target.clientWidth,target.clientHeight);camera.aspect=target.clientWidth/target.clientHeight;const {width,height,left,right,top,bottom,scale}=coveredArea(target);
+        // Less free room moves the camera away by the same proportion and keeps the user's zoom.
+        if(scale!==fitted){camera.position.sub(controls.target).multiplyScalar(scale/fitted).add(controls.target);fitted=scale;controls.update();}
+        camera.setViewOffset(width,height,(right-left)/2,(bottom-top)/2,width,height);render();});resize.observe(target);
       for(const card of target.closest('.studio-stage')?.querySelectorAll('[data-covers]')??[])resize.observe(card);
       cleanup=()=>{remember();resize.disconnect();cancelAnimationFrame(frameId);window.removeEventListener('keydown',escape);renderer.domElement.removeEventListener('pointerdown',pointerDown,true);renderer.domElement.removeEventListener('pointermove',pointerMove,true);renderer.domElement.removeEventListener('pointerup',pointerUp,true);renderer.domElement.removeEventListener('pointercancel',cancelDrag);clearOverlays();transform.dispose();controls.dispose();geometry.dispose();material.dispose();edges.geometry.dispose();edges.material.dispose();grid.dispose();renderer.dispose();renderer.domElement.remove();};
       engine.current={paint,overlays:()=>drawOverlays(),view:direction=>{
@@ -158,7 +162,7 @@ export function ThermalScene(props:Props){
   },[props.identity,layer]);
   useEffect(()=>{try{engine.current?.paint();}catch(error){props.onError?.((error as Error).message);}},[props.field,ready]);
   useEffect(()=>{engine.current?.overlays();},[props.overlays,props.activeId,props.disabled,props.tool,ready]);
-  return layer&&createPortal(<div className="thermal-stage"><div className="thermal-canvas" ref={host} aria-label="热分析三维视口"/>
+  return layer&&createPortal(<div className="thermal-stage" data-picking={props.tool === 'place' && !props.disabled || undefined}><div className="thermal-canvas" ref={host} aria-label="热分析三维视口"/>
     <div className="stage-tools" role="toolbar" aria-label="热模型视角">{[['fit','适应'],['top','俯视'],['bottom','底视'],['front','前视']].map(([direction,label])=><button className="tool-button" key={direction} onClick={()=>engine.current?.view(direction)}><span>{label}</span></button>)}</div>
   </div>,layer);
 }

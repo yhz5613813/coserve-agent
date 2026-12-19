@@ -40,8 +40,7 @@ import type {
 import {
   attributionHeaders,
   contentHasImage,
-  localVisionOrigin,
-  requiresLocalVision,
+  hasCadImages,
   errorChain,
   LlmAdapter,
   LlmError,
@@ -275,16 +274,6 @@ function requestHeaders(
  * restart; model descriptors come from the collection those profiles built.
  */
 export class PiAiAdapter extends LlmAdapter {
-  override assertLocalVision(provider: string, model: string): void {
-    this.visionOrigin(this.modelOf(this.current(), provider, model))
-  }
-
-  private visionOrigin(model: Model<Api>): string {
-    if (!['openai-completions', 'openai-responses'].includes(model.api))
-      throw new LlmError('CAD vision requires an adapter with controlled HTTP transport.', 'UNSUPPORTED_CONTENT')
-    return localVisionOrigin(model.baseUrl)
-  }
-
   private snapshot: PiAiSnapshot | undefined
 
   constructor(private readonly config: PiAiAdapterOptions) {
@@ -423,9 +412,9 @@ export class PiAiAdapter extends LlmAdapter {
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
-    const vision = requiresLocalVision(options) ? this.visionOrigin(model) : undefined
     const customTransport = model.api === 'openai-completions' || model.api === 'openai-responses' || model.api === 'anthropic-messages'
     if (customTransport) checkModelEndpoint(model.baseUrl)
+    const vision = customTransport && hasCadImages(options) ? new URL(model.baseUrl).origin : undefined
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -477,7 +466,7 @@ export class PiAiAdapter extends LlmAdapter {
       let fetchFailure: unknown
       const requestFetch: typeof globalThis.fetch = async (input, init) => {
         try {
-          if (vision && localVisionOrigin(input instanceof Request ? input.url : String(input)) !== vision)
+          if (vision && new URL(input instanceof Request ? input.url : String(input)).origin !== vision)
             throw new LlmError('CAD vision endpoint changed.', 'UNSUPPORTED_CONTENT')
           const response = await modelFetch(input, init)
           fetchFailure = undefined
@@ -489,7 +478,7 @@ export class PiAiAdapter extends LlmAdapter {
       }
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
-        ...customTransport || vision ? { fetch: requestFetch } : {},
+        ...customTransport ? { fetch: requestFetch } : {},
         ...vision ? { transport: 'sse' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },

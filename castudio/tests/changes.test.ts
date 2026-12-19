@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { editValue } from '../src/components/ChangePill';
+import { featureRegions, featureTree, localFeatures } from '../src/scene/feature-regions';
 import { changedFaces, faceInBox, facesOfEdit, facesToEdit, modelTolerance, readFaces, type FaceMesh } from '../src/scene/changes';
+
+test('hole counts use a discrete target while dimensions interpolate', () => {
+  const count = { name: 'bolt_hole_count', label: '安装孔数', from: 4, to: 8 };
+  assert.equal(editValue(count, 0.38).text, '8');
+  assert.equal(editValue({ name: 'bore', label: '孔径', from: 62, to: 80 }, 0.5).text, '71.0');
+});
 
 /** A plate with a round hole: six planar sides and the hole wall, with exact vertices and normals as the STEP importer gives them. */
 function plate(width: number, depth: number, height: number, hole: number): FaceMesh[] {
@@ -16,6 +24,9 @@ function plate(width: number, depth: number, height: number, hole: number): Face
     faces.push({ first, last: index.length / 3 - 1 });
   };
   for (let side = 0; side < 6; side++) add(box, side * 6, 6);
+  // CylinderGeometry defaults to an outer wall. This fixture represents a cut.
+  const normal = wall.attributes.normal;
+  for (let i = 0; i < normal.count; i++) normal.setXYZ(i, -normal.getX(i), -normal.getY(i), -normal.getZ(i));
   add(wall, 0, wall.index!.count);
   return [{ positions, normals, index, faces }];
 }
@@ -23,6 +34,38 @@ const compare = (a: FaceMesh[], b: FaceMesh[]) => {
   const tolerance = Math.max(modelTolerance(a), modelTolerance(b)), before = readFaces(a, tolerance), after = readFaces(b, tolerance);
   return { tolerance, before, after, changed: changedFaces(after, before, tolerance) };
 };
+
+test('a mixed local region reports only direct inputs with shared usage and no invented ownership', () => {
+  const groups = featureRegions(readFaces(plate(20, 16, 5, 4)), [['bore', -2, -2, 0, 2, 2, 5]]);
+  const bore = { name: 'bore', kind: 'feature', line: 7, source: 'plate.py', inputs: ['blank','D','T'], parameters: [], constraints: [] };
+  const stock = { ...bore, name: 'stock', line: 3, inputs: ['T'] };
+  const params = { ...bore, kind: 'params', parameters: ['D = 4 # ui: slider(2, 8, unit="mm")', 'T = 5', 'OTHER = 9'] };
+  const rows = featureTree([stock, bore], groups);
+  const context = localFeatures(rows, [params, stock, bore], new Set(['0:6','0:2']), 'rev');
+  assert.equal(context.groups[0].faces[0].radiusMm, 2);
+  assert.deepEqual(context.groups[0].parameters.map(p => [p.name, p.value, p.alsoUsedBy]), [['D',4,[]],['T',5,['stock']]]);
+  assert.equal(context.groups[0].parameters[0].max, 8);
+  assert.equal(context.groups[1].source, undefined);
+  assert.equal(context.groups[1].parameters.length, 0);
+});
+
+test('feature groups use surviving geometry, not STEP order or ambiguous assignments', () => {
+  const faces = readFaces(plate(20, 16, 5, 4)).reverse();
+  const groups = featureRegions(faces, [['bore', -2, -2, 0, 2, 2, 5]]);
+  assert.equal(groups.get('bore')?.[0].surface.kind, 'cylinder');
+  assert.equal(groups.get('平面')?.length, 6);
+  const node = { name: 'bore', kind: 'feature', line: 7, source: 'plate.py', inputs: ['width'], parameters: [], constraints: [] };
+  const rows = featureTree([{ ...node, name: 'stock', line: 2 }, node], groups);
+  assert.equal(rows[1].faces[0].diameterMm, 4);
+  assert.equal(rows[1].faces[0].radiusMm, 2);
+  assert.deepEqual(rows[1].faces[0].centerMm, [0, 0, 2.5]);
+  assert.deepEqual(rows.map(r => [r.name, r.order, r.faces.length]), [['stock', 1, 0], ['bore', 2, 1], ['平面', null, 6]]);
+  const duplicates = featureTree([node, { ...node, line: 12 }], groups);
+  assert.equal(duplicates.flatMap(r => r.faces).length, 7);
+  assert.equal(duplicates[0].faces.length, 0);
+  const ambiguous = featureRegions(faces, [['a', -2, -2, 0, 2, 2, 5], ['b', -2, -2, 0, 2, 2, 5]]);
+  assert.equal(ambiguous.get('圆柱面')?.length, 1);
+});
 
 test('a wider plate lights only the two sides that moved, not the faces trimmed longer', () => {
   const { changed, before, after, tolerance } = compare(plate(80, 60, 8, 12), plate(95, 60, 8, 12));
@@ -51,6 +94,23 @@ test('before a rebuild the faces that measure the old value are found, unless se
   assert.deepEqual(find(plate(80, 60, 12, 24), '厚度', 12), [4, 5], 'a hole of 12 mm radius is no thickness');
   assert.deepEqual(find(plate(80, 60, 24, 24), '孔径', 24), [6], 'a 24 mm thickness is no bore');
   assert.deepEqual(find(plate(60, 60, 8, 12), '宽度', 60), [], 'width and depth both measure 60 mm');
+});
+
+test('a quarter round is not a same-diameter bore', () => {
+  const [mesh] = plate(80, 60, 8, 20);
+  const wall = mesh.faces.at(-1)!;
+  wall.last = wall.first + (wall.last - wall.first + 1) / 4 - 1;
+  const faces = readFaces([mesh]);
+  assert.deepEqual(facesToEdit({ name: 'hole', label: '孔径', from: 20 }, faces, 0.001), []);
+  assert.equal(facesToEdit({ name: 'fillet', label: '圆角半径', from: 10 }, faces, 0.001).length, 1);
+});
+
+test('a semicircular cutout retains its radius without the other half of the cylinder', () => {
+  const [mesh] = plate(80, 60, 8, 24), wall = mesh.faces.at(-1)!;
+  const half = { ...wall, last: wall.first + (wall.last - wall.first + 1) / 2 - 1 };
+  const faces = readFaces([{ ...mesh, faces: [half] }]);
+  const [region] = featureTree([], featureRegions(faces, []));
+  assert.equal(region.faces[0].radiusMm, 12);
 });
 
 test('a hole is a cylinder even when the importer averaged its normals', () => {

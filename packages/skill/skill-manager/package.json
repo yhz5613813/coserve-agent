@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-skill-manager",
   "description": "User skill management over Typert Remote: list, install from a ZIP archive or folder, and remove skills in the user skill root",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publishConfig": {
     "access": "public"
   },

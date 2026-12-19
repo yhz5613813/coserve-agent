@@ -1,0 +1,41 @@
+.review {
+  width: 100%;
+  margin: 0 auto 10px;
+  padding: 10px 14px;
+  box-sizing: border-box;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-specific-menu);
+  border-radius: var(--dsw-radius-lg);
+  box-shadow: var(--dsw-elevation-panel);
+  line-height: 20px;
+}
+
+.bar, .rows > div { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.bar { justify-content: space-between; flex-wrap: wrap; }
+.bar strong { font-size: 14px; font-weight: 600; }
+.bar:last-child { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.review p, .rows span { color: var(--dsw-alias-label-secondary); font-size: 12px; margin: 4px 0; }
+.review button, .rows textarea { border: 0; background: transparent; color: inherit; font: inherit; border-radius: 8px; padding: 5px 9px; }
+.review button { cursor: pointer; }
+.review button:disabled { opacity: .5; cursor: default; }
+.review button:enabled:hover:not(.confirm) { background: var(--dsw-alias-interactive-bg-hover); }
+.review button:focus-visible, .rows textarea:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: -2px; }
+
+.review .confirm, .review .confirm:hover { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); }
+.drawings, .rows {
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+.drawings { display: flex; gap: 10px; overflow: auto; padding: 12px; scroll-snap-type: x proximity; }
+.drawing { position: relative; flex: 0 0 auto; scroll-snap-align: center; margin: auto; }
+.drawing img { touch-action: none; user-select: none; }
+.region { position:absolute; pointer-events:none; box-sizing:border-box; border:1.5px solid #4777c6; background:rgb(69 120 214 / 12%); border-radius:3px; }
+.drawing img { display: block; width: auto; max-width: min(310px, 68vw); max-height: 19vh; cursor: crosshair; border-radius: 6px; }
+.drawing button, .drawing button:hover { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; width: 21px; height: 21px; padding: 0; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); border: 2px solid white; font-size: 11px; }
+.rows { max-height: 22vh; overflow: auto; margin-top: 8px; }
+.rows textarea { flex: 1; min-width: 0; field-sizing: content; resize: none; overflow-wrap: anywhere; padding: 4px 8px; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); }
+.rows button { color: var(--dsw-alias-label-secondary); font-size: 17px; }
+.rows .kind { flex: none; font-size: 12px; padding: 3px 7px; border-radius: 6px; background: var(--dsw-alias-bg-base); }
+.rows .kind[aria-pressed=true] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.rows span { min-width: 2ch; text-align: right; font-variant-numeric: tabular-nums; }

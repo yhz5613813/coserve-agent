@@ -39,7 +39,7 @@ function isSelection(value: unknown): value is CadSelection {
       && 'id' in item.cadFace && typeof item.cadFace.id === 'string'))
 }
 
-function readReference(ref: string): CadReference | undefined {
+export function readReference(ref: string): CadReference | undefined {
   let value: unknown
   try { value = JSON.parse(ref) } catch (_error) { return undefined /* A stale or malformed persisted reference is not a CAD selection. */ }
   if (typeof value !== 'object' || value === null) return undefined
@@ -74,8 +74,11 @@ export function cadReference(
 }
 
 function sameSelection(left: CadReference, right: CadReference): boolean {
+  if (left.selection.pinId || right.selection.pinId)
+    return left.projectId === right.projectId && left.selection.pinId === right.selection.pinId
   return left.projectId === right.projectId && left.part === right.part && left.selection.file === right.selection.file
     && left.selection.partId === right.selection.partId && left.selection.revision === right.selection.revision
+    && JSON.stringify(left.selection.feature) === JSON.stringify(right.selection.feature)
     && left.selection.meshId === right.selection.meshId && left.selection.cadFace?.id === right.selection.cadFace?.id
     && left.selection.triangle === right.selection.triangle
 }
@@ -108,6 +111,7 @@ export const cadReferenceSource: InputTriggerSource = {
       signal.throwIfAborted()
       const selection = readReference(ref)
       if (!selection) throw new Error('Invalid CAD selection reference')
+      delete selection.selection.pinId
       return `<cad-selection>${JSON.stringify(selection).replaceAll('<', '\\u003c')}</cad-selection>`
     },
   },
@@ -141,7 +145,7 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
 }
 
 type Pin = CadPartReference & { partId: string; revision: string | null }
-type Choice = Pin & { sessionId: SessionId }
+type Choice = Pin & { sessionId: SessionId; expectedVersion?: number | null }
 
 export function choice(sessionId: SessionId, projectId: string, part: CadPart): Choice {
   if (!part.partId) throw new Error('Missing CAD part identity')
@@ -151,9 +155,22 @@ export function choice(sessionId: SessionId, projectId: string, part: CadPart): 
   }
 }
 
+/** Replace only a leading target. Each native chip occupies one detect character. */
+export function stagePart(input: SessionInput, pin: Choice, readOnlyLabel?: string): boolean {
+  const { occurrences, draftRev } = input.state.getSnapshot()
+  const target = occurrences.find(item => item.source === CAD_PART_SOURCE)
+  if (target && target.offset !== 0 && !readOnlyLabel) return false
+  const end = target?.offset === 0 ? 1 : 0
+  return input.insertReference({
+    ...cadPartReference(pin.projectId, pin.part, pin.name, pin.folder),
+    ...(readOnlyLabel && { source: 'castudio-reference', label: readOnlyLabel + ' · ' + pin.name }),
+    ref: JSON.stringify(pin),
+  }, { start: readOnlyLabel ? end : 0, end, draftRev })
+}
+
 export function partSource(target: boolean, project: (id: SessionId) => CadProject | undefined,
   parts: (id: string) => Promise<CadPart[]>, bind: (pin: Choice) => Promise<void>,
-  labels: { section: string; empty: string; stale: string }): InputTriggerSource {
+  labels: { section: string; empty: string; stale: string; readOnly?: string }): InputTriggerSource {
   const name = target ? CAD_PART_SOURCE : 'castudio-reference'
   return {
     name, trigger: '@', order: -10, showGroupTitle: false,
@@ -174,7 +191,8 @@ export function partSource(target: boolean, project: (id: SessionId) => CadProje
       if (!candidate.value || target) return
       const pin: Choice = JSON.parse(candidate.value)
       if (pin.sessionId !== session.sessionId || project(session.sessionId)?.id !== pin.projectId) return
-      return { insert: { source: name, ref: candidate.value, label: pin.name, appearance: 'folder', clipboardText: '@' + pin.name } }
+      const label = labels.readOnly ? labels.readOnly + ' · ' + pin.name : pin.name
+      return { insert: { source: name, ref: candidate.value, label, appearance: 'folder', clipboardText: '@' + pin.name } }
     },
     codec: {
       clipboardText: ref => '@' + (readPartReference(ref)?.name ?? ''),
@@ -187,7 +205,10 @@ export function partSource(target: boolean, project: (id: SessionId) => CadProje
         signal.throwIfAborted()
         if (!row || project(pin.sessionId)?.id !== pin.projectId) throw new Error(labels.stale)
         const current = choice(pin.sessionId, pin.projectId, row)
-        if (target) await bind(current)
+        if (target) {
+          if (current.revision !== pin.revision) throw new Error(labels.stale)
+          await bind(pin.expectedVersion === undefined ? current : { ...current, expectedVersion: pin.expectedVersion })
+        }
         const tag = target ? 'cad-part' : 'cad-reference'
         return '<' + tag + '>' + JSON.stringify(current).replaceAll('<', '\\u003c') + '</' + tag + '>'
       },

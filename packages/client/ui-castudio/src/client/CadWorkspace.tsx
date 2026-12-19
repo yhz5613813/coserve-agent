@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Button, Menu, IconDarkOutlineMedium, IconFollowsystemOutlineMedium, IconLightOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ThemePreference } from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -11,6 +12,8 @@ import { cadThemeTokens } from './cad-theme.ts'
 import type { StudioKey } from './locales.ts'
 import type { StudioServiceFailure } from './types.ts'
 import css from './CadWorkspace.module.css'
+import { assess, DrawingPreview, labels, type SourcePreview } from './ReferenceReview.tsx'
+import type { Reference } from './reference-review.ts'
 
 const SERVICE_REASON: Record<StudioServiceFailure, StudioKey> = {
   'unavailable': 'serviceUnavailable', 'spawn-failed': 'serviceSpawnFailed', 'data-locked': 'serviceDataLocked', 'port-in-use': 'servicePortInUse',
@@ -18,6 +21,9 @@ const SERVICE_REASON: Record<StudioServiceFailure, StudioKey> = {
 }
 
 export interface CadFace {
+  loadDrawing(id: SessionId, image: import('./constraint-review.ts').DrawingAttachment): Promise<string>
+  reviewSource(id: SessionId): import('@deepseek-ai/dsh-client-store').ObservableSnapshot<import('./ModelReview.tsx').ReviewState>
+  chooseAppearance(preference: ThemePreference): void
   hooks: { cad: HostObservable<CadState> }
   openProject(id: string): Promise<boolean>
   createProject(name: string, mode: 'open' | 'keep'): Promise<boolean>
@@ -30,16 +36,25 @@ export interface CadFace {
   restartService(): void
   dismissReference(id: SessionId, seq: number): void
   appendContext(id: SessionId, text: string): void
+  /** Put a mention or an edit request for one confirmed row in the draft; refused unless its part is the edit target. */
+  constraintAction(id: SessionId, action: import('./ModelReview.tsx').ConstraintAction): Promise<import('./ModelReview.tsx').ConstraintResult>
   attachSelection(id: SessionId, projectId: string, selection: unknown, span: TokenSpan): void
 }
 
+import { CAD_REFERENCE_SOURCE, readReference } from './cad-reference.ts'
 /** Only the CAD surface is embedded; the native conversation stays its sole host. */
 export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'castudio'> & InjectFace<CadFace>) {
   const state = props.useCad(value => value)
   const directory = props.useSessions(value => value.byId[props.sessionId]?.cwd)
   const busy = props.useSession(session => session.running)
+  const review = props.reviewSource(props.sessionId)
+  const { confirmed } = useSyncExternalStore(review.subscribe, review.getSnapshot)
+  const [preview,setPreview]=useState<SourcePreview>()
   const project = projectForWorkspace(state.projects, directory)
   const frame = useRef<HTMLIFrameElement>(null)
+  const previewSeq = useRef(0)
+  const reviewKey = JSON.stringify(confirmed?.map(c => [c.projectId,c.partId,c.reviewId,c.rows]))
+  useEffect(() => { previewSeq.current++; setPreview(undefined) }, [project?.id, props.sessionId, reviewKey])
   // The frame source whose page last reported `castudio:ready`. The report can precede the frame's `load` event,
   // so only a changed source makes the frame not ready again.
   const ready = useRef<string | undefined>(undefined)
@@ -49,9 +64,17 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   const open = state.openRequests[props.sessionId]
   const request = open?.sessionId === props.sessionId && open.projectId === project?.id ? open : undefined
   const [menu, setMenu] = useState(false)
+  const [actions, setActions] = useState(false)
+  const [appearance, setAppearance] = useState(false)
+  const { t, sessionId, appendContext, attachSelection, inputActions } = props
+  const themes = [
+    { id: 'system', label: t('themeSystem'), icon: <IconFollowsystemOutlineMedium/> },
+    { id: 'light', label: t('themeLight'), icon: <IconLightOutlineMedium/> },
+    { id: 'dark', label: t('themeDark'), icon: <IconDarkOutlineMedium/> },
+  ] as const
+  const current = themes.find(option => option.id === state.preference) ?? themes[0]
   const [editing, setEditing] = useState<'create' | 'rename' | null>(null)
   const [draft, setDraft] = useState('')
-  const { t, sessionId, appendContext, attachSelection, inputActions } = props
   // Project names are free-form; only the DSH sidebar title has to be unique. A default that
   // collides would create a second "新设计" nobody can tell apart, so offer the next free one.
   const suggestedName = useMemo(() => {
@@ -96,6 +119,40 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     const receive = (event: MessageEvent): void => {
       if (event.source !== frame.current?.contentWindow || event.origin !== new URL(project.workspaceUrl).origin
         || event.data?.projectId !== project.id) return
+      if (event.data.type === 'castudio:part-changed') { previewSeq.current++; setPreview(undefined) }
+      if (event.data.type === 'castudio:review-regions') {
+        const seq = ++previewSeq.current
+        const { partId, rows, references, views, token, open } = event.data
+        const item=confirmed?.find(c=>c.projectId===project.id && c.partId===partId)
+        if (!item || JSON.stringify(item.rows)!==JSON.stringify(rows) || !Array.isArray(references)) return
+        const load=async (index:number)=>{
+          const image=item.images?.[index-1]
+          return image && props.loadDrawing(sessionId,image)
+        }
+        if (typeof open==='number') {
+          const ref=references[open] as Reference | undefined
+          if (ref?.evidence) void load(ref.evidence.image).then(url=>{
+            if(seq===previewSeq.current && url && ref.evidence && frame.current?.contentWindow===event.source) setPreview({url,region:ref.evidence,title:ref.title})
+          }).catch(()=>{ if(seq===previewSeq.current) setPreview(undefined) })
+          return
+        }
+        void Promise.all(references.map(async (ref:Reference)=>{
+          const result=await assess(ref,load,views)
+          return {status:result.status,label:labels[result.status],message:result.message,available:!!result.source}
+        })).then(results=>{
+          if(seq===previewSeq.current && frame.current?.contentWindow===event.source)
+            frame.current?.contentWindow?.postMessage({type:'castudio:reviewed',token,results},event.origin)
+        })
+        return
+      }
+      if (event.data.type === 'castudio:constraint') {
+        const { partId, reviewId, rows, index, value, token } = event.data
+        if (typeof partId !== 'string' || !Array.isArray(rows) || !Number.isInteger(index) || typeof value !== 'string') return
+        const page = event.source as Window
+        void props.constraintAction(sessionId, { projectId: project.id, partId, reviewId, rows, index, value }).catch(() => 'failed').then((result) => {
+          if (frame.current?.contentWindow === page) page.postMessage({ type: 'castudio:constraint-result', projectId: project.id, token, result }, event.origin)
+        })
+      }
       if (event.data.type === 'castudio:selection' && event.data.selection != null)
         attachSelection(sessionId, project.id, event.data.selection, inputActions.captureInsertion())
       if (event.data.type === 'castudio:draft' && typeof event.data.text === 'string' && event.data.text.trim())
@@ -118,7 +175,20 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
-  }, [project, sessionId, appendContext, attachSelection, inputActions, state.theme, busy, request])
+  }, [project, sessionId, appendContext, attachSelection, inputActions, state.theme, busy, request, confirmed])
+  useEffect(() => {
+    if (!project) return
+    const unlink = (event: Event) => {
+      const { source, ref } = (event as CustomEvent).detail
+      if (source !== CAD_REFERENCE_SOURCE) return
+      const item = readReference(ref)
+      if (item?.projectId !== project.id || typeof item.selection.pinId !== 'string') return
+      frame.current?.contentWindow?.postMessage({ type: 'castudio:unlink-pin', projectId: project.id,
+        pinId: item.selection.pinId }, new URL(project.workspaceUrl).origin)
+    }
+    window.addEventListener('draft-reference-removed', unlink)
+    return () => window.removeEventListener('draft-reference-removed', unlink)
+  }, [project])
   const sendTheme = () => {
     if (project && frame.current) frame.current.contentWindow?.postMessage({
       type: 'castudio:theme', projectId: project.id, theme: state.theme, tokens: cadThemeTokens(frame.current),
@@ -126,7 +196,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   }
   // Whether this Session's agent turn is running, so the workbench can reflect the conversation's activity.
   const sendBusy = () => {
-    if (project && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, busy }, new URL(project.workspaceUrl).origin)
+    if (project && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, sessionId, busy, constraints: confirmed?.filter(item => item.projectId === project.id).map(({projectId,partId,rows,reviewId})=>({projectId,partId,rows,reviewId})) ?? [] }, new URL(project.workspaceUrl).origin)
   }
   // A file or part DSH asked for: sent as soon as the frame is ready, and replayed on `castudio:ready` when it was not yet.
   const sendOpen = () => {
@@ -136,11 +206,12 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   }
   useEffect(() => { if (ready.current === source) sendOpen() }, [project, request?.seq])
   useEffect(sendTheme, [project, state.theme])
-  useEffect(sendBusy, [project, busy])
+  useEffect(sendBusy, [project, busy, confirmed, sessionId])
   const noticeText = (value: CadNotice): string => value.kind === 'created'
     ? t('createdNotice').replace('{name}', value.projectName)
     : `${t('openFailedNotice').replace('{name}', value.projectName)} ${value.message ?? ''}`.trim()
   return <section className={css.workspace} aria-label={t('workspace')}>
+    {preview && <DrawingPreview source={preview} close={()=>setPreview(undefined)}/>}
     <div className={css.toolbar}>
       {editing !== null ? <div className={css.rename}>
         <input autoFocus value={draft} maxLength={80} aria-label={editing === 'create' ? t('newProject') : t('rename')}
@@ -160,11 +231,33 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
           items={state.projects.map(item => ({ id: item.id, label: item.name }))}
           onSelect={(id) => { setMenu(false); setEditing(null); void props.openProject(id) }}
           anchor={<Button className={css.project} size="sm" disabled={state.pending} aria-label={t('projects')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>{project?.name ?? t('pickProject')}</Button>} />
-        <Button size="sm" disabled={state.pending || project === undefined} onClick={() => { setDraft(project?.name ?? ''); setEditing('rename') }}>{t('rename')}</Button>
-        <Button size="sm" disabled={state.pending} onClick={() => { setDraft(suggestedName); setEditing('create') }}>{t('newProject')}</Button>
-        <Button size="sm" disabled={state.pending} onClick={props.refresh}>{t('refresh')}</Button>
+        <Button size="sm" disabled={state.pending} title={t('newProject')} aria-label={t('newProject')}
+          onClick={() => { setDraft(suggestedName); setEditing('create') }}>+</Button>
+        <Menu open={actions} onClose={() => setActions(false)} portal compact
+          items={[...(project ? [{ id: 'rename', label: t('rename') }] : []), { id: 'refresh', label: t('refresh') }]}
+          onSelect={id => {
+            setActions(false)
+            if (id === 'refresh') props.refresh()
+            else if (project) { setDraft(project.name); setEditing('rename') }
+          }}
+          anchor={<Button size="sm" disabled={state.pending} aria-label={t('moreActions')} title={t('moreActions')}
+            aria-haspopup="menu" aria-expanded={actions} onClick={() => setActions(!actions)}>…</Button>} />
+        <div className={css.appearance}>
+          <Menu open={appearance} onClose={() => setAppearance(false)} portal compact selectedId={current.id}
+            items={[...themes]} onSelect={id => {
+              setAppearance(false)
+              const option = themes.find(item => item.id === id)
+              if (option) props.chooseAppearance(option.id)
+            }}
+            anchor={<Button size="sm" aria-label={t('themeMenu')} title={t('themeMenu') + ' · ' + current.label}
+              aria-haspopup="menu" aria-expanded={appearance} onClick={() => setAppearance(!appearance)}>{current.icon}</Button>}/>
+        </div>
       </>}
     </div>
+    {request?.readOnly && !request.compare && failure?.seq !== request.seq && <div className={css.preview} role="status">
+      <span>{t('readPreview')}</span>
+      <span>{request.part}{request.revision && ' · ' + request.revision.slice(0, 8)}</span>
+    </div>}
     {duplicate && <div className={css.hint} role="status">
       <span>{t('nameTaken').replace('{name}', duplicate.name)}</span>
       <Button size="sm" onClick={() => openExisting(duplicate.id, () => setEditing(null))}>{t('openExisting')}</Button>
@@ -198,13 +291,17 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
 }
 
 /**
- * Contribute one utility to DSH's existing conversation header. A CAD Session offers the CAD tab
- * through `autoOpenCad`, which leaves any tab the user already shows or collapsed in place.
+ * Offer the workbench on the first active turn of a CAD conversation.
  */
-export function CadOpenButton(props: PropsRuntime<'conversation.hero.options'> & PropsLocale<'castudio'> & InjectFace<{ hooks: { cad: HostObservable<CadState> }; openCad(): void; autoOpenCad(): void }>) {
+export function CadOpenButton(props: PropsRuntime<'conversation.input.left'> & PropsLocale<'castudio'> & InjectFace<{ hooks: { cad: HostObservable<CadState> }; openCad(): void; autoOpenCad(id: SessionId, running: boolean): void }>) {
   const projects = props.useCad(value => value.projects)
   const directory = props.useSessions(value => value.byId[props.sessionId]?.cwd)
   const project = projectForWorkspace(projects, directory)
-  useEffect(() => { if (project) props.autoOpenCad() }, [project?.id, props.sessionId, props.autoOpenCad])
-  return <Button size="sm" onClick={props.openCad}>{props.t('workspace')}</Button>
+  const running = props.useSession(session => session.running)
+  useEffect(() => { if (project) props.autoOpenCad(props.sessionId, running) }, [project?.id, props.sessionId, running, props.autoOpenCad])
+  return <button type="button" className={css.open} aria-label={props.t('workspace')} title={props.t('workspace')} onClick={props.openCad}>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+      <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/>
+    </svg><span>{props.t('workspace')}</span>
+  </button>
 }

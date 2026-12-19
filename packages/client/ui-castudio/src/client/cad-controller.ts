@@ -41,7 +41,7 @@ export interface CadOpenRequest extends CadOpenTarget { seq: number; sessionId: 
  * `theme` is the host color scheme and `locale` the active DSH locale id the embedded workbench starts with.
  * `service` is the desktop-managed CAStudio status, null in a browser or before the first report.
  */
-export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; locale: string; openRequests: Partial<Record<SessionId, CadOpenRequest>>; service: StudioServiceStatus | null; serviceEpoch: number }
+export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; preference: 'system' | 'light' | 'dark'; locale: string; openRequests: Partial<Record<SessionId, CadOpenRequest>>; service: StudioServiceStatus | null; serviceEpoch: number }
 
 /** Part status a parts row reports; each flag is present when the row's field of that name is set. */
 export type CadPartFlag = 'published' | 'structural' | 'thermal'
@@ -117,7 +117,7 @@ export function cadErrorKind(error: unknown): CadErrorKind {
 export class CadController {
   private openSequence = 0
   /** Projects, the last error or notice, theme, locale and the pending open requests. */
-  readonly snapshot = createSnapshotStore<CadState>({ projects: [], pending: false, error: null, notice: null, theme: 'light', locale: 'en', openRequests: {}, service: null, serviceEpoch: 0 })
+  readonly snapshot = createSnapshotStore<CadState>({ projects: [], pending: false, error: null, notice: null, theme: 'light', preference: 'system', locale: 'en', openRequests: {}, service: null, serviceEpoch: 0 })
   private disposed = false
   /** The service has been ready before, so its next `ready` follows a restart. */
   private wasReady = false
@@ -346,7 +346,9 @@ export class CadController {
    * Set the colour theme the workbench frame follows.
    * @param theme - the theme to show.
    */
-  setTheme(theme: 'light' | 'dark'): void { this.snapshot.update((state) => { state.theme = theme }) }
+  setTheme(theme: 'light' | 'dark', preference: CadState['preference'] = theme): void {
+    this.snapshot.update((state) => { state.theme = theme; state.preference = preference })
+  }
   /**
    * Set the language the workbench frame follows.
    * @param locale - the language id to show.

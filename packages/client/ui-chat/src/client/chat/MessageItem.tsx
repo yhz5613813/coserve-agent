@@ -212,6 +212,11 @@ function UserStyleBubble({
     extraBlocks: parts.rest,
     ...(referenceLabels === undefined ? {} : { referenceLabels }),
   }), [parts, previewAttachments, referenceLabels])
+  // Preserve the full submitted prompt for history and copy. Only shorten the generated CAD wrapper in the bubble.
+  const displayed = useMemo(() => {
+    const text = prepared.text.replace(/\n【约束建模 · 先分析】[^\n]+等待用户明确确认。$/, '').replace(/(^|\n)已确认的建模要求（仅以下条目，附图作为参考）：\n(• [\s\S]*?)\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。$/, '$1$2')
+    return text === prepared.text ? prepared : { ...prepared, text }
+  }, [prepared])
   const facts = useMemo<Readonly<Partial<UserTextFacts>>>(() => ({
     ...inputFacts,
     ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
@@ -227,7 +232,7 @@ function UserStyleBubble({
       {renderSlotChain('conversation.chat.user.before', { source: node.data.source, kind: node.kind }, { fallback: null })}
       <div className={css.userLine}>
         {renderFactorySlot('conversation.chat.user.content', {
-          content: prepared,
+          content: displayed,
           loadImage,
           facts,
           interactive,
@@ -366,8 +371,11 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
 
 /** Injected-context keyed Chat renderer. */
 export const ContextMessageNodeView = memo(function ContextMessageNodeView({ node, t }: ChatNodeViewProps<'context'>) {
+  const source = node.data.source
+  const automatic = source && typeof source === 'object' && 'kind' in source && typeof source.kind === 'string'
+    && ['castudio-context', 'agent-instructions', 'runtime-context', 'skill-catalog', 'time-context'].includes(source.kind)
   const data = node.data
-  return (
+  const row = (
     <ContextInjectionRow
       content={data.content}
       source={data.source}
@@ -376,6 +384,7 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
       t={t}
     />
   )
+  return automatic ? <div className={css.startupContext}>{row}</div> : row
 })
 
 /** Automatic compaction keyed Chat renderer. */

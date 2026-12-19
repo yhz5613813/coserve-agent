@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -8,9 +8,12 @@ import { drawingKey, type CadDrawing, type CadDrawings, type CadNote, type CadRe
 import type { StudioKey } from './locales.ts'
 import type { CadResult } from './turn-results.ts'
 import css from './ResultCard.module.css'
+import { ReferenceReview, type EvidenceLoader } from './ReferenceReview.tsx'
 
 /** Pictures, their requests and the way into the workbench. */
 export interface CadResultFace {
+  loadDrawing: import('./CadWorkspace.tsx').CadFace['loadDrawing']
+  requirementsAt?(id: SessionId, turn: number, project: string): CadResult['requirements']
   hooks: { cad: HostObservable<CadState>; drawings: HostObservable<CadDrawings> }
   draw(projectId: string, source: CadResult, dark: boolean): void
   redraw(projectId: string, source: CadResult, dark: boolean): void
@@ -93,7 +96,7 @@ export function placeLabels(notes: readonly CadNote[], half: boolean): { placed:
 function Reading({ reading, t }: { reading: CadReading; t: Translate }) {
   const { title, detail } = describe(reading, t)
   return <>
-    <span className={css.reading}><i data-tone={reading.tone} aria-hidden />{title}</span>
+    <span className={css.reading}><i data-tone={reading.tone} style={reading.tone === 'change' && /螺栓孔|安装孔/.test(reading.label) ? { background: '#208b97' } : undefined} aria-hidden />{title}</span>
     {detail !== undefined && <small>{detail}</small>}
   </>
 }
@@ -113,8 +116,8 @@ function Picture({ drawing, index, tag, current, t }: {
     <svg className={css.leaders} aria-hidden>
       {placed.map(({ note, left, top }, i) => <line key={i} x1={`${left}%`} y1={`${top}%`} x2={`${note.x * 100}%`} y2={`${note.y * 100}%`} />)}
     </svg>
-    {drawing.notes.map((note, i) => note.image === index
-      && <i key={i} className={css.point} data-tone={note.tone} style={{ left: `${note.x * 100}%`, top: `${note.y * 100}%` }} aria-hidden />)}
+    {placed.map(({ note }, i) => <i key={i} className={css.point} data-tone={note.tone}
+      style={{ left: `${note.x * 100}%`, top: `${note.y * 100}%` }} aria-hidden />)}
     {placed.map(({ note, left, top }, i) => <div key={i} className={css.label} style={{ left: `${left}%`, top: `${top}%` }}>
       <Reading reading={note} t={t} />
     </div>)}
@@ -122,7 +125,7 @@ function Picture({ drawing, index, tag, current, t }: {
   </div>
 }
 
-function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redraw, openResult }: {
+function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redraw, openResult, loadDrawing }: {
   source: CadResult
   projectId: string
   sessionId: SessionId
@@ -133,6 +136,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   const key = drawingKey(projectId, source, dark)
   const row = useDrawings(state => state.rows[key])
   const [seen, setSeen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   // Old turns draw only when the reader scrolls to them.
   useEffect(() => {
     if (root.current === null) return
@@ -142,6 +146,11 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   }, [])
   useEffect(() => { if (seen) draw(projectId, source, dark) }, [seen, key, draw])
   const drawing = row?.drawing
+  const images = source.requirements?.find(item => item.partId === drawing?.part.partId)?.images
+  const load = useMemo<EvidenceLoader>(()=>async index=>{
+    const image=images?.[index-1]
+    return image && loadDrawing?.(sessionId,image)
+  },[images,loadDrawing,sessionId])
   const version = source.kind === 'revision' ? drawing?.version : undefined
   const snapshot = drawing?.snapshot
   const [lead, rest] = drawing === undefined ? ['', ''] : headline(source, drawing, t)
@@ -151,6 +160,18 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
     fill(t('version'), { number: version }),
   ]
   const listed = drawing === undefined ? [] : [...drawing.notes, ...drawing.loose]
+  const priority = { fail: 0, plain: 1, pass: 2, change: 2 }
+  if (source.kind === 'check') listed.sort((a, b) => priority[a.tone] - priority[b.tone])
+  const checks = drawing?.checks ?? []
+  const failed = checks.filter(c => c.status === 'fail')
+  const unknown = checks.filter(c => c.status === 'unknown')
+  const passed = checks.filter(c => c.status === 'pass')
+  const references = drawing?.references ?? []
+  const total = checks.length + references.length
+  const measurement = (c: typeof checks[number], i: number) => <div key={c.status+i} data-result={c.status}>
+    <i>数值</i><span>{c.title}<small>{c.actual}</small>
+      {c.evidence && <small>附图 {c.evidence.image} · 左上起 X {c.evidence.x}% Y {c.evidence.y}%</small>}</span>
+    <b>{{pass:'标称吻合', fail:'不满足', unknown:'未验证'}[c.status]}</b></div>
   const unplaced = drawing === undefined ? []
     : [...drawing.loose, ...drawing.images.flatMap((_, index) =>
       placeLabels(drawing.notes.filter(note => note.image === index), drawing.images.length > 1).rest)]
@@ -161,6 +182,9 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       {snapshot?.sourceRevision && <span>{fill(t('sourceRevision'), { id: snapshot.sourceRevision.slice(0, 8) })}</span>}
       {!snapshot?.stale && !snapshot?.staleInputs?.length && <> <span>{t('historical')}</span></>}
     </p>}
+    {failed.length > 0 && <div className={css.warning} role="alert">
+      <strong>模型已生成，仍有约束未满足</strong>
+    </div>}
     {drawing !== undefined && <p className={css.headline}><strong>{lead}</strong>{rest !== '' && <span>{rest}</span>}</p>}
     <div className={css.card}>
       {row?.error !== undefined
@@ -171,12 +195,25 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
             : drawing.images.map((_, index) => <Picture key={index} drawing={drawing} index={index} t={t}
               {...(tags[index] === undefined ? {} : { tag: tags[index] })} current={index === drawing.images.length - 1} />)}
         </div>}
-      {listed.length > 0 && <ul className={css.list} data-unplaced={unplaced.length > 0 || undefined}>
+      {listed.length > 0 && <ul className={css.list} data-unplaced={unplaced.length > 0 || undefined} data-expanded={expanded || undefined}>
         {listed.map((reading, index) => <li key={index} data-unplaced={unplaced.includes(reading) || undefined}>
           <Reading reading={reading} t={t} />
         </li>)}
       </ul>}
-      {evidence.length > 0 && <p className={css.evidence}><span>{t('checkedAgainst')}</span>{evidence.slice(0, 3).join('；')}{evidence.length > 3 && ' …'}</p>}
+      {listed.length > 4 && <button className={css.more} type="button" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{expanded ? t('collapseReadings') : fill(t('allReadings'), { count: listed.length })}</button>}
+      {evidence.length > 0 && <details className={css.evidence}>
+        <summary>{t('checkedAgainst')} · {evidence.length}</summary>
+        {evidence.map(item => <p key={item}>{item}</p>)}
+      </details>}
+      {drawing?.orientationReview && <p className={css.warning}>{drawing.orientationReview}</p>}
+      {total > 0 && <details className={css.verification} open={passed.length !== total}>
+        <summary>约束 · {total} 项{failed.length > 0 && ` · ${failed.length} 不满足`}{unknown.length>0 && ` · ${unknown.length} 未验证`}{references.length>0 && ` · ${references.length} 参考`}{checks.length>0 && passed.length === checks.length && ' · 数值全部吻合'}</summary>
+        <div className={css.checks}>{failed.map(measurement)}{unknown.map(measurement)}
+          {references.length > 0 && <ReferenceReview key={key} items={references} load={load} views={drawing?.projections}/>}
+          {passed.map(measurement)}
+        </div>
+      </details>}
       <footer>
         <span title={drawing?.file}>{[t(source.kind === 'revision' && drawing !== undefined && drawing.previous === undefined ? 'resultModel' : TITLES[source.kind]), drawing?.file].filter(Boolean).join(' · ')}</span>
         {drawing !== undefined && <button type="button" onClick={() => { openResult(sessionId, projectId, source, drawing) }}>
@@ -194,7 +231,11 @@ export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & P
   const directory = props.useSessions(state => state.byId[props.sessionId]?.cwd)
   const project = projectForWorkspace(projects, directory)
   const results = props.turn.data.get('cadResults')
+  const requirements = useMemo(() => project && results?.some(r => r.kind === 'revision')
+    ? props.requirementsAt?.(props.sessionId, props.turn.turn, project.id) : undefined,
+    [props.sessionId, props.turn.turn, project?.id, results, props.requirementsAt])
   if (project === undefined || results === undefined || results.length === 0) return null
-  return <>{results.map(source => <Card key={source.kind} source={source} projectId={project.id} sessionId={props.sessionId} t={props.t}
-    useCad={props.useCad} useDrawings={props.useDrawings} draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
+  const cacheScope = JSON.stringify([props.sessionId, project.id, props.turn.turn])
+  return <>{results.map(source => <Card key={cacheScope+source.kind+source.request} source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }} projectId={project.id} sessionId={props.sessionId} t={props.t}
+    loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings} draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
 }

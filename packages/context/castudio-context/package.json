@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-castudio-context",
   "description": "Opt-in durable per-step context with the CAStudio CAD service's projects and workspace locations",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publishConfig": {
     "access": "public"
   },

@@ -23,3 +23,7 @@
 .cad-material-difference dl{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}
 .cad-table-scroll{overflow-x:auto}.cad-table-scroll table{width:100%;border-collapse:collapse;font-size:12px}.cad-table-scroll th,.cad-table-scroll td{padding:8px;border-bottom:1px solid #e2e5e1;text-align:left;white-space:nowrap}
 @media(max-width:760px){.cad-inspection-inputs,.cad-property-columns.compared{grid-template-columns:1fr}.cad-inspection-heading{align-items:stretch;flex-direction:column;gap:0}.cad-inspection-heading select{max-width:none}.cad-material-difference dl{grid-template-columns:1fr}}
+.cad-local-checks>div{max-height:240px;overflow:auto}
+.cad-local-checks article{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 10%,transparent);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cad-local-checks article span{grid-column:1/-1;opacity:.8}
+.cad-local-checks article b{margin:0;padding:0;font-weight:500}

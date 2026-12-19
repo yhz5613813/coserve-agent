@@ -59,7 +59,9 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
 
 ### What each call does
 
-One tool, `cad_workbench`, with an `action` discriminator:
+`cad_part` reads each mentioned part with `action: reference` and its `partId` in `reference`. Supply a published `stepPath` to measure the frozen STEP. Use `assembly` to read the selected target and pass its `etag` to `save_assembly` with the complete document. New instances require the mentioned slug, stable ID, revision and a published path. Use `assembly_history` to list target snapshots and `restore_assembly` with `restoreRevision` and the current `etag` to restore only the assembly.
+
+`cad_workbench` accepts these actions:
 
 - `state` reads the workbench's live viewport state: workspace tab, model file or demonstration geometry with load status, up to 200 parts with id/name/visibility, selection, display options, and camera. The model-facing text lists each part on its own line (`"name" (id …)`, marked `[hidden]` when hidden, with an `…and N more` line past 200) so the model can name one for `select`, `select_face`, or `visible`; the other actions answer with the part count only.
 - `snapshot` asks the service to render the viewport to a PNG under the project's `artifacts/viewport/` directory (the service keeps the newest 10) and returns its paths, dimensions, and byte count; the rendered result tells the model to open the absolute path with the `Read` tool.

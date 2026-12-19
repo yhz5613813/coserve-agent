@@ -7,9 +7,11 @@ import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conv
 
 /** One result to draw. `request` identifies the publication, check or run; `since` is the turn's first publication. */
 export interface CadResult {
+  readonly cacheScope?: string
   readonly kind: 'revision' | 'check' | 'structural'
   readonly request: string
   readonly since?: string
+  readonly requirements?: { partId: string; rows: string[]; images?: import('./constraint-review.ts').DrawingAttachment[] }[]
 }
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
@@ -47,6 +49,16 @@ export function cadResult(call: Call, callId: string, text: string): CadResult |
   if (call.action === 'publish_parametric') return { kind: 'revision', request: callId }
   if (call.run === undefined) return null
   if (call.action === 'publish') return { kind: 'revision', request: call.run }
+  // A resumed conversation can receive the published run through status alone.
+  // A successful candidate without a publication is not a finished part.
+  if (call.action === 'status') {
+    let run: unknown
+    try { run = JSON.parse(text) } catch { return null }
+    if (run && typeof run === 'object' && 'state' in run && run.state === 'succeeded'
+      && 'publishedRevision' in run && typeof run.publishedRevision === 'string' && run.publishedRevision
+      && 'id' in run && run.id === call.run) return { kind: 'revision', request: call.run }
+    return null
+  }
   if (!/"state"\s*:\s*"succeeded"/.test(text)) return null
   if (call.action === 'structural_status') return { kind: 'structural', request: call.run }
   return call.action === 'inspection' && /"checks"\s*:\s*\[\s*\{/.test(text) ? { kind: 'check', request: call.run } : null

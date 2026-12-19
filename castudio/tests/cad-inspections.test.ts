@@ -8,6 +8,9 @@ import express from 'express';
 import { Store, jsonWrite } from '../server/storage.js';
 import { History } from '../server/history.js';
 import { cadInspectionRoutes } from '../server/cad-inspections.js';
+import { checkedPublication, requireResolvedChecks } from '../server/builds.js';
+import { publishedReadings } from '../src/scene/measurements';
+import { verify } from '../src/scene/requirements';
 import type { CadInspectionJob, CadInspectionResult, CadInspectionSummary } from '../shared/cad-inspections.js';
 import type { runProcess } from '../server/process.js';
 
@@ -18,6 +21,37 @@ const summary = (): CadInspectionSummary => ({
   surface_area_mm2: 600, surface_area_basis: 'material-union', centroid_mm: [5, 5, 5], bbox_mm: { min: [0, 0, 0], max: [10, 10, 10], size: [10, 10, 10] },
   bodies: [{ id: 'body:1', id_scope: 'source-file', valid: true, closed: true, volume_mm3: 1000, surface_area_mm2: 600, centroid_mm: [5, 5, 5], bbox_mm: { min: [0, 0, 0], max: [10, 10, 10], size: [10, 10, 10] } }], warnings: [],
 });
+test('checked publication requires matching fresh STEP evidence and all checks passing', () => {
+  const sha256 = hash('candidate'), model = 'a.step';
+  const job: CadInspectionJob = { id:'check', state:'succeeded', createdAt:'', log:'', outputPath:'',
+    source:{build:'candidate',path:model,sha256}, result:{schema_version:1,method:'occt-brep-v1',summary:summary(),
+      source:{name:'source.step',sha256,input_units:['mm']},units:{length:'mm',area:'mm2',volume:'mm3'},
+      features:{faces:[],checks:[{request:{},status:'pass'}]}} };
+  const publish = (record=job) => checkedPublication(record,'candidate',model,sha256);
+  assert.deepEqual(publish(),{run:'check',sha256,count:1});
+  const guard = (build='candidate') => requireResolvedChecks([job],build,model,sha256);
+  guard();
+  job.result!.features!.checks[0] = {status:'unknown',request:{target:18,evidence:'总长 18 mm'},actual:19,target:18};
+  assert.throws(()=>guard(),/偏差/);
+  guard('rebuilt');
+  job.result!.features!.checks[0].actual = 18;
+  guard();
+  assert.throws(()=>publish());
+  job.result!.features!.checks[0] = {request:{},status:'fail'};
+  assert.throws(()=>guard(),/偏差/);
+  job.result!.features!.checks[0].status = 'pass';
+  assert.throws(()=>publish({...job,stale:true}));
+  assert.throws(()=>checkedPublication(job,'other',model,sha256));
+  assert.throws(()=>checkedPublication(job,'candidate','b.step',sha256));
+  assert.throws(()=>checkedPublication(job,'candidate',model,hash('changed')));
+  for (const status of ['fail','unknown'] as const) {
+    job.result!.features!.checks[0].status = status;
+    assert.throws(()=>publish());
+  }
+  job.result!.features!.checks = [];
+  assert.throws(()=>publish());
+});
+
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-inspect-'));
   const store = new Store(root); await store.init();
@@ -83,12 +117,18 @@ test('local checks read the isolated build artifact even when the current STEP h
   const f = await fixture();
   try {
     const build = randomUUID(), source = { path: 'part.step', build };
-    const checks = [{ kind: 'alignment', a: 1, b: 2, axis: 'y', evidence: 'end elevation' }];
+    const station = { kind: 'section', origin: [-1, 0, 2], direction: [1, 0, 0], depths: [1, 2, 4, 8] };
+    const checks = [{ kind: 'alignment', a: 1, b: 2, axis: 'y', evidence: 'end elevation' }, station,
+      { kind: 'radius', a: 2, annotation: 'R8±0.1' }, { kind: 'normal_angle', a: 3, origin: [1, 0, 2], direction: [1, 0, 0], normal: [1, 0, 0] }];
+    for (const invalid of [{ ...station, depths: [1, 2, 4] }, { ...station, depths: [3, 1] }, { ...station, target: 2 },
+      { ...checks[2], annotation: 5 }, { ...checks[3], normal: [1] }]) {
+      assert.equal((await f.start({ source, checks: [invalid], expected_source_hash: hash('part') })).status, 400);
+    }
     const response = await f.start({ source, checks, expected_source_hash: hash(f.project.id + '/' + build + '/part.step') });
     assert.equal(response.status, 202);
     const job = await f.wait((await response.json()).id);
     assert.equal(job.stale, false);
-    assert.deepEqual(job.result?.features?.checks[0].request, checks[0]);
+    assert.deepEqual(job.result?.features?.checks.map((c: any) => c.request), checks);
   } finally { await f.close(); }
 });
 
@@ -273,4 +313,16 @@ test('missing runtime releases the project, and list results are newest first wi
     }
     const list = await (await f.request()).json(); assert.equal(list.length, 50); assert.ok(list[0].createdAt > list[49].createdAt);
   } finally { await f.close(); }
+});
+test('a publication verifies only the immutable confirmed row and matching run', () => {
+  const row = '槽口 · 半径 9 mm ±0.1 mm';
+  const pin = {run:'a',sha256:'current',count:1};
+  const job: CadInspectionJob = {id:'a',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'current'},result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},source:{name:'part.step',sha256:'current',input_units:['mm']},features:{faces:[],
+    checks:[{request:{evidence:row,toleranceSource:row,target:9,tolerance:.1},target:9,actual:9.02,unit:'mm',status:'pass'}]
+  }}};
+  assert.deepEqual(verify([row,'其他槽口 · 半径 9 mm ±0.1 mm'],undefined,undefined,[],publishedReadings(pin,job))
+    .map(c=>c.status),['pass','unknown']);
+  assert.equal(publishedReadings(pin,{...job,stale:true}).size,0);
+  assert.equal(publishedReadings({...pin,run:'b'},job).size,0);
+  assert.equal(publishedReadings({...pin,sha256:'old'},job).size,0);
 });

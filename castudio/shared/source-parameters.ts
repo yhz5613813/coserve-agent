@@ -55,17 +55,33 @@ export function parameterEdits(before: string, after: string): ParameterEdit[] {
     .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }), ...(p.min !== undefined && { min: p.min }), ...(p.max !== undefined && { max: p.max }) }));
 }
 
-/**
- * A written rule such as `孔边距不小于 1.5 倍孔径` split into what it is about and the limit it sets, worked out from the current parameters.
- * Returns null when the text names no limit this can read; it never says whether the rule holds.
- */
-export function ruleLimit(text: string, parameters: Pick<SourceParameter, 'name' | 'label' | 'value' | 'unit'>[]): { subject: string; limit: string } | null {
+type RuleParameter = Pick<SourceParameter, 'name' | 'label' | 'value' | 'unit'>;
+
+/** A source parameter comparison, never a measurement of the built part. */
+export function parameterRule(text: string, parameters: RuleParameter[]) {
   const match = /^(.*?)(不小于|不低于|至少为?|大于等于|>=|≥|不大于|不超过|至多为?|小于等于|<=|≤)\s*(\d+(?:\.\d+)?)\s*(.*)$/.exec(text.trim());
   if (!match || !match[1].trim()) return null;
   const [, subject, word, number, rest] = match, sign = /不小于|不低于|至少|大于|>|≥/.test(word) ? '≥' : '≤';
   const factor = /^(?:倍|[*×])\s*(.+)$/.exec(rest);
-  if (!factor) return /^(mm|°|度|毫米)$/.test(rest) ? { subject: subject.trim(), limit: `${sign} ${number} ${rest}` } : null;
-  const base = parameters.find(p => p.label === factor[1].trim() || p.name === factor[1].trim());
-  if (!base) return null;
-  return { subject: subject.trim(), limit: `${sign} ${Number((Number(number) * base.value).toPrecision(6))}${base.unit ? ` ${base.unit}` : ''}（${number} × ${base.value}）` };
+  const unique = (name: string) => {
+    const matches = parameters.filter(p => p.label === name || p.name === name);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const base = factor && unique(factor[1].trim());
+  if (factor ? !base : !/^(mm|°|度|毫米)$/.test(rest)) return null;
+  const threshold = Number(number) * (base ? base.value : 1);
+  if (!Number.isFinite(threshold)) return null;
+  const limit = base ? `${sign} ${Number(threshold.toPrecision(6))}${base.unit ? ` ${base.unit}` : ''}（${number} × ${base.value}）` : `${sign} ${number} ${rest}`;
+  const param = unique(subject.trim());
+  const unit = (s?: string) => s === '毫米' ? 'mm' : s === '度' ? '°' : s;
+  const expected = unit(base ? base.unit : rest);
+  if (!expected || !param || unit(param.unit) !== expected || !Number.isFinite(param.value)) return { subject: subject.trim(), limit };
+  const delta = param.value - threshold;
+  const satisfied = sign === '≥' ? delta >= -1e-9 : delta <= 1e-9;
+  return { subject: subject.trim(), limit, actual: `${param.value} ${expected}`, satisfied };
+}
+
+export function ruleLimit(text: string, parameters: RuleParameter[]) {
+  const rule = parameterRule(text, parameters);
+  return rule && { subject: rule.subject, limit: rule.limit };
 }

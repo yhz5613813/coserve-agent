@@ -121,10 +121,10 @@ function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlo
    specs read the specified tracks): [sidebar px, rightbar growth limit].
    The centre's protected minimum must accompany an open right track. */
 function tracks(frame: HTMLElement): number[] {
-  const match = /^([\d.]+)px minmax\((0|400)px, 1fr\) minmax\(0px, ([\d.]+)px\)$/.exec(frame.style.gridTemplateColumns)
+  const match = /^([\d.]+)px minmax\((0|344|400)px, 1fr\) minmax\(0px, ([\d.]+)px\)$/.exec(frame.style.gridTemplateColumns)
   if (match === null) throw new Error(`unexpected template: ${frame.style.gridTemplateColumns}`)
   const rightbar = Number(match[3])
-  if ((match[2] === '400') !== (rightbar > 0)) throw new Error(`centre minimum out of step: ${frame.style.gridTemplateColumns}`)
+  if ((match[2] !== '0') !== (rightbar > 0)) throw new Error(`centre minimum out of step: ${frame.style.gridTemplateColumns}`)
   return [Number(match[1]), rightbar]
 }
 
@@ -206,6 +206,29 @@ describe('AppFrame', () => {
     selectedSession = undefined
     rerenderFrame()
     expect(document.title).toBe('Product')
+  })
+
+  it('overlays CAD navigation and remembers a separate drag width', () => {
+    const { frame, instance, sidebarOwner, rightOwner } = mountFrame()
+    act(() => { instance.actions.openRightbar(true, false, true) })
+    expect(tracks(frame)).toEqual([0, 1402])
+    expect(sidebarOwner()).toMatchObject({ collapsed: true, drawer: true, cad: true })
+    resize(1280)
+    expect(rightOwner().width).toBe(934)
+    resize(1024)
+    expect(rightOwner().width).toBe(680)
+    resize(1600)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(sidebarOwner().collapsed).toBe(false)
+    expect(rightOwner().width).toBe(1168)
+    act(() => { instance.actions.selectPanel(null) })
+    expect(sidebarOwner().collapsed).toBe(true)
+    act(() => { instance.actions.setRightbar(900) })
+    expect(tracks(frame)).toEqual([0, 900])
+    act(() => { instance.actions.openRightbar(true, false) })
+    expect(tracks(frame)).toEqual([280, 720])
+    act(() => { instance.actions.openRightbar(true, false, true) })
+    expect(tracks(frame)).toEqual([0, 900])
   })
 
   it('renders owner props for the default sidebar and prospective right panel', () => {
@@ -786,7 +809,9 @@ describe('sidebar drawer', () => {
     frameWidth = 767
     const { frame, instance, sidebarOwner } = mountFrame()
     act(() => { instance.actions.toggleSidebar() })
-    act(() => { instance.actions.selectPanel('plugins' as MainPanelId) })
+    act(() => { instance.actions.selectPanel('schedules' as MainPanelId) })
+    expect(sidebarOwner().collapsed).toBe(false)
+    act(() => { instance.actions.selectPanel(null) })
     expect(sidebarOwner().collapsed).toBe(true)
     act(() => { instance.actions.toggleSidebar() })
     resize(768)

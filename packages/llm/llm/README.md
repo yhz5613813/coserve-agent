@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-When `COSERVE_CASTUDIO_URL` or `COSERVE_HOME` is set or `cad_part` is offered, image requests require an approved route. Use a loopback IP or set `COSERVE_VISION_ORIGIN` to one exact private IPv4 origin such as `http://192.168.1.5:9000`. Hostnames and public IPs are rejected. Text-only requests are unaffected.
+CAD images use the selected model, including cloud providers. Confirm that drawings may be shared with that service before sending them.
 
 Use `@deepseek-ai/dsh-llm` to stream model calls through configured provider adapters, discover models, and resolve model capabilities and call defaults. Callers must keep all model-visible input reconstructable from the session log. Loop-built requests arrive deep-frozen, so extensions and adapters cannot rewrite them. Each stream is one provider attempt: provider-specific translation stays with its adapter, while the optional `@deepseek-ai/dsh-llm-retry` package re-runs failed requests. Streams always end with a terminal result, so callers can handle success, failure, and cancellation consistently.
 

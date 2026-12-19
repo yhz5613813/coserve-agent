@@ -39,3 +39,9 @@ Agent 接口
 - resources/castudio-runtime：改编自 SimpleCADAPI 的运行时/编辑器层（runtime、editor 含预构建 webui、params/product/scene/build 等 shim）。
 - resources/parametric：参数化 notebook、CAD 导出与本机服务适配器。
 - ParametricPanel：CAStudio 入口及仿真交接。
+
+纯曲面与原生导出
+- 对于仅输出开放面或壳的空白笔记本，在文件顶层单独写一行 # cadflow: surface。令最后的几何变量 body 为面或壳，移除原本创建 cad.Part 的单元。发布后用 STEP 预览。实体笔记本仍校验单实体并生成场景包。
+- 普通 cadflow.Model 脚本在构建时记录可重建的操作，可用 # ---- feature: 名称 ---- 标记各步。长方体、圆柱、平移和布尔加减支持数值历史。曲面放样与扫掠使用 solid=False，可使用水平圆、两点线段或非周期插值曲线。CATIA 原生曲面重建依赖可用的 V5 曲面设计能力，结果需通过回读。
+- 旧文件、复杂修剪、拟合或缝合等未映射的历史可选“仅几何”。原生重建失败不会自动替换成无历史文件。已发布的源文件与参数应保留，导出的尺寸不与原笔记本双向同步。
+- 约束确认页的“直接继续”沿用本零件的旧清单。要撤销全部要求，使用“确认清空约束”。已登记的偏移按零件复测，变更须提交最新版本和修改依据。删除最后一条时明确指定 mode 为 step 或 assembly，并提交空 offsets。

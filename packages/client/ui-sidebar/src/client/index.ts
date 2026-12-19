@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SidebarPanelMetadata, SidebarRootInjected, SidebarSectionInjected } from './contract/slots.ts'
 import { createPanelPins } from './panel-pins.ts'
-import { HeaderLeadingControls } from './HeaderLeadingControls.tsx'
+import { HeaderLeadingControls, NewSessionButton } from './HeaderLeadingControls.tsx'
 import { SidebarRoot } from './SidebarRoot.tsx'
 import { PanelIcon } from './PanelIcon.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type SidebarKey } from './locales.ts'
@@ -105,10 +105,9 @@ export function apply(ctx: ClientContext): void {
       inject: injectProps,
     }, SidebarRoot)
   })
-  // macOS desktop hides the collapsed sidebar entirely, so the open/New
-  // Session controls move into the frame's window-chrome seat beside the
-  // traffic lights; the occupant reuses the shell's injected actions, and
-  // the AppFrame mounts the seat only while the column is fully hidden.
+  ctx.slots.inject('shell.newSession', () => ctx.slots.register({
+    name: 'shell.newSession', locale: NS, inject: injectProps,
+  }, NewSessionButton))
   ctx.slots.inject('shell.leading', () => ctx.slots.register({
     name: 'shell.leading',
     locale: NS,

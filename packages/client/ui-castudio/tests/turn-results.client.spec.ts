@@ -34,6 +34,14 @@ function results(events: Event[]): readonly CadResult[] {
 }
 
 describe('cadResultsDefinition', () => {
+  it('recovers published builds from status without duplicating a publish or promoting an unpublished candidate', () => {
+    const status = call('s', { action: 'status', run: 'r' })
+    const done = result('s', '{"id":"r","state":"succeeded","publishedRevision":"v2"}')
+    expect(results([status, done])).toEqual([{ kind: 'revision', request: 'r' }])
+    expect(results([call('p', { action: 'publish', run: 'r' }), result('p', '{}'), status, done])).toHaveLength(1)
+    expect(results([status, result('s', '{"id":"r","state":"succeeded"}')])).toEqual([])
+    expect(results([status, result('s', '{"id":"r","log":"publishedRevision"')])).toEqual([])
+  })
   it('keeps the last publication of a Turn and remembers its first one', () => {
     expect(results([
       call('a', { action: 'publish', run: 'r1' }), result('a', '{}'),

@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ruleLimit, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
+import { parameterRule, ruleLimit, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
+
+test('constraint comparisons need a unique parameter and matching units', () => {
+  const p = [{ name: 'margin', label: '孔边距', value: 15, unit: 'mm' }, { name: 'd', label: '孔径', value: 10, unit: 'mm' }];
+  assert.equal(parameterRule('孔边距不小于 1.5 倍孔径', p)?.satisfied, true);
+  assert.equal(parameterRule('margin <= 14 mm', p)?.satisfied, false);
+  assert.equal(parameterRule('margin <= 14 °', p)?.satisfied, undefined);
+  assert.equal(parameterRule('孔边距 >= 14 mm', [...p, p[0]])?.satisfied, undefined);
+});
 
 const source = `import math
 SCALE = 3

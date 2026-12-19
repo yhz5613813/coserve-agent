@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { LoaderCircle, RotateCcw } from 'lucide-react';
 import { withParameterValues, type ParameterState } from '../../shared/parameters';
 import { sourceParameters, withSourceValues, type ParameterEdit } from '../../shared/source-parameters';
+import { parameterLabel } from './parameter-label';
 import { api } from '../api';
-import { StageValues } from './Stage';
 import { editValue } from './ChangePill';
 import { useMorph } from '../scene/morph';
 
@@ -62,21 +62,20 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
   };
   if (error) return <p className="pi-note" role="alert">{error}</p>;
   if (text === undefined) return <p>正在读取参数…</p>;
-  if (!controls.length) return <p>源码没有声明可调参数。可以在对话中让 AI 把主要尺寸设为命名参数。</p>;
+  if (!controls.length) return <p>暂无可调参数</p>;
   const moving = (p: Control) => edits.some(e => e.name === p.name);
   return <div className="pc">
-    <StageValues rows={controls.map(p => { const edit = edits.find(e => e.name === p.name); return { label: p.label, value: [edit ? editValue(edit, morph).text : shorten(p.value), p.unit].filter(Boolean).join(' '), busy: !!edit }; })}/>
     {[...controls.filter(moving), ...controls.filter(p => !moving(p))].map(p => {
       const edit = edits.find(e => e.name === p.name), live = edit && editValue(edit, morph), shown = live?.text ?? draft[p.name] ?? shorten(p.value), number = live?.value ?? Number(shown), error = wrong[p.name], note = `${projectId}-${p.name}-error`;
       const at = (value: number) => `${Math.max(0, Math.min(1, (value - p.min!) / (p.max! - p.min!))) * 100}%`;
       const ranged = p.min !== undefined && p.max !== undefined && p.max > p.min;
       const set = (value: string) => setDraft(old => ({ ...old, [p.name]: value }));
       return <div className="pc-row" key={p.name} data-state={edit ? 'busy' : changed.includes(p) ? 'edited' : undefined}>
-        {ranged && <input type="range" aria-label={`${p.label} 滑块`} min={p.min} max={p.max} step={p.step ?? 'any'} value={number} disabled={locked || working}
+        {ranged && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={p.min} max={p.max} step={p.step ?? 'any'} value={number} disabled={locked || working}
           style={{ ['--fill' as string]: at(number), ...(edit && { ['--target' as string]: at(edit.to) }) }} onChange={e => set(shorten(Number(e.target.value)))}/>}
-        <label title={ranged ? `${p.name} · ${p.min} 到 ${p.max}` : p.name}><span>{p.label}</span>
+        <label title={ranged ? `${p.name} · ${p.min} 到 ${p.max}` : p.name}><span>{parameterLabel(p)}</span>
           {edit ? <em>→ {shorten(edit.to)}</em> : changed.includes(p) && <s>{shorten(p.value)}</s>}
-          <input type="number" aria-label={p.label} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={locked || working} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
+          <input type="number" aria-label={parameterLabel(p)} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={locked || working} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
             onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void apply(); }}/>
           {p.unit && <small>{p.unit}</small>}</label>
         {error && <p id={note} className="pc-error" role="alert">{error}</p>}

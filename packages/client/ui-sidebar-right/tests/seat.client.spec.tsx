@@ -604,6 +604,14 @@ describe('RightbarSeat presentation', () => {
     expect(getPane(h.layout(), h.layout().rootId).tabs).toHaveLength(1)
   })
 
+  it('requests the CAD layout only while the workspace tab is visible', async () => {
+    const h = await mountSeat()
+    act(() => { h.registerPage('cad'); h.controller.openTab('cad') })
+    expect(h.frame.openRightbar).toHaveBeenLastCalledWith(true, false, true)
+    h.open()
+    expect(h.frame.openRightbar).toHaveBeenLastCalledWith(true, false)
+  })
+
   it('keeps the panel mounted while collapsed and releases the frame on unmount', async () => {
     const h = await mountSeat()
     const panel = element(h.view.container, '[data-sidebar-right-panel]')

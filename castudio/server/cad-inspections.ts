@@ -159,15 +159,20 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     return freshness(project, await verified(project, job), cache);
   }
 
-  app.get(base, async (q, r) => {
-    const project = String(q.params.id); await store.project(project);
+  async function recordsFor(project: string) {
+    await store.project(project);
     const root = await safePath(store.workspace(project), 'studio/cad-inspections', false);
     const entries = await fs.readdir(root, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    const records: CadInspectionJob[] = [], cache = new Map<string, Promise<string | null>>();
+    const records: CadInspectionJob[] = [];
     for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && uuid.test(entry.name)) {
       try { records.push(active.get(key(project, entry.name))?.job ?? await persisted(project, entry.name)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
+    return records;
+  }
+  app.get(base, async (q, r) => {
+    const project = String(q.params.id), records = await recordsFor(project);
+    const cache = new Map<string, Promise<string | null>>();
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     const result: CadInspectionJob[] = [];
     for (const job of records.slice(0, 50)) result.push(await read(project, job.id, cache));
@@ -183,12 +188,19 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       if (!Array.isArray(checks) || checks.length > 128 || JSON.stringify(checks).length > 65536)
         throw new HttpError(400, '局部检查需为最多 128 项的数组');
       if (checks.length && !suppliedHash) throw new HttpError(400, '请先读取 STEP 面目录并提供对应摘要');
+      const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
       for (const c of checks) {
-        if (!c || !Number.isSafeInteger(c.a) || c.a < 0 || !['profile','alignment','diameter','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
+        if (!c || !['section','profile','normal_angle','alignment','radius','diameter','plane_distance','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
+          || (c.kind !== 'section' && (!Number.isSafeInteger(c.a) || c.a < 0))
+          || (c.kind === 'section' && (c.target !== undefined || c.annotation !== undefined || c.a !== undefined || c.b !== undefined
+            || (c.depths !== undefined && (!Array.isArray(c.depths) || !c.depths.length || c.depths.length > 128 || c.depths.length % 2
+              || c.depths.some((d: number, i: number) => !Number.isFinite(d) || d <= (i ? c.depths[i-1] : 0))))))
+          || (c.annotation !== undefined && (typeof c.annotation !== 'string' || !c.annotation.trim() || c.annotation.length > 128))
+          || (c.kind === 'normal_angle' && !vector(c.normal))
           || (c.b !== undefined && (!Number.isSafeInteger(c.b) || c.b < 0))
           || [c.target, c.tolerance].some(n => n !== undefined && !Number.isFinite(n)) || c.tolerance < 0
           || [c.evidence, c.toleranceSource].some(s => s !== undefined && (typeof s !== 'string' || !s.trim()))
-          || (['profile','tangent'].includes(c.kind) && [c.origin, c.direction].some(v => !Array.isArray(v) || v.length !== 3 || !v.every(Number.isFinite))))
+          || (['section','profile','tangent','normal_angle'].includes(c.kind) && (!vector(c.origin) || !vector(c.direction))))
           throw new HttpError(400, '局部检查的面、坐标、依据或公差无效');
       }
     }
@@ -262,7 +274,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     if (task) { task.abort.abort(); await task.done; }
     r.json(await read(project, run));
   });
-  return { dispose: async () => {
+  return { read, recordsFor, dispose: async () => {
     disposed = true;
     for (const start of starts) start.abort.abort();
     for (const task of active.values()) task.abort.abort();

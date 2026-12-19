@@ -5,7 +5,7 @@ type Vec = [number, number, number];
 /** The surface a CAD face lies on, read from its tessellation, whose vertices lie on the surface; trimming does not change it. */
 export type Surface =
   | { kind: 'plane'; normal: Vec; offset: number }
-  | { kind: 'cylinder'; axis: Vec; point: Vec; radius: number }
+  | { kind: 'cylinder'; axis: Vec; point: Vec; radius: number; inward: boolean; center: Vec; partial?: boolean; sweep?: number }
   | { kind: 'free'; low: Vec; high: Vec };
 /** One CAD face of a loaded model: its mesh, its index in that mesh and its surface. */
 export type Face = { mesh: number; face: number; surface: Surface; low: Vec; high: Vec };
@@ -20,7 +20,28 @@ const unit = (a: Vec): Vec => { const n = length(a) || 1; return [a[0] / n, a[1]
 const near = (a: Vec, b: Vec, tolerance: number) => length(sub(a, b)) <= tolerance;
 const at = (array: ArrayLike<number>, vertex: number): Vec => [array[vertex * 3], array[vertex * 3 + 1], array[vertex * 3 + 2]];
 
-function surfaceOf(points: Vec[], normals: Vec[], low: Vec, high: Vec, tolerance: number): Surface {
+// A full turn need not have diametrically opposite vertices. Project each
+// triangle onto the circle and check that its angular intervals cover it.
+function angularCoverage(angles: number[], corners: number[]) {
+  const turn = 2 * Math.PI, intervals: [number, number][] = [];
+  for (let i = 0; i < corners.length; i += 3) {
+    const a = angles[corners[i]], b = angles[corners[i+1]], c = angles[corners[i+2]];
+    const lo = Math.min(a,b,c), hi = Math.max(a,b,c);
+    if (hi-lo <= Math.PI) intervals.push([lo,hi]);
+    else {
+      const mid = a+b+c-lo-hi;
+      intervals.push([0,mid <= Math.PI ? mid : lo],[mid > Math.PI ? mid : hi,turn]);
+    }
+  }
+  let end = 0, covered = 0;
+  for (const [lo,hi] of intervals.sort((a,b) => a[0]-b[0])) {
+    covered += Math.max(0, hi - Math.max(lo, end));
+    end = Math.max(end,hi);
+  }
+  return covered;
+}
+
+function surfaceOf(points: Vec[], normals: Vec[], low: Vec, high: Vec, tolerance: number, corners: number[]): Surface {
   const first = normals[0], origin = points[0];
   const offset = dot(first, origin);
   if (normals.every(n => dot(n, first) > 1 - 1e-6) && points.every(p => Math.abs(dot(p, first) - offset) <= tolerance)) return { kind: 'plane', normal: first, offset };
@@ -37,7 +58,20 @@ function surfaceOf(points: Vec[], normals: Vec[], low: Vec, high: Vec, tolerance
       const point = along(a, offset, -1 / (2 * area)), radius = length(sub(a, point));
       const round = new Set(flat.map(p => p.map(x => Math.round(x / tolerance)).join())).size > 3
         && normals.every(n => Math.abs(dot(n, axis)) < 1e-3) && flat.every(p => Math.abs(length(sub(p, point)) - radius) <= tolerance);
-      if (round) return { kind: 'cylinder', axis, point, radius };
+      if (round) {
+        let start = Infinity, end = -Infinity;
+        for (const p of points) {
+          const t = dot(p, axis);
+          start = Math.min(start, t); end = Math.max(end, t);
+        }
+        const radial = unit(sub(a,point)), tangent = cross(axis,radial);
+        const sweep = angularCoverage(flat.map(p => {
+          const v = sub(p,point);
+          return Math.atan2(dot(v,tangent), dot(v,radial)) + Math.PI;
+        }), corners);
+        return { kind: 'cylinder', axis, point, radius, sweep, partial: sweep < 2 * Math.PI - 1e-6, inward: dot(first, sub(a, point)) < 0,
+          center: along(point, axis, (start + end) / 2) };
+      }
     }
   }
   return { kind: 'free', low, high };
@@ -53,13 +87,17 @@ export const modelTolerance = (meshes: readonly FaceMesh[]) => {
 /** Every tessellated CAD face of a model. */
 export function readFaces(meshes: readonly FaceMesh[], tolerance = modelTolerance(meshes)): Face[] {
   return meshes.flatMap((mesh, m) => mesh.faces.flatMap((range, f) => {
-    const ids = new Set<number>();
-    for (let corner = range.first * 3; corner < (range.last + 1) * 3; corner++) ids.add(mesh.index[corner]);
+    const ids = new Map<number,number>(), corners: number[] = [];
+    for (let corner = range.first * 3; corner < (range.last + 1) * 3; corner++) {
+      const id = mesh.index[corner];
+      if (!ids.has(id)) ids.set(id,ids.size);
+      corners.push(ids.get(id)!);
+    }
     if (!ids.size) return [];
-    const points = [...ids].map(id => at(mesh.positions, id)), normals = [...ids].map(id => unit(at(mesh.normals, id)));
+    const points = [...ids.keys()].map(id => at(mesh.positions, id)), normals = [...ids.keys()].map(id => unit(at(mesh.normals, id)));
     const low: Vec = [Infinity, Infinity, Infinity], high: Vec = [-Infinity, -Infinity, -Infinity];
     for (const p of points) for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], p[k]); high[k] = Math.max(high[k], p[k]); }
-    return [{ mesh: m, face: f, surface: surfaceOf(points, normals, low, high, tolerance), low, high }];
+    return [{ mesh: m, face: f, surface: surfaceOf(points, normals, low, high, tolerance, corners), low, high }];
   }));
 }
 
@@ -76,7 +114,7 @@ export const changedFaces = (model: readonly Face[], other: readonly Face[], tol
 /** The faces that measure `value`: a cylinder by diameter or radius, or a plane by the distance to a parallel one facing away. */
 function measuring(faces: readonly Face[], value: number, tolerance: number): Face[] {
   return faces.filter(({ surface }) => {
-    if (surface.kind === 'cylinder') return Math.abs(surface.radius * 2 - value) <= tolerance || Math.abs(surface.radius - value) <= tolerance;
+    if (surface.kind === 'cylinder') return (!surface.partial && Math.abs(surface.radius * 2 - value) <= tolerance) || Math.abs(surface.radius - value) <= tolerance;
     return surface.kind === 'plane' && faces.some(({ surface: other }) => other.kind === 'plane' && dot(surface.normal, other.normal) < -1 + 1e-6
       && Math.abs(Math.abs(surface.offset + other.offset) - value) <= tolerance);
   });
@@ -92,7 +130,7 @@ export function facesOfEdit(edit: Pick<ParameterEdit, 'from' | 'to'>, changed: r
   return measuring(after, edit.to, tolerance).filter(face => changed.includes(face) && old.has(face.surface.kind));
 }
 
-const round = /[孔径圆轴螺]|bore|hole|diam|radius/i;
+const round = /[孔径圆轴螺]|bore|hole|diam|radius|fillet/i;
 /**
  * The faces a parameter's present value is read from, before the new geometry exists. A round dimension is looked for on
  * cylinders when its label names one. Empty when faces in several directions measure the same value.
@@ -100,7 +138,16 @@ const round = /[孔径圆轴螺]|bore|hole|diam|radius/i;
 export function facesToEdit(edit: Pick<ParameterEdit, 'from' | 'label' | 'name'>, faces: readonly Face[], tolerance: number): Face[] {
   if (edit.from === undefined) return [];
   const found = measuring(faces, edit.from, tolerance), cylinders = round.test(edit.label + edit.name);
-  const rows = found.filter(({ surface }) => surface.kind === (cylinders ? 'cylinder' : 'plane'));
+  const rows = found.filter(({ surface }) => {
+    if (surface.kind !== 'cylinder') return !cylinders && surface.kind === 'plane';
+    if (!cylinders) return false;
+    const label = edit.label + edit.name;
+    if (/孔|hole|bore/i.test(label) && (surface.partial || !surface.inward)) return false;
+    if (/圆角|fillet/i.test(label) && !surface.partial) return false;
+    if (/半径|圆角|radius|fillet/i.test(label)) return Math.abs(surface.radius - edit.from!) <= tolerance;
+    if (/直径|孔径|diam/i.test(label)) return Math.abs(surface.radius * 2 - edit.from!) <= tolerance;
+    return true;
+  });
   const direction = ({ surface }: Face) => surface.kind === 'cylinder' ? surface.axis : surface.kind === 'plane' ? surface.normal : surface.low;
   const size = ({ surface }: Face) => surface.kind === 'cylinder' ? surface.radius : 0;
   return rows.every(row => Math.abs(dot(direction(row), direction(rows[0]))) > 1 - 1e-6 && Math.abs(size(row) - size(rows[0])) <= tolerance) ? rows : [];

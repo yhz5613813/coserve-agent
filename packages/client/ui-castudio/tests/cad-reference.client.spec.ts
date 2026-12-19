@@ -3,14 +3,32 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SessionInputShell, type SessionInputDeps } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/facade.ts'
 import type { InputTriggerController } from '@deepseek-ai/dsh-client-ui-conversation/src/client/contract/input.ts'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { attachCadReference, CAD_PART_SOURCE, cadPartReference, cadPartRule, partSource, choice, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from '../src/client/cad-reference.ts'
+import { attachCadReference, CAD_PART_SOURCE, cadPartReference, cadPartRule, partSource, choice, pinRule, cadReference, cadReferenceRule, cadReferenceSource, stagePart } from '../src/client/cad-reference.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { constraintSource } from '../src/client/constraint-source.ts'
 
 const session = { sessionId: 's' as SessionId }
 const project = { id: 'project-one', name: 'P', workspaceUrl: '', workspacePath: '/p' }
 const lid = { id: 'p--lid', partId: 'unique', slug: 'lid', name: '<盖>', flags: [] }
 const partLabels = { section: 'Parts', empty: 'Empty', stale: 'Invalid CAD part reference' }
 const cadPartSource = partSource(true, () => project, async () => [lid], async () => {}, partLabels)
+
+it('mentions confirmed constraints without editing and rejects stale references', async () => {
+  const part = { projectId: project.id, partId: lid.partId, name: '盖', rows: ['孔径 8 mm', '【参考】孔在中心'] }
+  const source = constraintSource(async () => part)
+  const signal = new AbortController().signal
+  const search = (query: string) => source.candidates(session, { query, signal, drilled: false, position: 'inline' })
+  expect(await search('约束')).toHaveLength(2)
+  expect(await search('参考')).toMatchObject([{ name: '孔在中心', description: '参考 · 盖' }])
+  const ref = (await search('孔径'))[0]!.value!
+  const send = () => source.codec!.serialize(ref, signal, session)
+  await expect(send()).resolves.toBe('@约束「孔径 8 mm」（零件「盖」）')
+  part.partId = 'other'
+  await expect(send()).rejects.toThrow('重新 @')
+  part.partId = lid.partId
+  part.rows[0] = '孔径 9 mm'
+  await expect(send()).rejects.toThrow('重新 @')
+})
 
 const selection = { meshId: 'ring', name: '上端定位环', file: 'assembly.step', isDemo: false, bounds: [0, 0, 0, 10, 10, 5] }
 const reference = () => cadReference('project-one', selection, { face: '面', triangle: '三角面' })!
@@ -154,6 +172,30 @@ it('rejects part references that are not valid CAD parts', async () => {
   await expect(cadPartSource.candidates({} as never, {} as never)).resolves.toEqual([])
   expect(cadPartSource.onPick({ candidate: {} } as never)).toBeUndefined()
   expect(cadPartRule.match('<cad-part>null</cad-part> <cad-part>{"projectId":"p"}</cad-part>', 0, { read: () => undefined })).toBeUndefined()
+})
+
+it('replaces only the leading target and retains both native read-only chips and prose', () => {
+  const { shell } = makeInput()
+  shell.setDraft('调整孔距')
+  const pin = choice(session.sessionId, project.id, lid)
+  expect(stagePart(shell, pin)).toBe(true)
+  for (const part of ['a', 'b']) expect(stagePart(shell, { ...pin, part, partId: part, name: part }, '只读')).toBe(true)
+  expect(stagePart(shell, { ...pin, name: '底座', partId: 'base', part: 'base' })).toBe(true)
+  expect(shell.snapshot.occurrences.map(item => item.label)).toEqual(['底座', '只读 · b', '只读 · a'])
+  expect(shell.snapshot.draft).toContain('调整孔距')
+})
+
+it('binds only the selected revision with the observed version and keeps the version out of chat', async () => {
+  const bind = vi.fn()
+  const rows = [{ ...lid, currentRevision: 'r1' }]
+  const source = partSource(true, () => project, async () => rows, bind, partLabels)
+  const pin = { ...choice(session.sessionId, project.id, rows[0]!), expectedVersion: 7 }
+  const send = () => source.codec!.serialize(JSON.stringify(pin), new AbortController().signal, session)
+  expect(await send()).not.toContain('expectedVersion')
+  expect(bind).toHaveBeenCalledWith(pin)
+  rows[0]!.currentRevision = 'r2'
+  await expect(send()).rejects.toThrow(partLabels.stale)
+  expect(bind).toHaveBeenCalledOnce()
 })
 
 it('pins references at send, rejects reused slugs and never binds a write target', async () => {

@@ -14,7 +14,7 @@ import type { AssemblyView } from '../shared/types.js';
 const write = async (file: string, text: string) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); };
 async function fixture() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-assembly-'));
-  const { app, store, events } = await createApp(dir);
+  const { app, store, events, history } = await createApp(dir);
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
@@ -25,7 +25,7 @@ async function fixture() {
   await write(path.join(store.workspace(shaft.id), 'cad', 'shaft.stl'), 'shaft stl');
   const put = (id: string, body: unknown) => fetch(`${base}api/projects/${id}/assembly`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const view = async (id: string) => await (await fetch(`${base}api/projects/${id}/assembly`)).json() as AssemblyView;
-  return { base, store, root, shaft, emitted, put, view, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); } };
+  return { base, store, root, shaft, history, emitted, put, view, cleanup: async () => { events.dispose(); await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); } };
 }
 const component = (over: Record<string, unknown> = {}) => ({ id: 'c1', part: 'shaft', path: 'cad/shaft.stl', position: [0, 0, 10], rotation: [0, 90, 0], ...over });
 
@@ -79,6 +79,51 @@ test('assembly STEP has separately named products and placed occurrences', {skip
   } finally {await f.cleanup();}
 });
 
+test('multiple published references survive republish and assembly history restore without following disk', async () => {
+  const f = await fixture();
+  try {
+    const { root, shaft, history, store } = f;
+    const hub = await store.createPart(root.id, 'hub');
+    const publish = (id: string, body: string, base: string | null = null) => history.publish(id,
+      { requestId: body, archive: body, primarySource: 'model.py', sources: [] },
+      new Map([['model.step', Buffer.from(body)]]), base);
+    const first = await publish(shaft.id, 'shaft-v1'), second = await publish(hub.id, 'hub-v1');
+    const references = [{ part: shaft.slug, partId: shaft.partId, revision: first.id }, { part: hub.slug, partId: hub.partId, revision: second.id }];
+    const components = references.map((pin, i) => component({ ...pin, id: 'c' + i, path: 'model.step' }));
+    const body = { partId: root.partId, baseRevision: null, references, etag: (await f.view(root.id)).etag, assembly: { version: 1, components } };
+    assert.equal((await f.put(root.id, { ...body, references: references.slice(1) })).status, 409);
+    assert.equal((await f.put(root.id, { ...body, baseRevision: first.id })).status, 409);
+    assert.equal((await f.put(root.id, body)).status, 200);
+    const saved = (await history.list(root.id))[0];
+    const newer = await publish(shaft.id, 'shaft-v2', first.id);
+    const url = f.base + 'api/projects/' + root.id + '/parts/shaft/reference?partId=' + shaft.partId + '&revision=' + first.id;
+    const info = await (await fetch(url)).json() as { revision: string; currentRevision: string };
+    assert.equal(info.revision, first.id);
+    assert.equal(info.currentRevision, newer.id);
+    assert.equal((await fetch(url + '&path=other.step')).status, 422);
+    assert.equal((await fetch(url.replace(shaft.partId!, hub.partId!))).status, 409);
+    const etag = (await f.view(root.id)).etag;
+    assert.equal((await f.put(root.id, { etag, assembly: { version: 1, components: [component({ id: 'c0', path: 'model.step' })] } })).status, 409);
+    assert.equal((await f.put(root.id, { etag, assembly: { version: 1, components: [] } })).status, 200);
+    await history.restore(root.id, saved.id, (await history.compare(root.id, saved.id)).fingerprint);
+    const restored = await f.view(root.id);
+    assert.equal(restored.etag, etag);
+    for (const [i, c] of restored.components.entries()) {
+      assert.equal(c.revision, references[i].revision);
+      assert.equal(await (await fetch(f.base + c.url)).text(), i ? 'hub-v1' : 'shaft-v1');
+    }
+    assert.equal((await fetch(f.base + restored.components[0].url.replace(first.id, second.id))).status, 409);
+    assert.equal((await f.put(root.id, { ...body, etag, references: [] })).status, 200);
+    const target = await publish(root.id, 'target-v1');
+    assert.equal((await f.put(root.id, { etag, assembly: { version: 1, components: [] } })).status, 200);
+    const restore = { etag: (await f.view(root.id)).etag, restoreRevision: saved.id, references: [], partId: root.partId, baseRevision: target.id };
+    assert.equal((await f.put(root.id, restore)).status, 200);
+    assert.equal((await f.view(root.id)).etag, etag);
+    assert.equal((await history.publications(root.id))[0].id, target.id);
+    assert.equal((await f.put(root.id, restore)).status, 409);
+  } finally { await f.cleanup(); }
+});
+
 test('assembly validation names the first bad field and drops unknown keys', () => {
   assert.deepEqual(validateAssembly({ version: 1, components: [{ ...component(), extra: 1 }] }), { version: 1, components: [component()] });
   for (const [value, pattern] of [
@@ -87,6 +132,8 @@ test('assembly validation names the first bad field and drops unknown keys', () 
     [{ version: 1, components: [component(), component()] }, /components\[1\]\.id/],
     [{ version: 1, components: [component({ part: 'Bad_Slug' })] }, /part/],
     [{ version: 1, components: [component({ path: 'notes.md' })] }, /path/],
+    [{ version: 1, components: [component({ revision: 'bad' })] }, /revision/],
+    [{ version: 1, components: [component({ partId: 'bad' })] }, /partId/],
     [{ version: 1, components: [component({ position: [0, 0] })] }, /position/],
     [{ version: 1, components: [component({ rotation: [0, 0, Infinity] })] }, /rotation/],
     [{ version: 1, components: [component({ visible: 'yes' })] }, /visible/],

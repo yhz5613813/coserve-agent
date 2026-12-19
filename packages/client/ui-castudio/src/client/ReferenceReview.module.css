@@ -1,0 +1,8 @@
+.dialog button { cursor:pointer; background:none; padding:0; border:0; color:inherit; text-align:left; }
+.dialog { background:var(--dsw-specific-menu); color:var(--dsw-alias-label-primary); border:none; border-radius:15px; max-width:90vw; padding:16px; }
+.dialog::backdrop { background:rgba(14,18,29,.46); }
+.dialog header { display:flex; justify-content:space-between; gap:16px; margin-bottom:12px; }
+.dialog figure { width:fit-content; position:relative; margin:auto; }
+.dialog figure img { display:block; width:auto; max-width:84vw; max-height:72vh; }
+.dialog i { position:absolute; min-width:5px; min-height:5px; box-sizing:border-box; outline:2px solid #4175cc; background:rgb(60 118 222 / 10%); }
+.dialog i[data-point] { width:14px; height:14px; border-radius:50%; translate:-50% -50%; }

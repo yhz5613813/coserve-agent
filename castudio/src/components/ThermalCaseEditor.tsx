@@ -242,12 +242,12 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
       </div>}
       <fieldset className="ui-stack" disabled={locked||!loaded}>
         {models.length?<label className="ui-field">模型<select aria-label="热仿真模型" value={source} onChange={event=>{setSource(event.target.value);setSurface(null);setInspection(null);setTool('orbit');}}><option value="">选择 STEP/STL</option>{models.map(file=><option key={file.path} value={file.path} title={file.path}>{fileLabel(file)}</option>)}</select></label>
-        :<Empty icon={<Box size={20}/>} text="项目里还没有 STEP 或 STL 模型。请先导入模型，或在「参数」中打开参数程序并发布。"/>}
+        :<Empty icon={<Box size={20}/>} text="请导入 STEP 或 STL 模型"/>}
         {models.length>0&&!source&&currentModel!==undefined&&!models.some(file=>file.path===currentModel)&&<p className="ui-hint warn" role="status">当前模型 {currentModel.split('/').pop()} 不是 STEP 或 STL，热仿真需要其中一种，请选择其他模型。</p>}
         {/\.stl$/i.test(source)&&<label className="ui-field">STL 长度单位<select value={units} onChange={event=>{setUnits(event.target.value);setSurface(null);setInspection(null);}}><option value="mm">毫米</option><option value="cm">厘米</option><option value="m">米</option></select></label>}
       </fieldset>
       {inspection?.state==='running'?<div className="ui-actions" role="status"><progress max={100} value={inspection.progress?.progress||0}/><span className="ui-hint">{inspection.progress?.detail||'正在准备热表面…'}</span><button className="text-button" onClick={()=>void request<ThermalInspection>(`api/projects/${projectId}/thermal/inspections/${inspection.id}/cancel`,send('POST',{})).then(setInspection).catch(reason=>setError((reason as Error).message))}>取消</button></div>
-        :models.length>0&&<p className="ui-hint">把模型转换成可选面的热表面，之后在三维视图里放置热源。</p>}
+        :null}
       {errorLine}
       <div className="ui-actions">{surface?<><button className="button primary" onClick={()=>onStep(2)}>下一步</button><button className="button" disabled={locked||!loaded||!source||!!runtimeError} onClick={()=>void prepare()}>重新准备</button></>
         :<><button className="button primary" disabled={locked||!loaded||!source||!!runtimeError} onClick={()=>void prepare()}>准备热模型</button>{(runtimeError||!source)&&<span className="ui-hint">{runtimeError?'先配置热仿真环境':models.length?'先选择模型':'先导入模型'}</span>}</>}</div>
@@ -307,7 +307,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
         <div className="ui-grid">{[['k','导热系数 W/(m·K)'],['rho','密度 kg/m³'],['cp','比热 J/(kg·K)']].map(([key,label])=><Numeric key={key} label={label} value={material[key]} onCommit={value=>setConfig({base_material:{...material,[key]:value}})}/>)}</div>
         <div className="ui-grid"><label className="ui-field">分析类型<select value={String(config.analysis_mode||'transient')} onChange={event=>setConfig({analysis_mode:event.target.value})}><option value="transient">瞬态（升温与冷却）</option><option value="steady">稳态</option></select></label>{scalar('duration_s','仿真总时长 s')}</div>
         <div className="ui-grid">{scalar('initial_C','初温 °C')}{scalar('ambient_C','环境 °C')}{scalar('default_h','对流 W/(m²·K)')}</div>
-        <p className="ui-hint">材料预设为示例值，请按实际材料核对；切换预设可用撤销恢复。</p>
+        <p className="ui-hint">预设值仅供参考，请核对实际材料。</p>
       </fieldset>
       {errorLine}
       <div className="ui-actions"><button className="button primary" disabled={locked||!loaded||!surface||!!rawError||unconfirmed>0} onClick={()=>void save(true)}>{working?'正在处理…':'运行热仿真'}</button><button className="text-button" disabled={locked||!loaded||!!rawError} onClick={()=>void save()}>保存工况</button><span className="ui-hint">{busy?'计算中，工况已冻结':dirty?'有未保存修改':'已保存'}</span></div>

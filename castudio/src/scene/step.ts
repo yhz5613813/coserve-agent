@@ -6,7 +6,8 @@ export type StepFace = { first: number; last: number; color?: number[] | null };
 type StepNode = { name: string; meshes: number[]; children: StepNode[] };
 export type StepResult = { success: boolean; root: StepNode; meshes: { name: string; color?: number[]; brep_faces: StepFace[]; attributes: { position: { array: number[] | Float32Array }; normal?: { array: number[] | Float32Array } }; index: { array: number[] | Uint32Array } }[] };
 export type StepEvidence = { sourceHash: string; importer: 'occt-import-js@0.0.23'; meshIndex: number; faces: StepFace[]; units: 'mm'; quality: StepQuality };
-export type CadFaceSelection = { id: string; index: number; meshIndex: number; firstTriangle: number; lastTriangle: number; sourceHash: string; importer: string };
+export type FaceHint = { region: string; source?: string; line?: number; radiusMm?: number; diameterMm?: number; centerMm?: number[]; axis?: number[]; method: 'tessellation' };
+export type CadFaceSelection = { hint?: FaceHint; id: string; index: number; meshIndex: number; firstTriangle: number; lastTriangle: number; sourceHash: string; importer: string };
 export type ImportOptions = { signal?: AbortSignal; progress?: (text: string) => void; quality?: StepQuality };
 
 export function faceForTriangle(evidence: StepEvidence | undefined, triangle: number | undefined): CadFaceSelection | undefined {

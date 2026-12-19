@@ -62,6 +62,8 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
 export interface SidebarRightPresentation {
+  /** A docked CAD workspace is visible in one of the panes. */
+  readonly cad?: boolean
   /** Whether the panel is drawn at all. */
   readonly shown: boolean
   /** Whether the drawn panel wants the conversation to make room for it. */
@@ -403,6 +405,9 @@ export function RightbarSeat({
     measureRoom(paneId => fits.get(paneId)?.row !== false)
   }, [measureRoom])
   const track = shown && !autoFullscreen
+  const cad = surface !== undefined && Object.values(surface.layout.nodes).some(node =>
+    node.kind === 'pane' && node.host === 'dock' && node.activeTabId !== undefined
+    && surface.layout.tabs[node.activeTabId]?.kind === 'cad')
 
   useEffect(() => {
     if (active && surface === undefined) actions.open(sessionId)
@@ -433,7 +438,7 @@ export function RightbarSeat({
           && animation.playState !== 'finished' && animation.playState !== 'idle')
         : []
       if (entering.length === 0) {
-        syncPresentation({ shown, track, fullscreen })
+        syncPresentation({ shown, track, fullscreen, cad })
         return
       }
       // Cancellation can replace the transition or remove it for reduced motion.
@@ -441,7 +446,7 @@ export function RightbarSeat({
     }
     reportWhenCovered()
     return () => { disposed = true }
-  }, [sessionId, shown, track, fullscreen, syncPresentation, active])
+  }, [sessionId, shown, track, fullscreen, cad, syncPresentation, active])
   // Leaving is part of that report: a seat that unmounts with its session must
   // hand the track back rather than leave one sized for a surface nobody draws.
   useLayoutEffect(() => active

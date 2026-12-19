@@ -17,13 +17,13 @@ body{background:var(--bg)}button,input,textarea,select{font:inherit}button:hover
 
 /* Desktop embedding keeps one conversation and one project owner in the host. */
 .studio.embedded-workspace{
-  --embed-bg:#ffffff;--embed-panel:#f7f7f6;--embed-border:#e7e7e5;--embed-text:#303030;--embed-muted:#6c6c67;--embed-hover:#eeefeb;--embed-active:#e7ece7;
+  --embed-bg:#fdfdfd;--embed-panel:#f6f6f6;--embed-border:#e5e5e5;--embed-text:#151515;--embed-muted:#606060;--embed-hover:#f1f1f1;--embed-active:#e9e9e9;
   --embed-surface:var(--embed-panel);--embed-subtle:var(--embed-muted);--embed-accent:var(--embed-text);--embed-primary:var(--embed-text);--embed-primary-text:var(--embed-bg);--embed-danger:#b4372f;--embed-radius:6px;--embed-control-radius:6px;
   --line:var(--embed-border);--bg:var(--embed-bg);--panel:var(--embed-panel);--muted:var(--embed-muted);
   display:flex;min-height:260px;grid-template-columns:none;grid-template-rows:none;background:var(--embed-bg);color:var(--embed-text);
 }
 .studio.embedded-workspace[data-theme=dark]{
-  color-scheme:dark;--embed-bg:#1d1d1f;--embed-panel:#252527;--embed-border:#39393c;--embed-text:#e3e3e5;--embed-muted:#a2a2a8;--embed-hover:#313135;--embed-active:#39423d;--embed-danger:#f0877a;
+  color-scheme:dark;--embed-bg:#202022;--embed-panel:#252527;--embed-border:#39393c;--embed-text:#f2f2f3;--embed-muted:#bababc;--embed-hover:#313135;--embed-active:#39393c;--embed-danger:#f0877a;
 }
 .embedded-workspace .viewports{min-height:90px}
 .embedded-workspace .tool-button,.embedded-workspace .icon-button{color:var(--embed-muted)}

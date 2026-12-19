@@ -47,8 +47,9 @@ export interface ILayout {
    *   including beneath a fullscreen overlay.
    * @param fullscreen - whether the panel covers the frame and hides its outer
    *   resize handle; independent of the underlying grid track.
+   * @param cad - reserve the larger CAD workspace and overlay navigation.
    */
-  openRightbar(track: boolean, fullscreen: boolean): void
+  openRightbar(track: boolean, fullscreen: boolean, cad?: boolean): void
   /** Report the right panel as hidden: no track, no handle. */
   closeRightbar(): void
 }
@@ -95,8 +96,8 @@ export class LayoutController implements ILayout {
   }
 
   /** Report the right panel's track and fullscreen presentation. */
-  openRightbar(track: boolean, fullscreen: boolean): void {
-    this.panels.openRightbar(track, fullscreen)
+  openRightbar(...args: Parameters<ILayout['openRightbar']>): void {
+    this.panels.openRightbar(...args)
   }
 
   /** Report the right panel as hidden: no track, no handle. */

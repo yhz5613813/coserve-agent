@@ -1392,6 +1392,60 @@
   }
 }
 
+:global([data-sidebar-management]) {
+  .page .pageScroll { scrollbar-gutter: auto; }
+  .page .pageContent {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 14px;
+  }
+  .page .pageHeading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; margin: 0; }
+  .page .creationActions, .page .createTask,
+  .page[data-task-list-empty] .filters, .page[data-task-list-empty] .searchTools { display: none; }
+  .page .searchTools { min-width: 0; margin: 0; --task-search-height: 34px; }
+  .page .searchField { border-radius: 9px; padding-inline: 8px; }
+  .page .searchField input { font-size: 13px; min-width: 0; }
+  .page .filters, .page .list { grid-column: 1 / -1; min-width: 0; }
+  .page .filters { margin: 0; }
+  .page .filterTabs {
+    flex: 1;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--dsw-alias-bg-l1);
+  }
+  .page .filterTab {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 5px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: var(--dsw-alias-label-secondary);
+  }
+  .page .filterTabActive {
+    color: var(--dsw-alias-label-primary);
+    font-weight: 500;
+    background: var(--dsw-alias-bg-base);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+  }
+  .page .list .empty { padding: 12px 0 6px; }
+  .page .emptyIllustration { width: 60px; margin-bottom: 8px; }
+  .page .list .empty h2 { margin: 0; font-size: 13px; }
+  .page .row { gap: 8px; padding: 10px 6px; }
+  @container (width < 280px) {
+    .page .pageContent { padding: 10px; gap: 10px 6px; }
+    .page .filterTab { padding-inline: 3px; font-size: 12px; }
+  }
+  .page.hasDetails .listPane { display: none; }
+  .page .detail { flex-basis: 100%; border-left: 0; --detail-gutter: 14px; }
+  .page .detailScroll { padding-top: 14px; }
+  .page .detailTabsBar { gap: 8px; }
+  .page .detailActions { gap: 0; }
+  .page .saveNotice { display: none; }
+}
+
 @media (max-width: 760px) {
   .hasDetails .listPane {
     display: none;

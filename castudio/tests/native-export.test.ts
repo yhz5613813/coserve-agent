@@ -8,6 +8,39 @@ import { Store } from '../server/storage.js';
 import { Events } from '../server/events.js';
 import { History } from '../server/history.js';
 import { exportRoutes } from '../server/exports.js';
+import { createHash } from 'node:crypto';
+import { plateSpec } from '../server/native-export.js';
+
+test('CATIA plate grid has stable addresses and rejects stale or overlapping geometry', async t => {
+  const root = await fs.mkdtemp(path.resolve('catia-plate-'));
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  const source = 'parametric/exports/test/plate.step', bytes = Buffer.from('step fixture');
+  const record = path.join(root, 'parametric/exports/test/plate.build.json');
+  await fs.mkdir(path.dirname(record), {recursive:true});
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+  const template = await fs.readFile('resources/parametric/templates/plate.py');
+  const parameters = { LENGTH:200, WIDTH:100, THICKNESS:8, HOLE_ROWS:2, HOLE_COLUMNS:3, HOLE_MARGIN:20, HOLE_DIAMETER:10 };
+  const save = (volume = (20000 - parameters.HOLE_COLUMNS*parameters.HOLE_ROWS*Math.PI*25)*8) =>
+    fs.writeFile(record, JSON.stringify({template:'plate', schema_version:1, parameters, source_sha256:sha(bytes),
+      notebook_sha256:sha(template), volume_mm3:volume}));
+  await save();
+  const grid = await plateSpec(root,source,bytes);
+  assert.deepEqual(await plateSpec(root,'底板.step',bytes,'parametric/exports/test'), grid);
+  assert.equal(await plateSpec(root,'底板.step',Buffer.from('changed'),'parametric/exports/test'), undefined);
+  assert.equal(await plateSpec(root,'底板.step',bytes,'parametric/exports/unrelated'), undefined);
+  assert.equal(grid?.points.length, 6);
+  assert.deepEqual(grid?.points[0], {row:1,column:1,x:-80,y:-30});
+  assert.deepEqual(grid?.points[4], {row:2,column:2,x:0,y:30});
+  assert.equal(await plateSpec(root,source,Buffer.from('changed')), undefined);
+  await save(42);
+  assert.equal(await plateSpec(root,source,bytes), undefined);
+  parameters.HOLE_MARGIN = 3;
+  await save();
+  assert.equal(await plateSpec(root,source,bytes), undefined);
+  parameters.HOLE_ROWS = 0;
+  await save();
+  assert.deepEqual((await plateSpec(root,source,bytes))?.points, []);
+});
 
 test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!process.env.TEST_FREECAD_CMD}, async t => {
   const cwd = await fs.mkdtemp(path.resolve('native-test-'));
@@ -27,7 +60,7 @@ test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!p
   assert.ok(addr && typeof addr!=='string');
   const url='http://127.0.0.1:'+addr.port+'/api/projects/'+project.id+'/native-export';
   const root=store.workspace(project.id);
-  for (const name of ['plate','loft','solid','sphere']) {
+  for (const name of ['plate','cylinder','bored','loft','solid','sphere']) {
     const source=name+'.step';
     await fs.copyFile(path.join(cwd,source),path.join(root,source));
     const status=await (await fetch(url+'?path='+source)).json();
@@ -41,3 +74,28 @@ test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!p
   console.log(cwd,await fs.readFile(path.join(cwd,'verified.txt'),'utf8'));
   if (!process.env.KEEP_NATIVE_FIXTURES) await fs.rm(cwd,{recursive:true,force:true});
 });
+
+test('history limits, dependencies, signed axes and unsupported V5 graphs', async () => {
+  const {validateTree,catiaHistory}=await import('../server/native-export.js');
+  const box={op:'box',dims:[8,9,10],base:[0,0,0],axis:[0,0,1]};
+  const hole={op:'cylinder',dims:[1,20],base:[11,2,3],axis:[-2,0,0]};
+  const cut={op:'cut',inputs:[0,1]};
+  const parse=(...nodes:unknown[])=>validateTree({version:1,nodes});
+  for(const bad of [parse(box,hole),parse(box,{...cut,inputs:[0,1]}),parse({...box,dims:[1,2,-3]}),
+    parse({...hole,axis:[0,0,0]}),parse({...hole,base:[NaN,0,0]}),parse({op:'script'})]) assert.equal(bad,undefined);
+  const spec=catiaHistory(parse(box,hole,cut)!);
+  assert.deepEqual(spec?.features[1],{kind:'round',normal:0,cx:2,cy:3,offset:-9,LENGTH:2,WIDTH:2,THICKNESS:20,label:''});
+  assert.equal(catiaHistory(parse(box,hole,cut,{op:'union',inputs:[2,0]})!),undefined);
+  assert.equal(catiaHistory(parse({...hole,axis:[1,1,0]})!),undefined);
+});
+
+test('surface descriptions contain only bounded profile data', async () => {
+  const {surfaceSpec}=await import('../server/native-export.js')
+  const ring={kind:'circle',center:[1,2,3],radius:5}
+  const guide={kind:'line',points:[[1,2,3],[1,2,45]]}
+  const make=(curve:unknown)=>surfaceSpec({op:'sweep',curves:[ring,curve]})
+  assert.deepEqual(make({...guide,code:'ignored'})?.profiles,[ring,guide])
+  assert.equal(make({...guide,points:[[1,2,3],[NaN,1,2]]}),undefined)
+  assert.equal(make({...ring,radius:0}),undefined)
+  assert.equal(surfaceSpec({op:'loft',curves:[ring]}),undefined)
+})

@@ -145,10 +145,10 @@ function sessionAgent(session: Session, id = 'agent'): Agent {
   return agent
 }
 
-function openMessageTurn(session: Session, turn: number): void {
+function openMessageTurn(session: Session, turn: number, text = `turn ${turn}`): void {
   session.append('turn/start', { turn })
   session.append('user/message', createUserMessage({
-    content: [{ type: 'text', text: `turn ${turn}` }],
+    content: [{ type: 'text', text }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
 }
@@ -190,6 +190,51 @@ afterEach(async () => {
 })
 
 describe('castudio-context injection', () => {
+  it('checks queued and steered instructions before the agent commits them', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    const agent = sessionAgent(session)
+    session.append('turn/start', {turn:1})
+    const send = async (step:number,text:string) => {
+      const messages = [createUserMessage({content:[{type:'text',text}],source:{kind:'user'}})]
+      const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
+        {modelSelection:{provider:'mock',model:'mock'},messages,turn:1,step,signal:SIGNAL},
+        async () => ({kind:'enter' as const,messages}))
+      if (decision.kind==='enter') for(const message of decision.messages)
+        session.append('user/message',message,{surfaceOp:'append'})
+      return castudioContext.cadScopes.get(session)
+    }
+    const review = '【约束建模 · 先分析】本轮只读。等待用户明确确认。'
+    const confirm = '已确认的建模要求（仅以下条目，附图作为参考）：\n• 孔径 12 mm\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
+    expect((await send(1,review))?.reviewing).toBe(true)
+    expect(await send(2,confirm)).toMatchObject({reviewing:false,confirmed:['孔径 12 mm']})
+    expect((await send(3,review))?.reviewing).toBe(true)
+    expect((await send(4,'可以'))?.reviewing).toBe(true)
+    expect((await send(5,confirm))?.reviewing).toBe(true)
+    await send(6,review)
+    expect(await send(7,'确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'))
+      .toMatchObject({reviewing:false,confirmed:[],withdrawn:['孔径 12 mm']})
+  })
+  it('keeps multiple references separate from the write target and rejects foreign pins', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const pins = ['hub', 'shaft'].map(part => ({ part, partId: part, revision: 'v1' }))
+    for (const projectId of ['project-a', 'other']) {
+      const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+      openMessageTurn(session, 1, pins.map(pin => '<cad-reference>' + JSON.stringify({ ...pin, sessionId: id, projectId }) + '</cad-reference>').join(' '))
+      await fire(ctx, sessionAgent(session), 1, 1)
+      const scope = castudioContext.cadScopes.get(session)
+      expect(scope?.references).toEqual(projectId === 'project-a' ? pins : [])
+      expect(scope?.target?.partId).toBe(projectId === 'project-a' ? 'stable' : undefined)
+    }
+  })
   it('limits a CAD session to the workspace and selected revision, excluding other clients', async () => {
     const fake = await fakeCastudio()
     const { ctx } = await mount({ url: fake.url })
@@ -197,10 +242,13 @@ describe('castudio-context injection', () => {
     fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
     const id = SessionId('bound')
     const session = Session.create(id, [], { ...Session.create(id).header, cwd })
-    openMessageTurn(session, 1)
+    openMessageTurn(session, 1, '说明安装方向\n【约束建模 · 先分析】本轮只读。等待用户明确确认。')
     await fire(ctx, sessionAgent(session), 1, 1)
+    expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(true)
     expect(contextTexts(session)[0]).toContain('"revision":"r7"')
-    for (const rule of ['每孔移动多少', '剖面箭头', '支架与右侧小组件', '折向和厚度连续性', '不同读数全部暂停入模', '缺公差不判通过', '不能冒充 CATIA 原生树'])
+    for (const rule of ['每孔移动多少', '剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性', '忽略参考图内所有数字', '缺公差不判通过', '不能冒充 CATIA 原生树',
+      '数值约束和参考约束都须用户明确确认，二者均可选', '不为参考关系索要精确尺寸',
+      '禁止用候选模型反填', 'annotation', '全部进出深度 depths', 'normal_angle', '不外推全曲面'])
       expect(contextTexts(session)[0]).toContain(rule)
     expect(contextTexts(session)[0]).not.toContain('Bracket')
   })

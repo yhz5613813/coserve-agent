@@ -2,21 +2,23 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { Ruler, Shapes } from 'lucide-react';
 import type { ParameterEdit } from '../../shared/source-parameters';
+import { parameterLabel } from './parameter-label';
 import { changedFaces, facesOfEdit, facesToEdit, modelTolerance, readFaces, type Face } from '../scene/changes';
 import { coveredArea } from '../scene/free-area';
 import { useMorph, useMorphing } from '../scene/morph';
 import { placeCard, type Area } from '../scene/place-card';
 import type { CadRenderer, MeshInfo } from '../scene/renderer';
 import { editValue } from './ChangePill';
-import { changeColor } from './PinnedComparison';
 import { StageContext, StageRows, type Tone } from './Stage';
+import { pickedFace, sameFace } from './face-feedback';
 
 const shorten = (value: number) => String(Number(value.toPrecision(6)));
 const sizeText = (size: number[]) => size.map(v => shorten(Number(v.toFixed(1)))).join(' × ') + ' mm';
-const most = 4, hold = 6000;
+const most = 4, hold = 3600;
 
 /** The temporary card; `at` is the place it belongs to, as canvas fractions. */
-type Shown = { phase: 'rebuilding' | 'changed'; edits: ParameterEdit[]; at?: { x: number; y: number }; shape?: { faces: number; after: string } };
+type Shown = { phase: 'rebuilding' | 'changed'; edits: ParameterEdit[]; targets: Face[]; at?: { x: number; y: number }; shape?: { faces: number; after: string } };
+const editColor = (edits: ParameterEdit[]) => edits.some(edit => outside(edit, edit.to)) ? '#bd522e' : '#d87942';
 const outside = ({ min, max }: ParameterEdit, value: number) => min !== undefined && value < min ? min - value : max !== undefined && value > max ? value - max : 0;
 
 /** One row per value, counting with the model; the allowed range when there is a single value, and what exceeds it. */
@@ -25,7 +27,7 @@ function Values({ edits, applied }: { edits: ParameterEdit[]; applied: boolean }
   return <StageRows rows={edits.slice(0, most).flatMap((edit): [string, string, Tone?][] => {
     const unit = edit.unit ? ` ${edit.unit}` : '', now = applied && morph !== null ? editValue(edit, morph) : { value: edit.to, text: shorten(edit.to) }, over = outside(edit, now.value);
     const range = edit.min !== undefined && edit.max !== undefined ? `${edit.min} – ${edit.max}` : edit.min !== undefined ? `≥ ${edit.min}` : edit.max !== undefined ? `≤ ${edit.max}` : '';
-    return [[only ? '修改' : edit.label, `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${now.text}${unit}`, over ? 'fail' : undefined],
+    return [[only ? '修改' : parameterLabel(edit), `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${now.text}${unit}`, over ? 'fail' : undefined],
       ...(range && (only || over) ? [['允许范围', range + unit] as [string, string]] : []), ...(over ? [['超出', shorten(over) + unit, 'fail'] as [string, string, Tone]] : [])];
   })}/>;
 }
@@ -36,12 +38,13 @@ function Values({ edits, applied }: { edits: ParameterEdit[]; applied: boolean }
  * build still runs; the geometry itself decides what changed once the new version is on screen.
  */
 export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: ParameterEdit[]; live: boolean; meshes: MeshInfo[]; enabled: boolean }) {
-  const { view, layer } = useContext(StageContext), morphing = useMorphing();
+  const { view, layer, selection } = useContext(StageContext), morphing = useMorphing();
+  const cursor = useRef(-1);
   const [shown, setShown] = useState<Shown | null>(null), [leaving, setLeaving] = useState(false);
   const pending = useRef<ParameterEdit[]>([]), seen = useRef<CadRenderer['replaced']>(undefined);
   const root = useRef<HTMLDivElement>(null);
   if (edits?.length) pending.current = edits;
-  const show = (next: Shown) => { setLeaving(false); setShown(next); };
+  const show = (next: Shown) => { cursor.current = -1; setLeaving(false); setShown(next); };
   const dismiss = () => { view.current?.engine()?.mark([]); setLeaving(true); };
 
   const running = live && edits?.length ? edits.map(edit => `${edit.name}=${edit.to}`).join() : '', ready = meshes.length > 0;
@@ -49,9 +52,9 @@ export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: Paramete
     const engine = view.current?.engine(), rows = enabled && running && ready ? engine?.faceMeshes() : null;
     if (!engine || !enabled || !running || !ready) return;
     const tolerance = rows ? modelTolerance(rows) : 0, faces = rows ? readFaces(rows, tolerance) : [];
-    const found = pending.current.flatMap(edit => facesToEdit(edit, faces, tolerance));
-    engine.mark(found.map(({ mesh, face }) => ({ mesh, face, color: changeColor, opacity: 0.75 })));
-    show({ phase: 'rebuilding', edits: pending.current, at: anchor(engine, found) });
+    const found = [...new Set(pending.current.flatMap(edit => facesToEdit(edit, faces, tolerance)))];
+    engine.mark(found.map(({ mesh, face }) => ({ mesh, face, color: editColor(pending.current), opacity: 0.75 })));
+    show({ phase: 'rebuilding', edits: pending.current, targets: found, at: anchor(engine, found) });
   }, [running, ready, enabled]);
 
   useEffect(() => {
@@ -65,8 +68,12 @@ export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: Paramete
     const fresh = changedFaces(after, before, tolerance), gone = changedFaces(before, after, tolerance);
     if (!fresh.length && !gone.length) { dismiss(); return; }
     const named = new Set(known.flatMap(edit => facesOfEdit(edit, fresh, after, before, tolerance)));
-    engine.mark(fresh.map(row => ({ mesh: row.mesh, face: row.face, color: changeColor, opacity: !named.size || named.has(row) ? 0.75 : 0.3, swept: true })));
-    show({ phase: 'changed', edits: known, at: anchor(engine, named.size ? [...named] : fresh), shape: { faces: Math.max(fresh.length, gone.length), after: extent(after) } });
+    if (known.some(edit => /孔数|hole_count/i.test(edit.label + ' ' + edit.name))) {
+      for (const face of fresh) if (face.surface.kind === 'cylinder') named.add(face);
+    }
+    const changed = named.size ? [...named] : fresh;
+    engine.mark(changed.map(row => ({ mesh: row.mesh, face: row.face, color: editColor(known), opacity: 0.86, swept: true })), true);
+    show({ phase: 'changed', edits: known, targets: named.size ? [...named] : fresh, at: anchor(engine, named.size ? [...named] : fresh), shape: { faces: Math.max(fresh.length, gone.length), after: extent(after) } });
   }, [meshes]);
 
   // A build that ended without a new model leaves nothing to show.
@@ -108,12 +115,21 @@ export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: Paramete
 
   if (!layer || !shown || !enabled) return null;
   const { edits: values, shape } = shown, done = shown.phase === 'changed' && !morphing, over = values.some(edit => outside(edit, edit.to));
-  const [state, tone] = !done ? ['更新中', 'busy'] : over ? ['超出范围', 'fail'] : ['已更新', 'pass'];
+  const [state, tone] = !done ? ['正在重建', 'busy'] : over ? ['超出范围', 'fail'] : ['已更新', 'pass'];
+  const selected = pickedFace(meshes, selection), index = shown.targets.findIndex(face => sameFace(face, selected));
+  const cycle = () => {
+    cursor.current = ((selection === undefined ? cursor.current : index) + 1) % shown.targets.length;
+    const next = shown.targets[cursor.current], id = meshes[next.mesh]?.id;
+    if (id) view.current?.selectFace(id, next.face);
+  };
   return createPortal(<div ref={root} className="change-marks" data-leaving={leaving || undefined}>
     <section className="stage-card change-card" role="status">
-      <header>{values.length ? <Ruler/> : <Shapes/>}<strong>{values.length > 1 ? `${values.length} 项尺寸` : values[0]?.label ?? '形状已修改'}</strong><span className="pi-badge" data-tone={tone}>{state}</span></header>
+      <header>{values.length ? <Ruler/> : <Shapes/>}<strong>{values.length > 1 ? `${values.length} 项尺寸` : values[0] ? parameterLabel(values[0]) : '形状已修改'}</strong><span className="pi-badge" data-tone={tone}>{state}</span></header>
       {values.length ? <Values edits={values} applied={shown.phase === 'changed'}/>
         : shape && <StageRows rows={[['变化的面', `${shape.faces} 个`], ['外形', shape.after]]}/>}
+      {shown.targets.length > 0 && <div className="face-legend"><button disabled={!done || leaving} onClick={cycle} title="依次定位受影响的面">
+        <i style={{ background: editColor(values) }}/>{done ? `定位变化面 ${index >= 0 ? (index + 1) + ' / ' : ''}${shown.targets.length}` : '预计变化区域'}
+      </button></div>}
     </section>
   </div>, layer);
 }

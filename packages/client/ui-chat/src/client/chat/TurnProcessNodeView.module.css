@@ -18,15 +18,6 @@
   font-weight: 500;
 }
 
-/* From this width the Turn's content is indented (ChatView.module.css) and the mark hangs beside it. */
-@container (min-width: 620px) {
-  .mark {
-    margin-left: -38px;
-    width: 28px;
-    justify-content: center;
-  }
-}
-
 .root {
   box-sizing: border-box;
   display: flex;

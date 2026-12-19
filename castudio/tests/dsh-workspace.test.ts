@@ -89,6 +89,8 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(workflow, /optimization_start.*baselineRunId/);
     assert.match(workflow, /optimization_status.*optimization_cancel.*optimization_resume/);
     assert.match(workflow, /optimization_deliveries.*optimization_delivery/);
+    assert.match(workflow, /Batch the edits, then use run_cells once/)
+    assert.match(workflow, /Use the notebook workflow for an existing notebook/)
     assert.match(workflow, /publish_parametric.*worker is stopped.*Never fabricate editor confirmation/);
     assert.doesNotMatch(workflow, /workflow-result\.json|workflow-delivery\.json/);
     assert.match(workflow, /deliveries/);

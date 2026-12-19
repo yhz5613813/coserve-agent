@@ -5,14 +5,17 @@ import { sourceParameters, type ParameterEdit } from '../shared/source-parameter
 import type { Part } from '../shared/types';
 import { request } from './api';
 import { changedFaces, faceInBox, facesOfEdit, modelTolerance, readFaces, type Face } from './scene/changes';
-import { changeColor } from './components/PinnedComparison';
+import { changeColor, patternColor } from './components/PinnedComparison';
+import { orientationReview, plate, splitConfirmed, verify } from './scene/requirements';
+import { publishedReadings, type InspectionPin } from './scene/measurements';
+import { projections } from './scene/reference-projections';
 import { loadModel } from './scene/loaders';
 import { CadRenderer, type Stance } from './scene/renderer';
 import { solidField, type SolidSurface } from './scene/solid-field';
 
-type Publication = { id: string; requestId: string; primarySource: string; formats: string[] };
+type Publication = { id: string; requestId: string; primarySource: string; formats: string[]; inspection?: InspectionPin };
 type Loose = Drawing['loose'][number];
-const lit = { change: changeColor, pass: '#4f9d69', fail: '#e4764a' };
+const lit = { change: changeColor };
 const halfSize = [356, 272] as const, wideSize = [712, 300] as const;
 /** The workbench's default direction, nearer: a card has no panels to keep clear of. */
 const closer = { direction: [0.8, -1.25, 0.95], zoom: 0.78, pan: [0, 0, 0] } satisfies Stance;
@@ -49,7 +52,7 @@ class DrawingRoom {
     return source.kind === 'check' ? this.check(project, source.request, dark) : this.structural(project, source.request, dark);
   }
 
-  private async revision(project: string, { request: requestId, since }: DrawingSource, dark: boolean): Promise<Drawing> {
+  private async revision(project: string, { request: requestId, since, requirements }: DrawingSource, dark: boolean): Promise<Drawing> {
     const { part, found: list } = await this.owner(project, async row => {
       const rows = await request<Publication[]>(`api/projects/${encodeURIComponent(row.id)}/publications`);
       return rows.some(p => p.requestId === requestId) ? rows : undefined;
@@ -66,11 +69,29 @@ class DrawingRoom {
       part: { slug: part.slug, name: part.name, partId: part.partId }, file: path.split('/').pop()!, size: after.size(), images: [], notes: [], loose: [],
       version: list.length - at, revision: current.id,
     };
-    if (!old) return { ...drawing, images: [after.snapshot()] };
+    const { numeric: rows, references } = splitConfirmed(requirements?.find(item => item.partId === part.partId)?.rows ?? []);
+    if (references.length) drawing.references = references;
+    if (references.some(r => r.evidence?.width)) drawing.projections = projections(after.faceMeshes());
+    const pin = current.inspection;
+    const inspection = rows.length && pin && /\.ste?p$/i.test(path)
+      ? await request<CadInspectionJob>(`api/projects/${encodeURIComponent(part.id)}/cad-inspections/${encodeURIComponent(pin.run)}`)
+        .catch(() => undefined) : undefined;
+    const measured = publishedReadings(pin, inspection);
+    const checks = (right: Face[], left: Face[]) => {
+      if (!rows?.length) return;
+      const model = plate(right);
+      drawing.orientationReview = orientationReview(rows, model);
+      return verify(rows, model, plate(left), right, measured).map(({ title, status, actual, evidence }) => ({ title, status, actual, evidence }));
+    };
+    if (!old) {
+      if (rows?.length) drawing.checks = checks(readFaces(after.faceMeshes() ?? []), []);
+      return { ...drawing, images: [after.snapshot()] };
+    }
 
     const before = this.view(1, halfSize, dark);
     await this.load(before, file(previous.id, old), old);
     const larger = Math.hypot(...before.size()!) > Math.hypot(...after.size()!) ? before : after;
+    larger.fit({ ...closer, zoom: 0.68 });
     (larger === after ? before : after).look(larger);
     const [was, is] = await Promise.all([text(previous), text(current)]), known = new Map(sourceParameters(was).map(p => [p.name, p.value]));
     const edits: ParameterEdit[] = sourceParameters(is).filter(p => known.has(p.name) && known.get(p.name) !== p.value)
@@ -80,8 +101,10 @@ class DrawingRoom {
     if (meshes[0] && meshes[1]) {
       const tolerance = Math.max(modelTolerance(meshes[0]), modelTolerance(meshes[1]));
       const [left, right] = [readFaces(meshes[0], tolerance), readFaces(meshes[1], tolerance)];
+      drawing.checks = checks(right, left);
       const gone = changedFaces(left, right, tolerance), fresh = changedFaces(right, left, tolerance), used = new Set<Face>();
-      const paint = (face: Face) => ({ mesh: face.mesh, face: face.face, color: lit.change });
+      const ring = new Set<Face>([...(plate(left)?.ring ?? []), ...(plate(right)?.ring ?? [])].map(h => h.face));
+      const paint = (face: Face) => ({ mesh: face.mesh, face: face.face, color: ring.has(face) ? patternColor : lit.change });
       before.light(gone.map(paint)); after.light(fresh.map(paint));
       drawing.changedFaces = Math.max(gone.length, fresh.length);
       for (const edit of edits) {
@@ -89,7 +112,10 @@ class DrawingRoom {
           .map(face => ({ face, spot: after.spot(face.mesh, face.face) })).find(row => row.spot);
         if (shown) { used.add(shown.face); drawing.notes.push({ image: 1, ...shown.spot!, ...note(edit) }); } else drawing.loose.push(note(edit));
       }
-    } else drawing.loose = edits.map(note);
+    } else {
+      drawing.loose = edits.map(note);
+      drawing.checks = checks(meshes[1] ? readFaces(meshes[1]) : [], []);
+    }
     return { ...drawing, previous: previous.id, images: [before.snapshot(), after.snapshot()] };
   }
 
@@ -112,7 +138,6 @@ class DrawingRoom {
       const tone = row.status === 'unknown' ? 'plain' as const : row.status;
       const entry: Loose = { tone, label: '', to: row.actual, unit: row.unit === 'deg' ? '°' : row.unit, check: { kind, target, tolerance, evidence } };
       const found = [locate(a), locate(b)].filter(face => !!face);
-      if (tone !== 'plain') view.light(found.map(face => ({ mesh: face.mesh, face: face.face, color: lit[tone] })));
       const spot = found.map(face => view.spot(face.mesh, face.face)).find(value => value);
       if (spot) drawing.notes.push({ image: 0, ...spot, ...entry }); else drawing.loose.push(entry);
     }

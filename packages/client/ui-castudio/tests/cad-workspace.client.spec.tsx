@@ -9,18 +9,20 @@ import type { CadOpenRequest, CadState } from '../src/client/cad-controller.ts'
 
 afterEach(cleanup)
 const base: CadState = {
-  pending: false, error: null, notice: null, theme: 'light', locale: 'zh', openRequests: {}, service: null, serviceEpoch: 0,
+  pending: false, error: null, notice: null, theme: 'light', preference: 'system', locale: 'zh', openRequests: {}, service: null, serviceEpoch: 0,
   projects: [{ id: 'cad-one', name: 'CAD', workspacePath: 'C:/CAD', workspaceUrl: 'http://127.0.0.1:4317/?embedded=1&harness=dsh&project=cad-one' }],
 }
+const emptyReview = { confirmed: [] }
 const props = (cwd = 'C:/CAD', state: CadState = base, running = false) => ({
+  reviewSource: () => ({ subscribe: () => () => {}, getSnapshot: () => emptyReview }),
   sessionId: 'native-session', t: (key: keyof typeof zh) => zh[key],
   useCad: (select: (state: CadState) => unknown) => select(state),
   useSessions: (select: (sessions: { byId: Record<string, { cwd: string }> }) => unknown) => select({ byId: { 'native-session': { cwd } } }),
   useSession: (select: (session: { running: boolean }) => unknown) => select({ running }),
   openProject: vi.fn(async () => true), createProject: vi.fn(async () => true), renameProject: vi.fn(async () => true),
   retryOpen: vi.fn(async () => true), deleteProject: vi.fn(async () => true), dismissNotice: vi.fn(),
-  dismissReference: vi.fn(), refresh: vi.fn(), restartService: vi.fn(),
-  appendContext: vi.fn(), attachSelection: vi.fn(), openCad: vi.fn(), autoOpenCad: vi.fn(),
+  dismissReference: vi.fn(), refresh: vi.fn(), restartService: vi.fn(), chooseAppearance: vi.fn(),
+  constraintAction: vi.fn(async () => 'applied'), appendContext: vi.fn(), attachSelection: vi.fn(), openCad: vi.fn(), autoOpenCad: vi.fn(),
   inputActions: { captureInsertion: () => ({ start: 3, end: 3, draftRev: 2 }) },
 })
 
@@ -41,7 +43,7 @@ it('sends resolved native styling when the trusted iframe becomes ready after it
   expect(post).toHaveBeenCalledWith(expect.objectContaining({
     type: 'castudio:theme', projectId: 'cad-one', tokens: expect.objectContaining({ '--embed-bg': 'rgb(20, 20, 20)', '--embed-font': '"Segoe UI"' }),
   }), 'http://127.0.0.1:4317')
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:busy', projectId: 'cad-one', busy: false }, 'http://127.0.0.1:4317')
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:busy', projectId: 'cad-one', sessionId: 'native-session', constraints: [], busy: false }, 'http://127.0.0.1:4317')
   post.mockRestore()
 })
 
@@ -57,12 +59,20 @@ it('seeds the frame with the initial theme and locale and keeps it loaded across
   expect(frame.src).toBe(source.href)
 })
 
+it('switches the shared appearance preference from the CAD toolbar', async () => {
+  const face = props()
+  const view = renderCad(face)
+  fireEvent.click(view.getByLabelText(zh.themeMenu))
+  fireEvent.click(await view.findByText(zh.themeDark))
+  expect(face.chooseAppearance).toHaveBeenCalledWith('dark')
+})
+
 it('tells the frame whenever the Session agent turn starts or stops running', () => {
   const view = renderCad(props())
   const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   view.rerender(<CadWorkspace {...props('C:/CAD', base, true) as unknown as ComponentProps<typeof CadWorkspace>} />)
-  expect(post).toHaveBeenCalledWith({ type: 'castudio:busy', projectId: 'cad-one', busy: true }, 'http://127.0.0.1:4317')
+  expect(post).toHaveBeenCalledWith({ type: 'castudio:busy', projectId: 'cad-one', sessionId: 'native-session', constraints: [], busy: true }, 'http://127.0.0.1:4317')
   expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'castudio:theme' }), expect.anything())
   post.mockRestore()
 })
@@ -93,10 +103,36 @@ it('routes only messages from the active CAD frame and project into the native d
   expect(face.appendContext).toHaveBeenCalledWith('native-session', message.text)
 })
 
+it('hands a confirmed row action to the host check and returns its answer to the same frame', async () => {
+  const face = props()
+  face.constraintAction.mockResolvedValueOnce('target')
+  const view = renderCad(face)
+  const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+  const message = { type: 'castudio:constraint', projectId: 'cad-one', partId: 'part-1', rows: ['孔径 8 mm'], index: 0, value: '孔径 9 mm', token: 't1' }
+  const send = (data: object, source: Window | null = frame.contentWindow) =>
+    fireEvent(window, new MessageEvent('message', { source, origin: 'http://127.0.0.1:4317', data }))
+  send(message, window)
+  send({ ...message, projectId: 'other' })
+  send({ ...message, value: 9 })
+  send({ ...message, value: undefined })
+  expect(face.constraintAction).not.toHaveBeenCalled()
+  send(message)
+  expect(face.constraintAction).toHaveBeenCalledWith('native-session',
+    { projectId: 'cad-one', partId: 'part-1', reviewId: undefined, rows: message.rows, index: 0, value: message.value })
+  await waitFor(() => expect(post).toHaveBeenCalledWith(
+    { type: 'castudio:constraint-result', projectId: 'cad-one', token: 't1', result: 'target' }, 'http://127.0.0.1:4317'))
+  expect(face.appendContext).not.toHaveBeenCalled()
+  post.mockRestore()
+})
+
 it('offers the CAD surface automatically for a CAD session and keeps the explicit action available elsewhere', () => {
   const face = props()
   const view = render(<CadOpenButton {...face as unknown as ComponentProps<typeof CadOpenButton>} />)
-  expect(face.autoOpenCad).toHaveBeenCalledTimes(1)
+  expect(face.autoOpenCad).toHaveBeenCalledWith('native-session', false)
+  const started = props('C:/CAD', base, true)
+  view.rerender(<CadOpenButton {...started as unknown as ComponentProps<typeof CadOpenButton>} />)
+  expect(started.autoOpenCad).toHaveBeenCalledWith('native-session', true)
   expect(face.openCad).not.toHaveBeenCalled()
   const unrelated = props('C:/other')
   view.rerender(<CadOpenButton {...unrelated as unknown as ComponentProps<typeof CadOpenButton>} />)
@@ -202,6 +238,8 @@ it('ignores old pages, revisions and sequences and replays only the newest reque
   const state = withRequest({ seq: 4, part: 'arm', partId: 'unique', revision: 'r4', readOnly: true })
   const face = props('C:/CAD', state)
   const view = renderCad(face)
+  expect(view.getByText(zh.readPreview)).toBeTruthy()
+  expect(view.getByText('arm · r4')).toBeTruthy()
   const frame = view.getByTitle('CAD 工作台') as HTMLIFrameElement
   const post = vi.spyOn(frame.contentWindow!, 'postMessage')
   const send = (data: object) => fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, origin, data }))

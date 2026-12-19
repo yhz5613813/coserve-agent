@@ -160,15 +160,29 @@ test('directed offsets survive target refresh, reject contradictory drawings and
     const data = await (await f.send(root.id + '/target?client=' + sessionId, 'GET')).json();
     assert.equal(data.relations.step.offsets.length, 3);
     const url = root.id + '/assembly';
-    const save = async (angle: number, version = 2) => f.send(url, 'PUT', {
+    const save = async (angle: number, version = 2, revision?: string) => f.send(url, 'PUT', {
       etag:(await (await f.send(url, 'GET')).json()).etag, relationPin: { sessionId, version },
-      assembly:{ version:1, components:local.map(a => ({ id:a.name, part:part.slug, path:a.path, position:[0,0,0], rotation:[0,0,angle] })) },
+      assembly:{ version:1, components:local.map(a => ({ id:a.name, part:part.slug, ...(revision ? { partId: a.partId, revision } : {}), path:a.path, position:[0,0,0], rotation:[0,0,angle] })) },
     });
     assert.equal((await save(90, 1)).status, 409);
     assert.equal((await save(-90)).status, 409);
     assert.equal((await save(90)).status, 200);
-    await write(path.join(f.store.workspace(part.id),'p.step'),'external edit');
+    const switchTo = { sessionId, partId: part.partId, part: part.slug, revision: release.id, expectedVersion: 2 };
+    assert.equal((await f.send(root.id + '/target', 'POST', switchTo)).status, 200);
+    const other = await (await f.send(root.id + '/target?client=' + sessionId, 'GET')).json();
+    assert.equal(other.relations, undefined);
+    assert.equal(other.relationVersion, 3);
     assert.equal((await save(90)).status, 409);
+    assert.equal((await f.send(root.id + '/target', 'POST', { ...target, expectedVersion: 3 })).status, 200);
+    assert.equal((await f.send(root.id + '/target', 'POST', switchTo)).status, 409);
+    const restored = await (await f.send(root.id + '/target?client=' + sessionId, 'GET')).json();
+    assert.deepEqual(restored.relations, data.relations);
+    assert.equal((await save(90)).status, 409);
+    assert.equal((await save(90, 4)).status, 200);
+    await write(path.join(f.store.workspace(part.id),'p.step'),'external edit');
+    assert.equal((await save(90, 4)).status, 409);
+    assert.equal((await save(90, 4, release.id)).status, 200);
+    assert.equal((await save(-90, 4, release.id)).status, 409);
   } finally { await f.cleanup(); }
 });
 
@@ -356,3 +370,25 @@ test('the published root name opens the original and is reserved for rename and 
     assert.deepEqual(await names(), ['PLATE', 'BRACKET']);
   } finally { await f.cleanup(); }
 });
+
+test('part relations survive session changes, guard unpinned publication and clear explicitly', async () => {
+  const f=await appFixture()
+  try {
+    const {id,partId}=await f.store.createProject('shared')
+    for(const sessionId of ['one','two']) assert.equal((await f.send(id+'/target','POST',{partId,sessionId,part:'default',revision:null})).status,200)
+    const anchors=['A','B'].map((name,i)=>({name,point:[i,20,0],direction:[0,-1,0]}))
+    const item={a:'A',b:'B',axis:'y',mm:2,tolerance:0.01,evidence:'fixture',toleranceSource:'fixture'}
+    const writePlan=(sessionId:string,version:number,offsets:object[],changeReason?:string)=>f.send(id+'/relations','POST',
+      {partId,sessionId,version,baseRevision:null,mode:'step',relations:{anchors,offsets},changeReason})
+    assert.equal((await writePlan('one',0,[item,item])).status,200)
+    const target=await (await f.send(id+'/target?client=two','GET')).json()
+    assert.equal(target.relations.step.offsets.length,1)
+    assert.equal((await writePlan('two',0,[],'obsolete')).status,409)
+    assert.equal((await writePlan('two',1,[{...item,mm:7}],'resize')).status,200)
+    const publish=()=>new History(f.store).publish(id,{requestId:'one',primarySource:'a.py',sources:[],archive:'builds/a'},new Map([['p.stl',Buffer.from('fixture')]]),null)
+    await assert.rejects(publish(),/未生成 STEP/)
+    assert.equal((await writePlan('one',2,[])).status,409)
+    assert.equal((await writePlan('one',2,[],'confirmed removal')).status,200)
+    await publish()
+  } finally { await f.cleanup() }
+})

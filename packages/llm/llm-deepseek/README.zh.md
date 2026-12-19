@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-CAD 识图时，适配器在处理图片或上传文件前校验当前连接。公网 API 地址不能接收图纸。
+CAD 图片随当前请求发送到所选模型，支持云端和本地服务。请在发送图纸前确认有权与该服务共享。
 
 提供共享的 DeepSeek Messages 传输、请求配置和模型能力。组合 [API key](../llm-deepseek-api-key/README.zh.md) 或[账号](../llm-deepseek-account/README.zh.md)插件以提供鉴权、模型发现与 provider 注册。有效的设置更改在后续请求生效，进行中的请求保留原配置。本包可与 [pi-ai 适配器](../llm-pi-ai/README.zh.md)并用。
 

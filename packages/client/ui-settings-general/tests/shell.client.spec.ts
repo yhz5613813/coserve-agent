@@ -38,12 +38,8 @@ const CHILD_SPECS = {
 } as const
 const CHILD_NAMES = Object.keys(CHILD_SPECS) as Array<keyof typeof CHILD_SPECS>
 
-/**
- * Section ids the web-app roster registers, in nav order. The Web composition disables ui-settings-models,
- * ui-settings-plugins and ui-settings-account, so only this package's section remains. A plugin adding a
- * section changes this list.
- */
-const PRODUCT_SECTIONS: readonly string[] = ['general', 'models']
+/** The web app exposes the full plugin manager alongside General and Models. */
+const PRODUCT_SECTIONS: readonly string[] = ['general', 'models', 'plugin-manager']
 /** Onboarding steps the web-app roster registers, in coordinator order. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [{ id: 'deepseek-official', order: 0 }]
 

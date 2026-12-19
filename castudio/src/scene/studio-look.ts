@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /** Neutral machined metal for geometry that brings no colour of its own. */
-export const studioMetal = () => new THREE.MeshStandardMaterial({ color: '#dedbd2', metalness: 0.9, roughness: 0.3, side: THREE.DoubleSide });
+export const studioMetal = () => new THREE.MeshStandardMaterial({ color: '#b4c8d4', metalness: 0.72, roughness: 0.32, side: THREE.DoubleSide });
 
 /** Reflections for the workbench: warm light from above, a cool side and a soft floor, so faces of different direction separate without outlines. */
 export function studioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
@@ -12,9 +12,12 @@ export function studioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture 
     fragmentShader: `varying vec3 vDirection;
       void main(){
         vec3 d = normalize(vDirection);
-        vec3 c = mix(vec3(0.50, 0.50, 0.48), vec3(1.02, 1.0, 0.95), smoothstep(-0.5, 0.75, d.z));
+        vec3 c = mix(vec3(0.58, 0.61, 0.64), vec3(1.04, 1.04, 1.03), smoothstep(-0.5, 0.75, d.z));
         float cool = smoothstep(0.15, 0.8, dot(d, normalize(vec3(-0.72, -0.66, -0.18))));
-        c = mix(c, vec3(0.07, 0.22, 0.37), cool * 0.95);
+        c = mix(c, vec3(0.045, 0.10, 0.155), cool);
+        float panel = smoothstep(-0.28, -0.09, d.z) * (1.0 - smoothstep(0.16, 0.28, d.z));
+        c = mix(c, vec3(0.085, 0.15, 0.21), panel * 0.82);
+        c += vec3(1.05, 1.04, 1.02) * smoothstep(0.91, 0.99, dot(d, normalize(vec3(-0.2, -1.0, 0.4))));
         float shade = smoothstep(0.35, 0.95, dot(d, normalize(vec3(0.35, 0.95, -0.10))));
         c = mix(c, vec3(0.28, 0.33, 0.39), shade * 0.8);
         c += vec3(1.9, 1.8, 1.65) * smoothstep(0.93, 0.985, dot(d, normalize(vec3(0.45, -0.60, 0.66))));
@@ -51,13 +54,13 @@ export class StudioGrid extends THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMate
     this.raycast = () => {}; this.renderOrder = -1;
   }
   setInk(dark: boolean) {
-    this.material.uniforms.uInk.value.set(dark ? '#8e979e' : '#a9b2b7');
-    this.material.uniforms.uStrength.value = dark ? 0.42 : 0.36;
+    this.material.uniforms.uInk.value.set(dark ? '#939398' : '#a8a8aa');
+    this.material.uniforms.uStrength.value = dark ? 0.17 : 0.25;
   }
-  /** Places the grid just below `box`; the cell is the 1-2-5 step that gives a model about twenty small cells. */
+  /** Places the grid just below `box`; the cell is the 1-2-5 step that gives a model about sixteen small cells. */
   frame(box: THREE.Box3) {
     const size = box.getSize(new THREE.Vector3()), span = Math.max(size.x, size.y, size.z), center = box.getCenter(new THREE.Vector3());
-    const raw = span / 20, power = 10 ** Math.floor(Math.log10(raw)), cell = power * ([1, 2, 5].find(step => step * power >= raw) ?? 10);
+    const raw = span / 16, power = 10 ** Math.floor(Math.log10(raw)), cell = power * ([1, 2, 5].find(step => step * power >= raw) ?? 10);
     this.position.set(center.x, center.y, box.min.z - size.length() * 0.004);
     this.scale.setScalar(span * 24);
     this.material.uniforms.uCell.value = cell; this.material.uniforms.uRadius.value = span * 11; this.material.uniforms.uCenter.value.set(center.x, center.y);

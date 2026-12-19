@@ -218,8 +218,9 @@ export function apply(ctx: ClientContext): void {
       },
     }
     const injected: Omit<SidebarRightInjected, 'keyedHooks' | 'occurrence' | 'closeTab' | 'measureRoom' | 'hooks'> = {
-      syncPresentation({ shown, track, fullscreen }) {
-        if (shown) layout.openRightbar(track, fullscreen)
+      syncPresentation({ shown, track, fullscreen, cad }) {
+        if (shown && cad) layout.openRightbar(track, fullscreen, true)
+        else if (shown) layout.openRightbar(track, fullscreen)
         else layout.closeRightbar()
       },
       reportAutoFullscreen: (value) => { autoFullscreen = value },

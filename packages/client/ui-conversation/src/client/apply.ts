@@ -435,6 +435,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     name: 'conversation.header',
     children: {
       'conversation.header.leading': { kind: 'single', scope: 'root' },
+      'shell.newSession': { kind: 'single', scope: 'root' },
       'conversation.session.header': { kind: 'single', scope: 'session' },
     },
   }, ConversationHeader)

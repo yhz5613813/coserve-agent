@@ -1,6 +1,5 @@
 /**
- * Plugin manager, browser half: the **Plugins** entry of the sidebar and the
- * management page it opens in the main column. The page installs, enables,
+ * Plugin manager, browser half: the Plugins settings section installs, enables,
  * disables, and removes the bundles of the Host's profile through the
  * `pluginManager` Remote and switches their rows in the profile's user layer.
  * A plugin that carries its own configuration renders it on this page through
@@ -9,12 +8,9 @@
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-// Type-only: the root `main` keyed slot the page registers into, declared by
-// ui-layout with the panel id brand, and the `sidebar.panellist` list the
-// entry registers into, declared by ui-sidebar.
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
-import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client' // shell.overlay for refresh notifications
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: the ctx.remoteAccess Context merge.
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
@@ -54,7 +50,7 @@ declare module '@deepseek-ai/cordis' {
        * @param packageName - npm package name of the bundle.
        */
       openBundle(packageName: string): void
-      /** Open the Plugins main list without opening a dialog or changing the current Session. */
+      /** Open the plugin list in Settings without changing the current Session. */
       openList(): void
     }
   }
@@ -79,15 +75,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 /** Dictionary namespace owned by this plugin. */
 export const NS = 'pluginManager'
 
-/** The id shared by the sidebar entry and the main panel it opens. */
-export const PANEL_ID = 'plugins' as MainPanelId
+/** Separate from the optional read-only inventory section. */
+export const PANEL_ID = 'plugin-manager'
 
-/** Services required by the sidebar registration, the Remote methods, and access; the inventory says whether the Host manages a profile. */
-export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager', 'remote.pluginInventory', 'remote.pluginRegistryProbe', 'configForms', 'layout', 'remoteAccess']
+/** Services for plugin management and access. */
+export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager', 'remote.pluginInventory', 'remote.pluginRegistryProbe', 'configForms', 'remoteAccess']
 
 /**
- * Contribute the Plugins entry to the sidebar with the management page it
- * opens, and keep it current on the Host's change events, while the current
+ * Contribute the Plugins settings section and keep it current while the current
  * Peer may list the installed bundles.
  * @param ctx - the browser plugin context.
  */
@@ -97,10 +92,6 @@ export function apply(ctx: ClientContext): void {
   const controller = new PluginManagerController(ctx)
   ctx.effect(() => () => { controller.dispose() }, 'ui-plugin-manager: controller')
   ctx.provide('pluginChanges', { bundle: packageName => controller.observeChanges(packageName) })
-  // The page is a global panel: it belongs to the profile, not to a Session,
-  // and the sidebar's entry selects it. What is installed and switched on is
-  // the page's own; a plugin's configuration arrives through the slots the
-  // page declares here, so the page never names a configurable plugin.
   const configLedger = configLedgerSource(ctx)
   const face = controller.inject(configLedger, tabLedgerSource(ctx), text => ctx.locale.resolveText(text))
   ctx.remoteAccess.whenAccess('pluginManager/listBundles', function* () {
@@ -126,12 +117,14 @@ export function apply(ctx: ClientContext): void {
         dismissNotice: face.dismissNotice,
       }),
     }, PluginRefreshToast))
-    yield ctx.slots.inject('main', function* () {
+    yield ctx.slots.inject('settings.section', function* () {
       const handle = createNavigationStore(), instance = handle.create()
       const store: typeof handle = { ...handle, create: () => instance }
       yield ctx.slots.register({
-        name: 'main',
-        key: PANEL_ID,
+        name: 'settings.section',
+        id: PANEL_ID,
+        order: 15,
+        label: () => t('panel'),
         locale: NS,
         store,
         inject: () => ({ ...face, createHeaderRef: createPluginHeaderRef }),
@@ -147,29 +140,26 @@ export function apply(ctx: ClientContext): void {
           'plugins.detail.section': { kind: 'list', scope: 'root' },
         },
       }, PluginManagerPage)
-      yield ctx.layout.panelInfo.subscribe(() => {
-        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL_ID) instance.actions.setView({ kind: 'list' })
+      yield ctx.on('settings/leave-section', id => {
+        if (id === PANEL_ID) instance.actions.setView({ kind: 'list' })
       })
       const disposeNavigation = ctx.reflect.provide('pluginNavigation', {
         openList: () => {
-          ctx.layout.selectPanel(PANEL_ID)
+          ctx.emit('settings/open-section', PANEL_ID)
           instance.actions.setTab('installed')
           instance.actions.setView({ kind: 'list' })
         },
         openBundle: (packageName: string) => {
-          ctx.layout.selectPanel(PANEL_ID)
+          ctx.emit('settings/open-section', PANEL_ID)
           instance.actions.setTab('installed')
           instance.actions.setView({ kind: 'package', name: packageName })
         },
       })
       yield () => { void disposeNavigation() }
     })
-    yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-      name: 'sidebar.panellist',
+    yield ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+      name: 'settings.section.icon',
       id: PANEL_ID,
-      order: 0,
-      label: () => t('panel'),
-      locale: NS,
     }, PluginsPanelIcon))
   })
 }

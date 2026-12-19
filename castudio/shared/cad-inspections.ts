@@ -17,7 +17,11 @@ export type CadInspectionSummary = {
 export type CadInspectionResult = {
   features?: {
     faces: { face: number; surface: string; bbox_mm: CadInspectionBox | null; axis?: CadInspectionVector; origin_mm?: CadInspectionVector; radius_mm?: number }[];
-    checks: { request: Record<string, unknown>; status: 'unknown' | 'pass' | 'fail'; unit?: 'deg' | 'mm'; actual?: number; deviation?: number; reason?: string }[];
+    checks: {
+      request: Record<string, unknown>; status: 'unknown' | 'pass' | 'fail'; unit?: 'deg' | 'mm'; reason?: string;
+      actual?: number; target?: number; deviation?: number; limits?: [number, number];
+      depths?: number[]; errors?: number[]; maxDeviation?: number;
+    }[];
   };
   schema_version: 1; method: 'occt-brep-v1';
   units: { length: 'mm'; area: 'mm2'; volume: 'mm3' };

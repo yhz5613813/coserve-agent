@@ -17,7 +17,6 @@ afterEach(() => {
 const HOLES = [
   'sidebar.brand.mark',
   'sidebar.brand.name',
-  'conversation.hero.brand.mark',
 ] as const
 
 const HERO_HOLE = 'conversation.hero.brand.mark'
@@ -28,7 +27,7 @@ async function bench(declare = true) {
   const slots = ctx.get('slots') as SlotRegistry
   const declareHoles = () => slots.register({
     name: 'root',
-    children: Object.fromEntries([...HOLES, 'conversation.hero.frame'].map(name => [name, {
+    children: Object.fromEntries([...HOLES, HERO_HOLE, 'conversation.hero.frame'].map(name => [name, {
       kind: name === 'conversation.hero.frame' ? 'hoc' : 'single',
       scope: 'root',
     }])),
@@ -79,11 +78,11 @@ describe('official browser-brand plugin', () => {
     for (const hole of HOLES) expect(after.slots.entries(hole)).toHaveLength(1)
   })
 
-  it('brands the conversation hero in official builds', async () => {
+  it('leaves the conversation headline unbranded', async () => {
     vi.stubEnv('DSH_CLIENT_BUILD_PROFILE', 'official')
     const subject = await bench()
     await subject.ctx.plugin({ inject: [...inject], apply }).await()
-    expect(subject.slots.entries(HERO_HOLE)).toHaveLength(1)
+    expect(subject.slots.entries(HERO_HOLE)).toHaveLength(0)
   })
 
   it('does not register the upstream whale animation', async () => {
@@ -93,7 +92,7 @@ describe('official browser-brand plugin', () => {
     try {
       await fiber.await()
       expect(subject.slots.entries('conversation.hero.frame')).toHaveLength(0)
-      expect(subject.slots.entries(HERO_HOLE)).toHaveLength(1)
+      expect(subject.slots.entries(HERO_HOLE)).toHaveLength(0)
     } finally {
       await fiber.dispose()
     }
@@ -101,7 +100,7 @@ describe('official browser-brand plugin', () => {
 
   it('renders the official name independently from both requested mark sizes', () => {
     const name = render(<OfficialBrandName />)
-    expect(name.container.querySelector('svg')?.getAttribute('viewBox')).toBe('60 65 900 150')
+    expect(name.container.querySelector('svg svg')?.getAttribute('viewBox')).toBe('0 0 24 24')
     name.unmount()
 
     const mark = render(<OfficialBrandMark size={34} />)

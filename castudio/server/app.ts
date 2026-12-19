@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {Optimizations,optimizationRoutes} from './optimization.js';
 import {Deliveries,deliveryRoutes} from './delivery.js';
 import { parametricRoutes } from './parametric.js';
@@ -18,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { Store, safePath, scanArtifacts, foreignTopLevel, isPartId, rootOf, HttpError, jsonRead, jsonWrite } from './storage.js';
 import { assemblyRoutes } from './assembly.js';
-import { targetPath, validateRelations, type Binding } from './relations.js';
+import { activeBinding, bindPart, saveRelations, switchBinding, targetPath, validateRelations, type Binding } from './relations.js';
 import type { Part, PartRunStatus } from '../shared/types.js';
 import { Events } from './events.js';
 import { watchWorkspace } from './watch.js';
@@ -146,9 +147,14 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.get('/api/projects/:id/builds/:run', async (req, res) => res.json(await builds.read(req.params.id, req.params.run)));
   app.post('/api/projects/:id/builds/:run/cancel', async (req, res) => res.json(await builds.cancel(req.params.id, req.params.run)));
   app.post('/api/projects/:id/builds/:run/publish', async (req, res) => {
-    const value = await builds.publish(req.params.id, req.params.run, false, req.body);
+    const inspection = req.body?.inspectionRun === undefined ? undefined
+      : await cadInspections.read(req.params.id, req.body.inspectionRun);
+    const value = await builds.publish(req.params.id, req.params.run, false, req.body, inspection, cadInspections.recordsFor);
     partsChanged(req.params.id);
     res.json(value);
+  });
+  app.get('/api/projects/:id/builds/:run/preview/:index', async (req, res) => {
+    res.type('application/octet-stream').send(await builds.preview(req.params.id, req.params.run, Number(req.params.index)));
   });
   app.get('/api/projects/:id/builds/:run/file', async (req, res) => {
     const file = String(req.query.path || '');
@@ -237,13 +243,24 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.post('/api/projects/:id/target', async (req, res) => {
     const { sessionId, partId, part, revision } = req.body;
     if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');
-    const row = (await store.parts(req.params.id)).find(p => p.partId === partId && p.slug === part);
-    if (!row || ((await partStatus(row)).currentRevision ?? null) !== revision) throw new HttpError(409, '零件或修订已变化');
-    await modify(req.params.id, async () => {
-      const file = targetPath(store, req.params.id, sessionId);
+    const root = rootOnly(req.params.id);
+    await modify(root, async () => {
+      const file = targetPath(store, root, sessionId);
       const previous = await jsonRead<Binding | null>(file, null);
-      if (previous && previous.partId !== partId) throw new HttpError(409, '此会话已有修改目标，请在新会话选择其他零件');
-      if (!previous) await jsonWrite(file, { partId });
+      const rows = await store.parts(root);
+      const row = rows.find(p => p.partId === partId && p.slug === part);
+      if (!row) throw new HttpError(409, '零件已变化');
+      // Child publications and relation writes acquire their own part lock.
+      const releases: Array<() => void> = [];
+      try {
+        for (const item of rows) {
+          if (item.id !== root && (item === row || item.partId === previous?.partId)) releases.push(store.acquire(item.id));
+        }
+        const current = await activeBinding(store,root,sessionId);
+        const next = switchBinding(current, partId, req.body.expectedVersion);
+        if (((await partStatus(row)).currentRevision ?? null) !== revision) throw new HttpError(409, '零件或修订已变化');
+        if (next !== current) await bindPart(store,root,sessionId,next);
+      } finally { for (const release of releases) release(); }
     });
     res.json({ ok: true });
   });
@@ -261,8 +278,9 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.get('/api/projects/:id/target', async (req, res) => {
     if (typeof req.query.client !== 'string' || !req.query.client) throw new HttpError(400, '缺少会话');
     await store.project(req.params.id);
-    const binding = await jsonRead<Binding | null>(targetPath(store, req.params.id, req.query.client), null);
+    const binding = await activeBinding(store,req.params.id,req.query.client);
     if (!binding) return res.json(null);
+    if (req.query.selection === '1') return res.json({ partId: binding.partId, relationVersion: binding.relationVersion ?? 0 });
     const target = (await listParts(req.params.id)).find(p => p.partId === binding.partId);
     if (!target) throw new HttpError(409, '原零件已失效，请重新选择');
     const windows = draftWindows(target.partId);
@@ -272,23 +290,39 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.post('/api/projects/:id/relations', async (req, res) => {
     const { sessionId, partId, baseRevision, version, relations } = req.body;
     if (!sessionId || typeof sessionId !== 'string') throw new HttpError(400, '缺少约束会话');
-    const mode = validateRelations(relations);
+    const clearing = Array.isArray(relations?.offsets) && !relations.offsets.length;
+    const mode: 'step'|'assembly' = clearing ? req.body.mode : validateRelations(relations);
+    if (mode!=='step' && mode!=='assembly') throw new HttpError(400,'清空需要指定约束类型');
+    if (!clearing) {
+      const unique = new Map<string,typeof relations.offsets[number]>();
+      for (const r of relations.offsets) {
+        const key = JSON.stringify([r.a,r.b,r.axis,r.mm,r.tolerance,r.evidence,r.toleranceSource]);
+        if (!unique.has(key)) unique.set(key,r);
+      }
+      relations.offsets = [...unique.values()];
+    }
     const id = req.params.id;
     const result = await modify(id, async () => {
-      const file = targetPath(store, id, sessionId);
-      const current = await jsonRead<Binding | null>(file, null);
+      const current = await activeBinding(store,id,sessionId);
       if (!current || current.partId !== partId || (await store.project(id)).partId !== partId
         || ((await history.publications(id))[0]?.id ?? null) !== baseRevision || (current.relationVersion ?? 0) !== version)
         throw new HttpError(409, '修改目标、修订或约束已变化');
       const previous = current.relations?.[mode];
-      const reason = typeof req.body.changeReason === 'string' && req.body.changeReason.trim();
+      if (clearing && !previous) throw new HttpError(409, '没有可清空的约束');
+      if (!clearing && previous?.anchors.some(old => relations.anchors.some((next: typeof old) =>
+        next.name === old.name && !isDeepStrictEqual(old, next)) && previous.offsets.some(r =>
+          (r.a === old.name || r.b === old.name) && relations.offsets.some((n: typeof r) => isDeepStrictEqual(r, n)))))
+        throw new HttpError(409, '保留已有偏移时不能改变其基准，请重新选择并确认。');
+      const reason = typeof req.body.changeReason === 'string' ? req.body.changeReason.trim().slice(0,1024) : undefined;
       if (previous && !reason && previous.offsets.some(old =>
         !relations.offsets.some((next: typeof old) => next.a === old.a && next.b === old.b && next.axis === old.axis
           && next.evidence === old.evidence && next.mm === old.mm && next.tolerance === old.tolerance && next.toleranceSource === old.toleranceSource)))
         throw new HttpError(409, '遗漏或修改了已有约束，请保留原项或提供明确的修改依据 changeReason');
-      const updated = { ...current, relations: { ...current.relations, [mode]: relations }, relationVersion: version + 1 };
-      await jsonWrite(file, updated);
-      return updated;
+      const updated = { ...current, relations: { ...current.relations }, relationVersion: version + 1 };
+      if (clearing) delete updated.relations[mode];
+      else updated.relations[mode] = relations;
+      await saveRelations(store,id,current,updated.relations,reason);
+      return { partId, relations: updated.relations, relationVersion: updated.relationVersion };
     });
     res.json(result);
   });

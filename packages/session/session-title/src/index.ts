@@ -141,6 +141,9 @@ function sessionTitleUserMessageOf(event: SessionEvent): SessionTitleUserMessage
     .filter((block): block is Extract<(typeof content)[number], { type: 'text' }> => block.type === 'text')
     .map(block => block.text)
     .join('\n')
+    .replace(/<cad-(part|reference)>\{[^\n]*?\}<\/cad-\1>/g, '')
+    .replace(/^\s*已确认的建模要求（仅以下条目，附图作为参考）：\s*•\s*/, '')
+    .replace(/\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。$/, '')
   if (normalizeSessionTitle(text, Number.MAX_SAFE_INTEGER).length === 0) return undefined
   return { seq: event.seq, text }
 }

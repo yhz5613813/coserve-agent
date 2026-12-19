@@ -37,6 +37,16 @@ export function morphStarts(before: MorphShape, after: MorphShape): Float32Array
   return starts;
 }
 
+/** Volume enclosed by a closed mesh; tells whether a construction step added or removed material. */
+export function enclosedVolume({ positions: p, index }: MorphShape): number {
+  let sum = 0;
+  for (let i = 0; i < (index?.length ?? p.length / 3); i += 3) {
+    const [a, b, c] = [i, i + 1, i + 2].map(corner => (index ? index[corner] : corner) * 3);
+    sum += p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) + p[a + 1] * (p[b + 2] * p[c] - p[b] * p[c + 2]) + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]);
+  }
+  return Math.abs(sum) / 6;
+}
+
 /** Progress of the shape change on screen, shared by the sliders, the dimensions and the progress pill so they all move together. */
 let current: number | null = null;
 const listeners = new Set<() => void>();

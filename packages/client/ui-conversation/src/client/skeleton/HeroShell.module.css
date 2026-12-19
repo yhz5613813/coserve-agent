@@ -35,8 +35,8 @@
 }
 
 .title {
-  font-size: clamp(26px, 7cqi, 44px);
-  font-weight: 500;
+  font-size: clamp(26px, 6cqi, 36px);
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
   text-wrap: balance;
@@ -51,15 +51,6 @@
   line-height: 24px;
   text-align: center;
   text-wrap: balance;
-}
-
-/* Keep hover detection on a stationary box while the mark moves within it;
-   hover rules target the hitbox so a slot-occupant mark swims too. */
-.fishHitbox {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
 }
 
 /* The swim morph's curves poke slightly past the viewBox edges, so clipping
@@ -92,7 +83,7 @@
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .fishHitbox:hover .fish {
+  .fish:hover {
     animation: hero-fish-swim 1.6s ease-in-out infinite;
   }
 }

@@ -25,6 +25,28 @@ async function finish(builds: Builds, id: string, run: string) {
   while (Date.now() < until) { const value = await builds.read(id, run); if (!['preparing', 'running'].includes(value.state)) return value; await new Promise(r => setTimeout(r, 100)); }
   throw new Error('build did not finish');
 }
+test('local edits build only the verified input and reject stale, shared and out-of-range edits', async () => {
+  const f = await fixture();
+  try {
+    const source = ['from pathlib import Path', '# ---- params: plate ----', 'R = 5.0 # ui: slider(2, 10)', 'T = 4',
+      '# ---- feature: notch ----', 'notch = (R, T)', '# ---- feature: base ----', 'thickness = T # R is unrelated',
+      'Path("dims.txt").write_text(str((notch, thickness)))', ''].join('\n');
+    await fs.writeFile(path.join(f.workspace,'plate.py'), source);
+    await assert.rejects(f.builds.start(f.id,'plate.py', source.trimEnd()), /换行符.*LF/);
+    const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/plate' },
+      new Map([['plate.step', Buffer.from('step')]]), null);
+    const edit = { revision: revision.id, line: 5, name: 'R', from: 5, to: 6 };
+    const start = (parameterEdit: typeof edit) => f.builds.start(f.id, 'plate.py', source, undefined, 'cadflow', undefined, { baseRevision: revision.id, parameterEdit });
+    await assert.rejects(start({ ...edit, revision: 'old' }), /版本已变化/);
+    await assert.rejects(start({ ...edit, name: 'T', from: 4 }), /参数共享/);
+    await assert.rejects(start({ ...edit, to: 12 }), /超出参数范围/);
+    const run = await finish(f.builds, f.id, (await start(edit)).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.deepEqual(run.edits?.map(e => [e.name,e.from,e.to]), [['R',5,6]]);
+    assert.equal((await f.builds.file(f.id, run.id, 'dims.txt')).toString(), '((6.0, 4), 4)');
+    assert.equal(await fs.readFile(path.join(f.workspace,'plate.py'),'utf8'), source);
+  } finally { await f.cleanup(); }
+});
 test('runtime probes a real Python interpreter and rejects command strings without executing a shell', async () => {
   const f = await fixture();
   try { const runtime = new Runtime(f.root), probe = await runtime.save(python); assert.equal(probe.python, true); assert.equal(typeof probe.cadflow, 'boolean'); assert(probe.version); assert.deepEqual(await runtime.config(), { executable: python }); await assert.rejects(() => runtime.probe('python -c print(1)'), /绝对路径/); assert.equal((await runtime.probe(path.join(f.root, 'missing-python.exe'))).python, false); }
@@ -87,6 +109,49 @@ test('PLATE publishes eleven revisions in place, rejects stale writes and restor
     assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.FCStd'), 'utf8'), 'old');
     assert.match(await fs.readFile(entry, 'utf8'), /FCStd/);
     await assert.rejects(f.history.restorePublication(f.id, list[1].id, list[0].id, 'stale'), /修订已变化/);
+  } finally { await f.cleanup(); }
+});
+
+test('feature frames follow the exported body, exclude tools and stay private to the build', async () => {
+  const f = await fixture();
+  try {
+    const dir = path.join(f.workspace, 'cadflow');
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, '__init__.py'), '');
+    await fs.writeFile(path.join(dir, 'frontend.py'), `
+from pathlib import Path
+class Shape:
+    topology = {"faces": 2}
+    @property
+    def bbox(self): return (0, 0, 0, self.n, 1, 1)
+    def __init__(self, n): self.n = n
+    def export_stl(self, path): Path(path).write_bytes(bytes([self.n]) + bytes(83))
+    def export_step(self, path): Path(path).write_text("#1=MANIFOLD_SOLID_BREP(part)")
+class Model:
+    def faces(self, shape): return (Shape(1), shape)
+    def box(self, n): return Shape(n)
+    def union(self, left, right): return Shape(left.n + right.n)
+    def cut(self, body, tool): return Shape(body.n - tool.n)
+`);
+    const code = `from cadflow.frontend import Model
+m = Model()
+# ---- feature: base ----
+part = m.box(10)
+# ---- feature: bore ----
+tool = m.box(3)
+# ---- feature: boss ----
+part = m.union(part, m.box(5))
+unused = m.box(99)
+m.cut(part, tool).export_step('part.step')
+`;
+    const started = await f.builds.start(f.id, 'part.py', null, null, 'cadflow', code);
+    const run = await finish(f.builds, f.id, started.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.deepEqual(run.featurePreview, ['长方体 · base', '合并 · boss', '切除 · bore']);
+    assert.deepEqual(run.featureRegions, [['base', 0, 0, 0, 1, 1, 1], ['bore', 0, 0, 0, 12, 1, 1]]);
+    assert.deepEqual(run.artifacts.map(a => a.path), ['part.step']);
+    for (const [i, value] of [10, 15, 12].entries()) assert.equal((await f.builds.preview(f.id, run.id, i))[0], value);
+    await assert.rejects(f.builds.preview(f.id, run.id, 3), /没有此特征预览/);
   } finally { await f.cleanup(); }
 });
 

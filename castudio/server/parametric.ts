@@ -229,10 +229,14 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           await fs.writeFile(stepFile,named);
           manifest.source_sha256=sha256(named);await jsonWrite(path.join(output,template.record),manifest);
           const archive='parametric/exports/'+rid;
-          const published={template:prog.template,source:archive+'/'+step,preview:archive+'/'+prog.template+'.scadpkg',manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:false};
-          const preview=await fs.readFile(await safePath(output,prog.template+'.scadpkg'));
-          if(!preview.length)throw Error('缺少预览包');
-          const formats=new Map([[stem+'.step',named],[stem+'.scadpkg',preview]]);
+          const surface=manifest.geometry_kind==='surface';
+          const published={template:prog.template,source:archive+'/'+step,preview:archive+'/'+(surface?step:prog.template+'.scadpkg'),manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:false};
+          const formats=new Map([[stem+'.step',named]]);
+          if(!surface){
+            const preview=await fs.readFile(await safePath(output,prog.template+'.scadpkg'));
+            if(!preview.length)throw Error('缺少预览包');
+            formats.set(stem+'.scadpkg',preview);
+          }
           const sources=Object.keys(frozen).map(name=>'parametric/'+name.split(path.sep).join('/'));
           const edits=new Map([['parametric/published.json',Buffer.from(JSON.stringify(published))]]);
           const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources},formats,baseRevision,edits,async()=>{

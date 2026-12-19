@@ -55,6 +55,20 @@ describe('localPathMediaUrl', () => {
   })
 })
 
+it('keeps a partial bold lead readable and collapses the settled proposal without losing its rows', () => {
+  const frame = (text: string, streaming: boolean) => (
+    <AssistantMarkdown renderSlot={() => null} useDisclosure={useDisclosure} useGroupAction={useSearchableHidden}
+      usePresentation={useDetailedPresentation} blocks={[textBlock(text)]} streaming={streaming}
+      loadImage={unusedImageLoader} t={t} />
+  )
+  const view = render(frame('**法兰孔系 ·', true))
+  expect(view.container.textContent).toBe('法兰孔系 ·')
+  view.rerender(frame('**法兰孔系**\n\n### 待确认约束\n- 孔径 18 mm\n- 孔数 8', false))
+  expect(view.container.querySelector('strong')?.textContent).toBe('法兰孔系')
+  expect(view.container.querySelector('details')?.open).toBe(false)
+  expect(view.container.querySelectorAll('details li')).toHaveLength(2)
+})
+
 describe('AssistantMarkdown local-path images', () => {
   it.each([BASE, 'dsh-app://app/'])('renders a local image in closing prose through %s', (base) => {
     vi.spyOn(document, 'baseURI', 'get').mockReturnValue(base)

@@ -242,6 +242,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       owner: {
         /** Parent-owned visibility shared with the header container styling. */
         hideChrome: boolean
+        newSession?: ReactNode
       }
     }
     /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
@@ -452,6 +453,8 @@ export interface ConversationHeaderLineageOwnerProps {
 export interface InputZone {
   readonly session: SessionSnapshot
   readonly input: InputState
+  /** Compact dock controls can share the workspace row on the new conversation page. */
+  readonly workspaceActions?: HTMLElement | null
 }
 
 /** Conversation View entries obtain their data from registered standard hooks. */
@@ -692,7 +695,7 @@ export type ConversationSessionSlotProps =
 /** Full props of the resident navigation header. */
 export type ConversationHeaderProps =
   PropsRuntime<'conversation.header'>
-  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header'>
+  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header' | 'shell.newSession'>
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps =

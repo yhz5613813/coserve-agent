@@ -1873,7 +1873,7 @@ describe('decorations', () => {
     expect(textarea.style.getPropertyValue('--dsh-composer-hint')).toBe('')
   })
 
-  it('an inserted reference renders a real chip capsule with its icon and label', () => {
+  it('renders a removable reference without changing the surrounding draft', async () => {
     const { view, shell } = bench()
     const reference = {
       source: 'reference', ref: 'w1', label: '会话一', appearance: 'session' as const, clipboardText: '@w1',
@@ -1893,6 +1893,9 @@ describe('decorations', () => {
     // The draft IS the clipboard projection; the label lives in the chip DOM.
     expect(shell.snapshot.draft).toBe('参考 @w1 内容')
     expect(shell.snapshot.occurrences[0]).toMatchObject({ offset: 3, length: 3 })
+    fireEvent.click(view.getByRole('button', { name: '移除引用 会话一' }))
+    await vi.waitFor(() => expect(shell.snapshot.occurrences).toHaveLength(0))
+    expect(shell.snapshot.draft).toBe('参考  内容')
   })
 
   it('keeps the chip decorator mounted when the session becomes disabled', () => {

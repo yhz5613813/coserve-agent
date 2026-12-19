@@ -1,11 +1,42 @@
+.dock { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 0 auto; width: min(var(--dsh-composer-card-max-width), calc(100% - 2 * var(--dsh-composer-side-clearance))); }
+.dock:empty { display: none; }
+.controls { display: flex; align-items: center; min-width: 0; max-width: 100%; }
+.controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.controls button:enabled { cursor: pointer; }
+.controls button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.controls svg { flex: none; color: var(--dsw-alias-label-secondary); }
+@media (prefers-reduced-motion: no-preference) {
+  .root { animation: reveal 180ms ease-out; }
+  .controls { animation: reveal 140ms ease-out; }
+}
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(4px); }
+}
+.controls button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 /* Same placement and surface as the native todo dock above the composer. */
 .root {
   box-sizing: border-box;
   flex: none;
   overflow: hidden;
   margin: 0 auto;
-  width: calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));
-  max-width: calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset));
+  width: 100%;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg);
@@ -25,13 +56,15 @@
 
 .head {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 6px;
 }
 
 .title {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 
@@ -55,20 +88,34 @@
   overflow-y: auto;
 }
 
-/* One compact line per part: name, recommendation, then status pushed to the end. */
+.search {
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+}
 .option {
+  box-sizing: border-box;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 38px;
+  padding: 0 6px 0 10px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   text-align: left;
-  cursor: pointer;
 }
+.option label, .reference { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.option label { min-width: 0; flex: 1; min-height: 38px; }
+.option input { margin: 0; accent-color: var(--dsw-alias-label-primary); }
+.reference { flex: none; gap: 4px; padding: 6px; font: inherit; font-size: 12px; border: 0; border-radius: 6px; color: var(--dsw-alias-label-secondary); background: transparent; }
+.reference:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
+.reference:disabled { cursor: default; opacity: .7; }
 
 @media (hover: hover) {
   .option:hover {
@@ -76,12 +123,12 @@
   }
 }
 
-.option[aria-checked="true"] {
+.option[data-selected="true"] {
   background: var(--dsw-alias-bg-module-platform);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
 }
 
-.option:focus-visible {
+.option:has(:focus-visible) {
   outline-style: solid;
   outline-offset: -2px;
 }
@@ -98,7 +145,7 @@
 }
 
 .meta {
-  flex: 1 1 0;
+  flex: none;
   overflow: hidden;
   min-width: 0;
   text-align: right;
@@ -110,9 +157,12 @@
 }
 
 .actions {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 8px 0 2px 6px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
 }
+.actions .hint { flex: 1; color: var(--dsw-alias-label-secondary); }

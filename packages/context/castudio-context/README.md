@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+Constraint mode asks for separate scalar and spatial requirements. Only retained rows authorize targets. A drawing supplies spatial evidence unless the user asks to extract dimensions. Publication checks are matched against the recorded STEP and the exact confirmed row.
+
 The selected target includes its relation version. The agent can read the current session’s STEP and assembly offsets with `cad_part relations` and reconcile drawing evidence before changing the model.
 
 In a bound CAD workspace the agent asks about missing design decisions and traces drawing relationships across views. Named parameters, feature comments and constraints remain in versioned source. STEP import alone supplies no native CATIA history.
@@ -32,6 +34,8 @@ In a bound CAD workspace the agent asks about missing design decisions and trace
 Mount this plugin when agents should know about CAStudio CAD work that lives outside their workspace — for example a desktop session chatting in the default workspace while a CAD project is open in the CAStudio tab. Each reading is one additional user-role message in durable history; an unchanged project set adds nothing, so long-running sessions accumulate little.
 
 ### What the model gets
+
+In a bound CAD workspace, the current user message can mention multiple read-only parts. Each reference retains its slug, stable ID and publication revision. A malformed reference or a session or project mismatch disables the target for that turn. Unpublished references have no geometry to inspect.
 
 On each turn whose CAStudio state changed, the model receives one source-tagged context message naming the service origin, every managed project's name, id, workspace path, and absolute castudio skill-guide path (bounded by `maxProjects`), the per-project HTTP API pattern under `/api/projects/<id>` that parametric editing, builds, measurements, and simulation use, one line reporting whether the parametric CAD environment is configured, and a stable summary of each CAD workbench the user currently has open. Readings happen on the first step of a turn only; a project added, renamed, or removed mid-turn is reflected on the next turn.
 

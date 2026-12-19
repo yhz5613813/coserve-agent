@@ -1,3 +1,4 @@
+import { parameterLinks } from '../shared/parameter-links.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ type Snapshot = Revision & { entries: Entry[] };
 type Publication = {
   id: string; requestId: string; primarySource: string; sources: string[]; formats: string[];
   createdAt: string; restoredFrom?: string; archive: string;
+  inspection?: { run: string; sha256: string; count: number };
 };
 type Journal = { backup: string; paths?: string[]; requestId?: string };
 const ignored = new Set(['node_modules', '__pycache__', 'venv']);
@@ -160,6 +162,7 @@ export class History {
     const nodes: Node[] = [];
     for (const source of publication.sources.filter(name => name.endsWith('.py'))) {
       const lines = (await this.file(id, revision, source)).toString('utf8').split(/\r?\n/);
+      const declared = new Set<string>();
       let current: Node | undefined;
       for (const [index, line] of lines.entries()) {
         const marker = line.match(/^\s*# ---- (params|feature): (.+?) ----\s*$/);
@@ -172,11 +175,24 @@ export class History {
         else if (current) {
           const constraint = line.match(/^\s*# constraint: (.+)/);
           if (constraint) current.constraints.push(constraint[1]);
-          if (current.kind === 'params' && /^\s*[A-Za-z_]\w*\s*=(?!=)/.test(line)) current.parameters.push(line.trim());
+          const assignment = line.match(/^\s*([A-Za-z_]\w*)\s*=(?!=)/);
+          if (current.kind === 'params' && assignment) {
+            declared.add(assignment[1]);
+            current.parameters.push(line.trim());
+          }
+          // Plain scripts can use module-level parameters without notebook cell arguments.
+          if (current.kind === 'feature') {
+            const code = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/g, '');
+            for (const token of code.match(/\b[A-Za-z_]\w*\b/g) ?? []) {
+              if (declared.has(token) && !current.inputs.includes(token)) current.inputs.push(token);
+            }
+          }
         }
       }
     }
-    return { revision, primarySource: publication.primarySource, nodes };
+    const snapshot = await this.read(id, revision);
+    const models = snapshot.entries.filter(e => publication.formats.includes(e.path)).map(({ path, hash }) => ({ path, hash }));
+    return { revision, primarySource: publication.primarySource, models, nodes, parameterLinks: parameterLinks(nodes) };
   }
   /** Confirmation covers only the observed files, bytes and base revision. */
   async checkOutputs(id: string, names: string[], confirmation?: string, snapshot?: Entry[]) {

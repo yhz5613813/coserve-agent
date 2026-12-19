@@ -1,8 +1,8 @@
 /* CAD result of a finished Turn: one sentence, then a picture card with a footer that opens the workbench. */
 .root {
-  --cad-change: #f0a12e;
-  --cad-pass: #4f9d69;
-  --cad-fail: #e4764a;
+  --cad-change: #d87942;
+  --cad-pass: #28945a;
+  --cad-fail: #d93c52;
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -36,7 +36,7 @@
 
 .pictures {
   display: flex;
-  background: #ececee;
+  background: #f5f5f5;
 }
 
 :global(body[data-ds-dark-theme]) .pictures {
@@ -157,7 +157,7 @@
   top: 12px;
   left: 12px;
   padding: 3px 9px;
-  border: 1px solid var(--dsw-alias-border-l3);
+  border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -166,7 +166,9 @@
 }
 
 .tag[data-current] {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-label-primary);
+  font-weight: 600;
 }
 
 /* Readings that no label on the picture shows; on a narrow card, all of them. */
@@ -201,9 +203,24 @@
   line-height: 18px;
 }
 
-.evidence span {
-  margin-right: 8px;
-  color: var(--dsw-alias-label-tertiary);
+.evidence summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.evidence p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.more {
+  display: none;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  padding: 6px 16px 10px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .status {
@@ -264,6 +281,7 @@
 
 @container (max-width: 559px) {
   .label,
+  .point,
   .leaders {
     display: none;
   }
@@ -273,9 +291,37 @@
     display: grid;
   }
 
+  .list:not([data-expanded]) li:nth-child(n + 5) {
+    display: none;
+  }
+
+  .more {
+    display: block;
+  }
+
+  .list li {
+    gap: 2px;
+    padding-block: 2px;
+  }
+
   .tag {
     top: 8px;
     left: 8px;
     padding: 1px 7px;
   }
 }
+.verification { padding: 10px 12px; font-size: 13px; border-top: 1px solid color-mix(in srgb,currentColor 10%,transparent); }
+.verification summary { cursor:pointer; font-weight:500; }
+.checks > div > i { font-style:normal; font-size:12px; opacity:.68; white-space:nowrap; }
+.checks > div > span { flex:1; min-width:0; }
+.checks > div > span button { display:block; font:inherit; font-size:12px; padding:0; border:0; background:none; color:inherit; }
+.checks > div > span button:enabled { cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+.checks [data-result=similar] b { color:var(--dsw-alias-label-secondary); }
+.verification:has([data-result=unknown]) summary, .verification b { color: #b67a25; }
+.verification:has([data-result=fail]) summary, .verification [data-result=fail] b { color: var(--cad-fail); }
+.verification [data-result=pass] b { color: var(--cad-pass); }
+.checks { max-height: min(32vh, 320px); overflow: auto; overflow-wrap: anywhere; }
+.checks > div { display:flex; justify-content:space-between; gap:8px; margin-top:9px; }
+.verification b { white-space:nowrap; font-weight:500; }
+.verification small { display:block; opacity:.72; font-size:12px; }
+.warning { color:var(--cad-fail); background:color-mix(in srgb,var(--cad-fail) 8%,transparent); border-radius:10px; padding:11px 13px; line-height:1.65; font-size:13px; }

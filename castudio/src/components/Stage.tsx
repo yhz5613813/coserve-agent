@@ -1,9 +1,11 @@
 import { createContext, useContext, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ViewportHandle } from './Viewport';
+import type { MeshInfo, Selection } from '../scene/renderer';
+import { fieldColor } from '../scene/solid-field';
 
 /** What a panel needs to show its result on the model: the main viewport, the canvas layer above it, the column of small cards, the strip of key dimensions and the state in the studio card's header. */
-export type Stage = { view: RefObject<ViewportHandle | null>; layer: HTMLElement | null; cards: HTMLElement | null; values: HTMLElement | null; status: HTMLElement | null };
+export type Stage = { view: RefObject<ViewportHandle | null>; layer: HTMLElement | null; cards: HTMLElement | null; values: HTMLElement | null; status: HTMLElement | null; selection?: Selection | null; onHint?: (value?: { picked: Selection; enriched: Selection }) => void; meshes?: MeshInfo[] };
 export const StageContext = createContext<Stage>({ view: { current: null }, layer: null, cards: null, values: null, status: null });
 
 export type Tone = 'pass' | 'fail' | 'busy' | 'info';
@@ -23,11 +25,13 @@ export function StageStatus({ tone, children }: { tone?: Tone; children: ReactNo
 }
 /** Rows of a stage card; a row without a value shows a dash. */
 export function StageRows({ rows }: { rows: (readonly [label: string, value: ReactNode, tone?: Tone])[] }) {
-  return <dl>{rows.map(([label, value, tone]) => <div key={label}><dt>{label}</dt><dd data-tone={tone}>{value ?? '–'}</dd></div>)}</dl>;
+  return <dl>{rows.map(([label, value, tone]) => <div key={label}><dt title={label}>{label}</dt><dd data-tone={tone}>{value ?? '–'}</dd></div>)}</dl>;
 }
-/** Colour scale with its two ends. */
+/** Discrete stops sampled from the same transfer function as both analysis renderers. */
+const bands = Array.from({ length: 18 }, (_, i) => '#' + fieldColor((i + .5) / 18).getHexString());
+const gradient = bands.map((color, i) => color + ' ' + i * 100 / 18 + '% ' + (i + 1) * 100 / 18 + '%').join(',');
 export function StageScale({ low, high }: { low: string; high: string }) {
-  return <div className="stage-scale"><i/><span>{low}</span><span>{high}</span></div>;
+  return <div className="stage-scale"><i style={{ background: low === high ? bands[0] : 'linear-gradient(90deg,' + gradient + ')' }}/><span>{low}</span><span>{high}</span></div>;
 }
 /** The part's main dimensions at the lower left of the canvas. */
 export function StageValues({ rows }: { rows: { label: string; value: string; busy?: boolean }[] }) {

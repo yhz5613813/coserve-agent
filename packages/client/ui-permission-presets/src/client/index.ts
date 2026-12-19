@@ -179,6 +179,10 @@ export function apply(ctx: ClientContext): void {
     locale: PERMISSION_ACCESS_NS,
     inject: (sessionId: SessionId): PermissionSelectInjected => ({
       hooks: { permissionCatalog: catalog.store },
+      inputModes: () => {
+        const binding = sessions.binding(sessionId)
+        return binding && ctx.bail(ctx, 'conversation/input-modes', binding)
+      },
       select: preset => submit(sessionId, preset),
     }),
   }, PermissionSelect))

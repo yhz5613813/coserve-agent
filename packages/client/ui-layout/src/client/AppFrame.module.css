@@ -178,19 +178,19 @@
    TSX mount: darwin with the sidebar collapsed — the collapse that hides the
    column entirely): the inline band the window chrome occupies, measured from
    the frame's left edge — traffic lights to x 68, controls at x 88
-   (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
+   (28px opener), then 8px of air. Main panels whose content reaches the
    top-left corner pad by this. */
 :global([data-platform='darwin']) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 160px;
+  --dsh-frame-leading-clearance: 124px;
 }
 
 /* Fullscreen hides the traffic lights (preload mirrors the window state onto
    html[data-fullscreen]): the seat takes their band and the clearance keeps
-   only the controls (12 + 28 + 8 + 28 + 8). The 12px start matches the
+   only the controls (12 + 28 + 8). The 12px start matches the
    expanded sidebar strip's inline padding (ui-sidebar .topStrip), so
    collapsing never shifts the toggle. */
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 48px;
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .leadingSeat {
@@ -283,13 +283,8 @@
 }
 
 .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
-  overflow: clip;
-}
-
-:global(html:not([data-platform])) .frame[data-sidebar-drawer] {
-  /* 12px seat offset + 28px opener + 8px gap; Desktop keeps room for two controls. */
   --dsh-frame-leading-clearance: 48px;
+  overflow: clip;
 }
 
 /* Too narrow for separate surfaces: the main column fills the frame. */
@@ -347,8 +342,32 @@
   left: 12px;
 }
 
+.frame[data-cad] .sidebarCol {
+  inset: calc(var(--dsh-windows-titlebar-height, 0px) + 8px) auto auto 8px;
+  height: min(640px, calc(100% - var(--dsh-windows-titlebar-height, 0px) - 16px));
+  border-radius: var(--dsw-radius-lg);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.frame[data-cad][data-sidebar-collapsed] .sidebarCol {
+  transform: translateX(calc(-100% - 8px));
+}
+
+.frame[data-cad] .drawerMask {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+:global([data-windows-titlebar]) .frame[data-cad] .leadingSeat {
+  top: calc(var(--dsh-windows-titlebar-height) + 11px);
+}
+
+:global([data-windows-titlebar]) .frame[data-cad] {
+  --dsh-frame-leading-clearance: 48px;
+}
+
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 160px;
+  --dsh-frame-leading-clearance: 124px;
 }
 
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] .leadingSeat {
@@ -364,7 +383,7 @@
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 48px;
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] .leadingSeat {

@@ -66,6 +66,7 @@ interface ListingLimit {
 
 /** Per-route capacities OpenRouter nests under each entry. */
 interface ListingTopProvider {
+  context_length?: unknown
   max_completion_tokens?: unknown
 }
 
@@ -80,6 +81,11 @@ interface ListingEntry {
   context_window?: unknown
   context_length?: unknown
   max_input_tokens?: unknown
+  max_model_len?: unknown
+  input_modalities?: unknown
+  inputModalities?: unknown
+  architecture?: { input_modalities?: unknown } | null
+  capabilities?: { vision?: unknown } | null
   maxOutputTokens?: unknown
   max_tokens?: unknown
   max_output_tokens?: unknown
@@ -91,7 +97,7 @@ interface ListingEntry {
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
 function capacity(...candidates: readonly unknown[]): number | undefined {
   for (const candidate of candidates) {
-    if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) return candidate
+    if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0) return candidate
   }
   return undefined
 }
@@ -209,6 +215,8 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       entry?.contextWindow,
       entry?.context_window,
       entry?.context_length,
+      entry?.max_model_len,
+      entry?.top_provider?.context_length,
       entry?.max_input_tokens,
       entry?.limit?.context,
     )
@@ -220,9 +228,13 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       entry?.limit?.output,
       entry?.top_provider?.max_completion_tokens,
     )
+    const inputs = entry?.input_modalities ?? entry?.inputModalities ?? entry?.architecture?.input_modalities
+    const vision = Array.isArray(inputs) && (inputs.includes('text') || inputs.includes('image'))
+      ? inputs.includes('image') : entry?.capabilities?.vision
     models.push({
       id,
       name,
+      ...(typeof vision === 'boolean' ? { inputModalities: vision ? ['text', 'image'] : ['text'] } : {}),
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
     })
@@ -389,9 +401,10 @@ async function checkImageInput(
   }
   const api = request.api ?? 'openai-completions'
   const anthropic = api === 'anthropic-messages'
+  const responses = api === 'openai-responses'
   const base = request.baseURL.replace(/\/+$/, '')
   checkModelEndpoint(base)
-  const url = anthropic ? `${base.endsWith('/v1') ? base.slice(0, -3) : base}/v1/messages` : `${base}/chat/completions`
+  const url = anthropic ? `${base.endsWith('/v1') ? base.slice(0, -3) : base}/v1/messages` : responses ? `${base}/responses` : `${base}/chat/completions`
   const stored = storedProfile?.()
   const supplied = request.apiKey ?? await stored?.resolveApiKey()
   const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
@@ -413,24 +426,27 @@ async function checkImageInput(
     try {
       const response = await modelFetch(url, {
         method: 'POST', headers, signal: AbortSignal.any(signals),
-        // Reasoning models spend output tokens thinking before the one-word answer.
-        body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'user', content }] }),
+        body: JSON.stringify(responses ? { model, max_output_tokens: 16, input: [{ role: 'user', content: [
+          { type: 'input_image', image_url: `data:image/png;base64,${RED_PNG}`, detail: 'low' },
+          { type: 'input_text', text: question },
+        ] }] } : { model, max_tokens: 16, messages: [{ role: 'user', content }] }),
       })
       if ([400, 415, 422].includes(response.status)) {
-        await response.body?.cancel()
-        return { id: model, inputModalities: ['text'] }
+        const reason = await readBounded(response, url)
+        return /image|vision|multimodal|图片|图像/iu.test(reason) ? { id: model, inputModalities: ['text'] } : undefined
       }
       if (!response.ok) {
         await response.body?.cancel()
         return undefined
       }
       const body = JSON.parse(await readBounded(response, url)) as Record<string, unknown>
-      const reply = JSON.stringify(anthropic ? body['content'] : body['choices'])
-      if (/red|红/iu.test(reply)) return { id: model, inputModalities: ['text', 'image'] }
-      // An answer without red says the model did not see the image; a reply cut off before any answer settles nothing.
       const choice = (Array.isArray(body['choices']) ? body['choices'][0] : undefined) as { message?: { content?: unknown } } | undefined
-      const answered = anthropic ? body['stop_reason'] === 'end_turn' : typeof choice?.message?.content === 'string' && choice.message.content.trim() !== ''
-      return answered ? { id: model, inputModalities: ['text'] } : undefined
+      const output = responses && Array.isArray(body['output']) ? body['output'].find(item => item?.type === 'message')?.content : body['content']
+      const reply = anthropic || responses
+        ? Array.isArray(output) && output.find(part => part?.type === 'text' || part?.type === 'output_text')?.text
+        : choice?.message?.content
+      if (typeof reply !== 'string' || !reply.trim()) return undefined
+      return { id: model, inputModalities: /\bred\b|红/iu.test(reply) ? ['text', 'image'] : ['text'] }
     } catch (_unsettled: unknown) {
       // A timeout, a dropped connection or an unreadable reply settles nothing; the toggle stays as it was.
       if (request.signal?.aborted) throw new LlmError('model discovery aborted by caller', 'ABORTED')

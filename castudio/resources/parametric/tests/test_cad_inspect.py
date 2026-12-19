@@ -54,6 +54,57 @@ def write_step(shape, path, unit="MM"):
 
 
 class CadInspectionTests(unittest.TestCase):
+    def test_freeform_patch_same_middle_different_shoulders(self):
+        from OCP.Geom import Geom_BezierSurface
+        from OCP.TColgp import TColgp_Array2OfPnt
+        # z = (x-1)^2 + y*(x-1). Both sections meet at x=1 but their slopes differ.
+        poles = TColgp_Array2OfPnt(1, 3, 1, 2)
+        for x, z in enumerate([1, -1, 1]):
+            for y in range(2):
+                poles.SetValue(x + 1, y + 1, gp_Pnt(x, y, z + y * (x - 1)))
+        face = BRepBuilderAPI_MakeFace(Geom_BezierSurface(poles), 1e-7).Face()
+        for y in (0.25, 0.75):
+            spec = dict(a=0, origin=[1, y, 3], direction=[0, 0, -1])
+            self.assertAlmostEqual(measure([face], [], dict(spec, kind="profile")), 3)
+            self.assertAlmostEqual(measure([face], [], dict(spec, kind="normal_angle", normal=[-y, 0, 1])), 0)
+            self.assertGreater(measure([face], [], dict(spec, kind="normal_angle", normal=[0, 0, 1])), 10)
+            self.assertAlmostEqual(measure([face], [], dict(spec, kind="profile", origin=[1.5, y, 3])), 2.75 - 0.5*y)
+
+    def test_section_detects_internal_void_and_bad_datum(self):
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        cavity = BRepPrimAPI_MakeBox(gp_Pnt(2, 1, 1), 3, 2, 2).Shape()
+        source = write_step(BRepAlgoAPI_Cut(box(8, 4, 4), cavity).Shape(), self.root / "void.step")
+        spec = dict(kind="section", origin=[-1, 2, 2], direction=[2, 0, 0], depths=[1, 3, 6, 9],
+                    tolerance=0.01, evidence="page 2 A-A", toleranceSource="drawing")
+        checks = [spec, dict(spec, depths=[1, 9]), dict(spec, depths=[1, 3, 6.2, 9]),
+                  dict(spec, origin=[1, 2, 2]), dict(spec, toleranceSource="")]
+        items = cad.inspect(source, self.root / "section", checks=checks)["features"]["checks"]
+        self.assertEqual([i["status"] for i in items], ["pass", "fail", "fail", "unknown", "unknown"])
+        self.assertAlmostEqual(items[2]["maxDeviation"], 0.2)
+
+    def test_dimension_callouts_and_oblique_surface_normals(self):
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+        source = write_step(BRepPrimAPI_MakeSphere(5).Shape(), self.root / "ball.step")
+        spec = dict(a=0, kind="radius", evidence="drawing B", toleranceSource="callout")
+        normal = dict(spec, kind="normal_angle", origin=[0, 0, 0], direction=[0, 3, 4],
+                      normal=[0, 3, 4], target=0, tolerance=0.001)
+        checks = [normal, dict(normal, normal=[0, -3, -4]), dict(spec, annotation="R4.9 +0.2/0"),
+                  dict(spec, annotation="R5.2 +0.2/-0.1"), dict(spec, annotation="Ø5±0.1"),
+                  dict(spec, annotation="R5 H7"), dict(spec, annotation="R5±0.1", target=6),
+                  dict(spec, kind="diameter", annotation="⌀10 ± 0.02 mm"), dict(spec, annotation="R5")]
+        items = cad.inspect(source, self.root / "ball", checks=checks)["features"]["checks"]
+        self.assertEqual([i["status"] for i in items],
+                         ["pass", "fail", "pass", "fail", "unknown", "unknown", "unknown", "pass", "unknown"])
+
+    def test_plane_measurement_only_for_parallel_faces(self):
+        source = write_step(box(), self.root / "block.step")
+        faces = cad.inspect(source, self.root / "planes", checks=[])["features"]["faces"]
+        a, b = [f["face"] for f in faces if f["bbox_mm"]["size"][0] < 0.001]
+        c = next(f["face"] for f in faces if f["bbox_mm"]["size"][1] < 0.001)
+        spec = dict(a=a, b=b, kind="plane_distance", annotation="2±0.02", evidence="detail B", toleranceSource="drawing")
+        items = cad.inspect(source, self.root / "dims", checks=[spec, dict(spec, b=c)])["features"]["checks"]
+        self.assertEqual([i["status"] for i in items], ["pass", "unknown"])
+
     def test_nearly_parallel_offset_axes(self):
         for degrees in (0.001, 5.7e-8):
             with self.subTest(degrees=degrees):

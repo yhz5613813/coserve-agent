@@ -6,6 +6,7 @@
    (.collapsed) only applies after the fade settles, so nothing reflows
    mid-slide. */
 
+
 .root {
   --dsh-sidebar-inline-padding: 8px;
   --dsh-sidebar-row-padding: 12px;
@@ -59,6 +60,36 @@
 
 :global([data-windows-titlebar]) .root.collapsed .logoRow {
   height: 0;
+}
+
+:global([data-cad]) .root .toggle {
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  transform: none;
+}
+:global([data-cad]) .root:not(.collapsed) .logoRow {
+  height: 34px;
+  padding: 0 0 0 34px;
+  margin-bottom: 8px;
+}
+:global([data-cad]) .root:not(.collapsed) {
+  padding-top: 0;
+}
+:global([data-cad]) .root > .topStrip {
+  height: 0;
+  margin: 0;
+  padding: 0;
+}
+:global([data-cad]) .root > .topStrip + .logoRow {
+  margin-top: 0;
+}
+:global(html[data-platform='darwin']:not([data-fullscreen])) :global([data-cad]) .root:not(.collapsed) .logoRow {
+  padding-left: 110px;
+}
+:global(html[data-platform='darwin']:not([data-fullscreen])) :global([data-cad]) .root:not(.collapsed) > .topStrip > .toggle {
+  left: 80px;
+  transform: none;
 }
 
 :global([data-windows-titlebar]) .root:not(.collapsed) .brand {
@@ -652,6 +683,26 @@
   .panelUnpin:hover { color: var(--dsw-alias-label-primary); }
   .panelEntry:hover .panelUnpin,
   .panelEntry:has(:focus-visible) .panelUnpin { opacity: 1; }
+}
+
+.inlinePanel {
+  min-width: 0;
+  margin: 4px var(--dsh-sidebar-paint-inset) 6px;
+  height: min(44dvh, 360px);
+  overflow: hidden;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+  container-type: inline-size;
+}
+.inlinePanel:has([data-task-list-empty]) { height: auto; }
+.disclosure { margin-left: auto; color: var(--dsw-alias-label-secondary); }
+.panelRow[aria-expanded='false'] .disclosure { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure { transition: transform 160ms ease; }
+  .inlinePanel { animation: openPanel 180ms ease-out; }
+}
+@keyframes openPanel {
+  from { opacity: 0; transform: translateY(-4px); }
 }
 
 .panelList {

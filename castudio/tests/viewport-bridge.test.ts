@@ -4,6 +4,7 @@ import { applyViewportCommand, buildViewportState, type ViewportBridgeDeps, type
 import type { MeshInfo, Selection, ViewOptions } from '../src/scene/renderer.js';
 import type { ViewportHandle } from '../src/components/Viewport.js';
 import type { ViewportState } from '../shared/viewport.js';
+import { validateViewportState } from '../shared/viewport.js';
 
 const options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 const camera = { position: [10, -20, 30] as [number, number, number], target: [0, 0, 0] as [number, number, number], projection: 'perspective' as const };
@@ -14,6 +15,13 @@ const meshes: MeshInfo[] = [
 const input = (overrides: Partial<ViewportReportInput> = {}): ViewportReportInput => ({
   workspace: 'model', modelPath: null, demo: true, preview: null, previewCurrent: false,
   meshes, selection: null, options, camera, ...overrides,
+});
+
+test('a region without a single cadFace survives live viewport reporting', () => {
+  const regionContext = { revision: 'rev', faceCount: 2, groupCount: 0, groups: [] };
+  const selection = { meshId: 'mesh-a', name: '选区', triangles: 4, bounds: [1,2,3], regionContext };
+  const state = buildViewportState(input({ selection }));
+  assert.deepEqual(validateViewportState(state).selection?.regionContext, regionContext);
 });
 
 test('buildViewportState caps meshes at 500, strips packageMesh and maps model status', () => {

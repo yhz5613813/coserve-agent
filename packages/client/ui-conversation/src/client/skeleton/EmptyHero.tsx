@@ -1,10 +1,9 @@
 // The composer remains in ConversationRoot so switching out of the blank-draft
 // phase does not remount its textarea.
 
-import { useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import {
-  FishLogo, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
+  IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { ConversationContentProps } from '../contract/slots.ts'
@@ -74,36 +73,17 @@ export interface HeroShellProps {
 /** Width of the brand mark above the headline. */
 const HERO_MARK_SIZE = 64
 
-/** CoServe AI fallback when a profile does not supply brand artwork. */
-function HeroFish(_props: { hovering: boolean }) {
-  return <FishLogo size={HERO_MARK_SIZE} className={css.fish} />
-}
-
 /**
  * Render the hero chrome (headline only; no composer, no workspace row).
  * @param props - see {@link HeroShellProps}.
  * @returns the centered hero element tree.
  */
 export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
-  const [hovering, setHovering] = useState(false)
   return (
-    <div className={css.root}>
+    <div className={css.root} data-hero-intro="">
       <div className={css.stack}>
         <div className={css.headline}>
-          <span
-            className={css.fishHitbox}
-            onPointerEnter={(event) => {
-              if (event.pointerType !== 'touch'
-                && window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
-                setHovering(true)
-              }
-            }}
-            onPointerLeave={() => { setHovering(false) }}
-          >
-            {renderSlot('conversation.hero.brand.mark', { size: HERO_MARK_SIZE, className: css.fish }, {
-              fallback: <HeroFish hovering={hovering} />,
-            })}
-          </span>
+          {renderSlot('conversation.hero.brand.mark', { size: HERO_MARK_SIZE, className: css.fish })}
           <span className={css.title}>{t('hero.headline')}</span>
         </div>
         <p className={css.subtitle}>{t('hero.subtitle')}</p>

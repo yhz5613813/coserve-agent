@@ -38,6 +38,8 @@ import type { InputSubmitMode } from './contract/composer-submission.ts'
  * test fake must supply.
  */
 export interface IConversation {
+  /** Local preview URLs in the order of the current composer's image attachments. */
+  draftImageUrls(ids: readonly DraftAttachmentId[]): string[]
   /** The per-session input machine registry (SessionInputResolver face). */
   readonly input: SessionInputResolver
   /**
@@ -372,6 +374,10 @@ export class ConversationController extends Service implements IConversation {
       if (attachment.kind === 'image' && !uploadImages) this.dropUpload(id)
       else this.beginFileUpload(sessionId, attachment)
     }
+  }
+
+  draftImageUrls(ids: readonly DraftAttachmentId[]): string[] {
+    return this.resolveDraftAttachments(ids).flatMap(a => a.kind === 'image' ? [a.previewUrl] : [])
   }
 
   private beginFileUpload(sessionId: SessionId, attachment: ComposerAttachment): void {

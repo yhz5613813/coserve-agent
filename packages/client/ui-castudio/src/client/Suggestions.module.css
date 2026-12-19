@@ -1,6 +1,15 @@
+.choices {
+  display: grid;
+  width: min(100%, 544px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@container (min-width: 620px) {
+  .choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .suggestion {
   min-height: 32px;
-  padding: 0 14px;
+  padding: 0 8px;
   border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);

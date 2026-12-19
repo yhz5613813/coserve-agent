@@ -1,7 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import type {MutableRefObject} from 'react';
 import type {ThermalManifest,ThermalRun} from '../../shared/thermal';
-import {Palette} from 'lucide-react';
 import {StageCard,StageScale} from './Stage';
 import {ThermalScene,type ThermalPose} from './ThermalScene';
 
@@ -60,19 +59,19 @@ export function ThermalViewer({projectId,run,pose}:{projectId:string;run:Thermal
     {surface?<ThermalScene identity={base+':'+vertices} sourceHash={run.sourceHash} surface={surface} field={field} pose={pose} disabled onError={setError}/>:<p className="ui-hint">正在加载热表面…</p>}
     {error&&<p role="alert" className="form-error">{error}</p>}
     {!display&&!error&&<p className="ui-hint">正在加载温度场…</p>}
-    <StageCard icon={<Palette/>} title={result.analysis_mode==='steady'?(shown===0?'温度 · 初始状态':'温度 · 稳态解'):`温度 · ${result.times_s[shown]?.toFixed(1)} s`}>
+    <StageCard title="温度场" aside={<span className="field-meta">{result.analysis_mode==='steady'?(shown===0?'初始状态':'稳态解'):`${result.times_s[shown]?.toFixed(1)} s`}</span>}>
       <StageScale low={`${low.toFixed(2)} °C`} high={`${high.toFixed(2)} °C`}/>
       {count>1&&<input aria-label="温度场时刻" type="range" min={0} max={count-1} step={1} value={selected} disabled={!surface} onChange={event=>{setFollow(false);setFrame(Number(event.target.value));}}/>}
     </StageCard>
     {live&&<label className="ui-check"><input type="checkbox" checked={follow} onChange={event=>setFollow(event.target.checked)}/>自动跟随最新温度帧</label>}
-    <p className="ui-hint">{live?'色标随已保存温度范围更新':'全时段统一色标'}</p>
+    {live&&<p className="ui-hint">色标随温度范围更新</p>}
     {result.analysis_mode==='steady'?<p className="ui-hint">稳态结果只有初始状态和稳态解两帧，不代表升温过程。</p>:<>
       <svg viewBox="0 0 620 155" role="img" aria-label="温度随时间变化曲线" style={{width:'100%',maxHeight:180}}>
         <path d="M30 15V115H590" fill="none" stroke="#596273"/>
         {(['minimum_C','average_C','maximum_C'] as const).map((key,i)=><polyline key={key} points={line(key)} fill="none" stroke={['#6aaaff','#72d6c2','#ffb56a'][i]} strokeWidth={2}/>)}
         <text x={30} y={146} fill="currentColor" fontSize={23}>0 s</text><text x={590} textAnchor="end" y={146} fill="currentColor" fontSize={23}>{time} s</text>
       </svg>
-      <p className="ui-hint">蓝：最低 · 绿：体积平均 · 橙：最高；仅连接实际保存帧。</p>
+      <p className="ui-hint">蓝 最低 · 绿 体积平均 · 橙 最高</p>
     </>}
   </section>;
 }

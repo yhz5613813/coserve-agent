@@ -304,7 +304,7 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
     if checks is not None:
         from feature_checks import inspect_features
         result["features"] = inspect_features(_shapes(model.root, TopAbs_FACE), _bbox, checks,
-                                              summary["material_valid"] and bool(metadata["input_units"]))
+                                              summary["material_valid"] and bool(metadata["input_units"]), model.root)
     if baseline is not None:
         baseline_metadata, baseline_model = load_step(baseline)
         baseline_summary = summarize_model(baseline_model, units_confirmed=bool(baseline_metadata["input_units"]))

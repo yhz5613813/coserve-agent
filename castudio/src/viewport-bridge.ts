@@ -27,6 +27,7 @@ export function buildViewportState(input: ViewportReportInput): ViewportState {
     ...(picked.triangle !== undefined ? { triangle: picked.triangle } : {}),
     ...(picked.point ? { point: picked.point } : {}),
     ...(picked.cadFace ? { cadFace: picked.cadFace } : {}),
+    ...(picked.regionContext ? { regionContext: picked.regionContext } : {}),
   } : null;
   return {
     workspace: input.workspace,

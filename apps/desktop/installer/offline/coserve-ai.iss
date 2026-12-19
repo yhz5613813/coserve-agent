@@ -37,6 +37,7 @@ SolidCompression=yes
 LZMANumBlockThreads=8
 OutputBaseFilename=CoServe-AI-{#AppVersion}-win-x64-offline-unsigned
 SetupIconFile=coserve-ai.ico
+ChangesAssociations=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\app\{#AppExe}
 WizardStyle=modern light windows11 hidebevels
@@ -75,9 +76,12 @@ Type: filesandordirs; Name: "{app}\runtime\thermal"; Check: ReplaceRuntime('ther
 ; Shortcuts created by installers released as "Coserve CAD".
 Type: files; Name: "{autoprograms}\Coserve CAD.lnk"
 Type: files; Name: "{autodesktop}\Coserve CAD.lnk"
+Type: files; Name: "{app}\app\Coserve CAD.exe"
+Type: files; Name: "{autoprograms}\{#AppName}.lnk"
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"
 
 [Files]
-Source: "brand-2x.png"; Flags: dontcopy
+Source: "icon-windows.png"; Flags: dontcopy
 Source: "button-install.png"; Flags: dontcopy
 Source: "button-finish.png"; Flags: dontcopy
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Components: main; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -119,6 +123,8 @@ type
 var
   SetupFailure: String;
   Brand: TBitmapImage;
+  Surface: TPanel;
+  BrandTitle: TNewStaticText;
   InstallButton, FinishButton: TBitmapButton;
   ChangeLink, StatusText: TNewStaticText;
   DirInput: TNewEdit;
@@ -311,7 +317,7 @@ end;
 function MakeText(Caption: String; Y, Size: Integer; Color: TColor): TNewStaticText;
 begin
   Result := TNewStaticText.Create(WizardForm);
-  Result.Parent := WizardForm;
+  Result.Parent := Surface;
   Result.AutoSize := False;
   Result.WordWrap := True;
   Result.Alignment := taCenter;
@@ -326,7 +332,7 @@ function ImageButton(FileName, Caption: String; Y: Integer): TBitmapButton;
 begin
   ExtractTemporaryFile(FileName);
   Result := TBitmapButton.Create(WizardForm);
-  Result.Parent := WizardForm;
+  Result.Parent := Surface;
   Result.Caption := Caption;
   Result.BackColor := clWhite;
   Result.Stretch := True;
@@ -434,13 +440,23 @@ begin
   WizardForm.Caption := '安装 {#AppName}';
   HomePage := CreateCustomPage(wpWelcome, '', '');
 
-  ExtractTemporaryFile('brand-2x.png');
+  WizardForm.Color := clWhite;
+  Surface := TPanel.Create(WizardForm);
+  Surface.Parent := WizardForm;
+  Surface.BevelOuter := bvNone;
+  Surface.Color := clWhite;
+  Surface.Align := alClient;
+  ExtractTemporaryFile('icon-windows.png');
   Brand := TBitmapImage.Create(WizardForm);
-  Brand.Parent := WizardForm;
+  Brand.Parent := Surface;
   Brand.BackColor := clWhite;
   Brand.Stretch := True;
-  Brand.PngImage.LoadFromFile(ExpandConstant('{tmp}\brand-2x.png'));
-  Place(Brand, 0, 120, PageWidth, 196);
+  Brand.PngImage.LoadFromFile(ExpandConstant('{tmp}\icon-windows.png'));
+  Place(Brand, (PageWidth - 120) div 2, 92, 120, 120);
+  BrandTitle := MakeText('{#AppName}', 220, 24, $74300E);
+  BrandTitle.Font.Name := 'Segoe UI';
+  BrandTitle.Font.Style := [fsBold];
+  MakeText('Windows  x64     ·     {#AppVersion}', 276, 10, MutedColor);
 
   PreviousVersion := InstalledVersion(WizardForm.DirEdit.Text);
   if PreviousVersion <> '' then begin
@@ -456,14 +472,14 @@ begin
   end;
 
   DirInput := TNewEdit.Create(WizardForm);
-  DirInput.Parent := WizardForm;
+  DirInput.Parent := Surface;
   DirInput.Text := WizardForm.DirEdit.Text;
   DirInput.Font.Name := 'Microsoft YaHei UI';
   DirInput.Font.Size := 10;
   DirInput.Visible := False;
   Place(DirInput, 96, 374, 320, 30);
   DirBrowse := TNewButton.Create(WizardForm);
-  DirBrowse.Parent := WizardForm;
+  DirBrowse.Parent := Surface;
   DirBrowse.Caption := '选择';
   DirBrowse.OnClick := @BrowseDir;
   DirBrowse.Visible := False;
@@ -473,14 +489,14 @@ begin
   InstallButton.OnClick := @InstallClick;
 
   Progress := TNewProgressBar.Create(WizardForm);
-  Progress.Parent := WizardForm;
+  Progress.Parent := Surface;
   Progress.Min := 0;
   Progress.Max := 1000;
   Progress.Visible := False;
   Place(Progress, 64, 436, PageWidth - 128, 6);
 
   LaunchCheck := TNewCheckBox.Create(WizardForm);
-  LaunchCheck.Parent := WizardForm;
+  LaunchCheck.Parent := Surface;
   LaunchCheck.Caption := '立即启动 {#AppName}';
   LaunchCheck.Checked := True;
   LaunchCheck.Font.Name := 'Microsoft YaHei UI';
@@ -505,6 +521,7 @@ end;
 
 procedure StockWizard(Visible: Boolean);
 begin
+  Surface.Visible := not Visible;
   WizardForm.OuterNotebook.Visible := Visible;
   if Visible then WizardForm.NextButton.Left := NextLeft else WizardForm.NextButton.Left := -ScaleX(1000);
   if Visible then WizardForm.CancelButton.Left := CancelLeft else WizardForm.CancelButton.Left := -ScaleX(1000);
@@ -531,7 +548,7 @@ begin
       else if PreviousVersion <> '' then
         SetStatus('升级完成，原有对话会话、API 密钥和设置已保留。', MutedColor)
       else
-        SetStatus('安装完成。首次启动选择“使用 API Key”，按管理员提供的信息填写 API Key 与 API 地址（例如 https://api.deepseek.com/v1）。', MutedColor);
+        SetStatus('安装完成。首次启动后，可在「设置 → 模型」中配置服务。', MutedColor);
     end else
       SetStatus(SetupFailure, ErrorColor);
     WizardForm.ActiveControl := FinishButton;
@@ -564,6 +581,15 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code, I: Integer;
 begin
+  // Coalesce per-user remnants only after a successful all-users upgrade of the same directory.
+  if (CurStep = ssDone) and IsAdminInstallMode and (RegisteredVersion(HKCU, WizardDirValue) <> '') then begin
+    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\Coserve CAD.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\Coserve CAD.lnk'));
+    if not RegDeleteKeyIncludingSubkeys(HKCU, UninstallKey) then
+      Log('Could not remove the duplicate per-user registration.');
+  end;
   if CurStep <> ssPostInstall then Exit;
   // Publish stamps only after all component files have been installed.
   for I := 0 to 3 do

@@ -42,6 +42,8 @@ export interface PopupDismissFace {
 export interface SessionInputDeps {
   /** Session-scope ctx handed to claim.submit transactions. */
   actx: Context
+  /** Hold an ordinary message for review or supply its reviewed projection. */
+  reviewPrompt?: (attempt: SubmitAttempt) => string | { hold: true } | undefined
   /** Snapshot the Session facts before asynchronous command arbitration. */
   submissionState?: () => MessageSubmissionState
   /** Notify one ordinary message attempt before reference serialization. */
@@ -719,6 +721,12 @@ export class SessionInputShell implements SessionInput {
     draft: string,
     mode: InputSubmitMode,
   ): void {
+    const reviewed = this.deps.reviewPrompt?.(attempt)
+    if (typeof reviewed === 'object') {
+      this.applySinkOutcome(attempt, { kind: 'error' })
+      return
+    }
+    if (reviewed !== undefined) draft = reviewed
     this.notifySubmission(attempt.submission)
     const { occurrences, quotes, attachmentIds } = attempt
     const inputTriggers = this.deps.inputTriggers?.()

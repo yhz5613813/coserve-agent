@@ -151,8 +151,7 @@ function reading(first: string, second: string | null): Pick<PillContent, 'label
     label: (
       <>
         {first}
-        <span className={css.sep} aria-hidden>·</span>
-        {second}
+        <span className={css.secondary}><span className={css.sep} aria-hidden>·</span>{second}</span>
       </>
     ),
     text: `${first} · ${second}`,

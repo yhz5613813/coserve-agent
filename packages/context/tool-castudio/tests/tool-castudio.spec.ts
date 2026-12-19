@@ -55,6 +55,7 @@ class FakeCAStudio {
   commandStatus = 200
   commandBody: unknown = { ok: true, state: VIEWPORT_STATE }
   requests: RecordedRequest[] = []
+  kernelStates = ['ready']
   files: { path: string }[] = []
   target = { id: 'p--plate', partId: 'part1', slug: 'plate', name: 'Plate', revision: null, dirty: false, draftWindows: [] as string[] }
 
@@ -80,7 +81,9 @@ class FakeCAStudio {
         // The tool names the CAD instance in the query string; routing only looks at the path.
         const pathname = (req.url ?? '').split('?')[0] ?? ''
         if (pathname === '/api/projects/p/target') return json(200, this.target)
+        if (pathname === '/api/projects/p/parts/hub/reference') return json(200, { formats: ['hub.step'] })
         if (pathname === '/api/optimizations/driver') return json(200, { available: true })
+        if (pathname === '/api/projects/p--plate/parametric') return json(200, { kernel: { state: this.kernelStates.shift() } })
         if (pathname === '/api/projects/p--plate/files') return json(200, this.files)
         if (pathname === '/api/projects/p--plate/parameters') return json(200, { hash: 'params' })
         if (pathname.startsWith('/api/projects/p--plate/')) return json(200, { id: 'run1' })
@@ -166,10 +169,48 @@ async function scopedPart(initialDirty = false) {
   const call = (args: Record<string, unknown>) => executeModelToolFixture(ctx, {
     agent, name: 'cad_part', callId: ToolCallId('part-call'), arguments: args, signal: SIGNAL,
   })
-  return { fake, call }
+  return { fake, call, session }
 }
 
 describe('cad_part selected target', () => {
+  it('keeps the analysis turn read-only until either kind of constraint is confirmed', async () => {
+    const { fake, call, session } = await scopedPart()
+    cadScopes.get(session)!.reviewing = true
+    for (const args of [{action:'publish',run:'r'}, {action:'insert_cell',candidate:'x=1'}, {action:'save_assembly',payload:'{}'}]) {
+      expect((await call(args)).isError).toBe(true)
+    }
+    expect(fake.requests.every(r=>r.method==='GET')).toBe(true)
+    await call({ action:'inspect', stepPath:'part.step' })
+    expect(fake.requests.at(-1)?.url).toMatch(/cad-inspections$/)
+  })
+  it('inspects only mentioned publications and keeps writes on the selected target', async () => {
+    const { fake, call, session } = await scopedPart()
+    const references = [{ part: 'hub', partId: 'h', revision: 'v1' }, { part: 'shaft', partId: 's', revision: null }]
+    cadScopes.set(session, { project: 'p', target: fake.target, references })
+    expect((await call({ action: 'reference', reference: 'h', stepPath: 'hub.step' })).isError).toBe(false)
+    expect(fake.requests.at(-1)?.url).toBe('/api/projects/p/parts/hub/reference?partId=h&revision=v1&path=hub.step')
+    for (const reference of ['s', 'unknown']) expect((await call({ action: 'reference', reference })).isError).toBe(true)
+    expect((await call({ action: 'publish', reference: 'h', run: 'r' })).isError).toBe(true)
+    expect(fake.requests).toHaveLength(1)
+    await call({ action: 'save_assembly', etag: 'e', payload: '{"version":1,"components":[]}' })
+    expect(fake.requests.at(-1)?.body).toMatchObject({ references, partId: 'part1', baseRevision: null })
+    await call({ action: 'restore_assembly', etag: 'e', restoreRevision: 'saved' })
+    expect(fake.requests.at(-1)).toMatchObject({ method: 'PUT', url: '/api/projects/p--plate/assembly', body: { restoreRevision: 'saved', etag: 'e' } })
+  })
+  it('only clears withdrawn offsets and blocks publishing stale measurements', async () => {
+    const {fake,call,session}=await scopedPart()
+    const row='顶部 · Y 偏移 12 mm ±0.1 mm'
+    const scope=cadScopes.get(session)!
+    scope.confirmed=[]
+    Object.assign(fake.target,{relationVersion:1,relations:{step:{anchors:[],offsets:[{toleranceSource:row}]}}})
+    const clear={action:'relations',payload:JSON.stringify({mode:'step',version:1,anchors:[],offsets:[]})}
+    expect((await call(clear)).isError).toBe(true)
+    scope.withdrawn=[row]
+    expect((await call({action:'publish_parametric'})).isError).toBe(true)
+    expect((await call(clear)).isError).toBe(false)
+    expect(fake.requests.at(-1)?.body).toMatchObject({mode:'step',version:1,relations:{offsets:[]}})
+  })
+
   it('pins the live relation set on both publication paths and assembly edits', async () => {
     const { fake, call } = await scopedPart()
     Object.assign(fake.target, { relationVersion: 3, relations: { step: { offsets: [] } } })
@@ -217,7 +258,16 @@ describe('cad_part selected target', () => {
   it('uses the fresh draft state after a previously dirty window expires', async () => {
     const { fake, call } = await scopedPart(true)
     expect((await call({ action: 'start' })).isError).toBe(false)
-    expect(fake.requests.at(-1)?.url).toBe('/api/projects/p--plate/parametric/start')
+    expect(fake.requests.at(-2)?.url).toBe('/api/projects/p--plate/parametric/start')
+  })
+
+  it('waits for the kernel without replaying start and surfaces terminal failure', async () => {
+    const { fake, call } = await scopedPart()
+    fake.kernelStates = ['starting', 'ready', 'failed']
+    expect((await call({ action: 'start' })).isError).toBe(false)
+    expect(fake.requests.filter(r => r.method === 'POST')).toHaveLength(1)
+    expect((await call({ action: 'start' })).isError).toBe(true)
+    expect(fake.kernelStates).toEqual([])
   })
 
   it('never supplies a fabricated editor confirmation or overwrite token', async () => {
@@ -258,6 +308,17 @@ describe('cad_part selected target', () => {
     expect(fake.requests.map(r => r.method)).toEqual(['GET'])
   })
 
+  it('passes a local parameter edit to the pinned build without a full replacement candidate', async () => {
+    const { fake, call, session } = await scopedPart()
+    const target = Object.assign(fake.target, { revision: 'rev', primarySource: 'plate.py' })
+    cadScopes.set(session, { project: 'p', target })
+    const parameterEdit = { revision: 'rev', line: 8, name: 'R', from: 5, to: 6 }
+    const result = await call({ action: 'build', expectedSource: 'old', parameterEdit: JSON.stringify(parameterEdit) })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    expect(fake.requests.at(-1)).toMatchObject({ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'plate.py', expectedSource: 'old', parameterEdit, baseRevision: 'rev' } })
+  })
+
   it('builds the only existing entry before first publication with saved source and parameters', async () => {
     const { fake, call } = await scopedPart()
     fake.files = [{ path: 'PLATE.py' }, { path: 'builds/old/other.py' }]
@@ -287,11 +348,23 @@ describe('cad_part selected target', () => {
     expect(fake.requests.every(r => r.method === 'GET')).toBe(true)
   })
 
+  it('keeps section stations, surface normals and callout evidence tied to the inspected candidate', async () => {
+    const { fake, call } = await scopedPart()
+    const checks = [
+      { kind: 'section', origin: [-1, 0, 3], direction: [1, 0, 0], depths: [1, 3, 6, 9], evidence: 'view A-A' },
+      { kind: 'normal_angle', a: 8, origin: [1, 1, 0], direction: [0, 0, 1], normal: [1, 0, 1], target: 0 },
+      { kind: 'plane_distance', a: 2, b: 4, annotation: '5 +0.1/0', evidence: 'sheet 2 B4', toleranceSource: 'callout' },
+    ]
+    await call({ action: 'inspect', run: 'r', stepPath: 'out/solid.step', sourceHash: 'a'.repeat(64), checks: JSON.stringify(checks) })
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/cad-inspections',
+      body: { source: { build: 'r', path: 'out/solid.step' }, expected_source_hash: 'a'.repeat(64), checks } })
+  })
+
   it('publishes a relative STEP without forwarding overwrite confirmation', async () => {
     const { fake, call } = await scopedPart()
-    await call({ action: 'publish', run: 'r', primaryModel: 'out/plate.step', payload: '{"confirmFiles":"x"}' })
+    await call({ action: 'publish', run: 'r', primaryModel: 'out/plate.step', inspectionRun: 'review', payload: '{"confirmFiles":"x"}' })
     expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/builds/r/publish',
-      body: { partId: 'part1', baseRevision: null, primaryModel: 'out/plate.step' } })
+      body: { partId: 'part1', baseRevision: null, primaryModel: 'out/plate.step', inspectionRun: 'review' } })
   })
 
   it('routes editor, simulation and assembly commands to the selected part', async () => {
@@ -299,6 +372,7 @@ describe('cad_part selected target', () => {
     await call({ action: 'template', template: 'plate' })
     await call({ action: 'start' })
     await call({ action: 'insert_cell', candidate: 'x=1' })
+    await call({ action: 'edit_cell', cell: 'Ax7k', candidate: 'x=2' })
     await call({ action: 'run_cells' })
     await call({ action: 'thermal_inspect', source: 'a.step', payload: '{"units":"mm"}' })
     await call({ action: 'structural_start', source: 'a.step', payload: '{"case":{}}' })
@@ -307,10 +381,11 @@ describe('cad_part selected target', () => {
       ['POST', '/api/projects/p--plate/parametric/template', { template: 'plate' }],
       ['POST', '/api/projects/p--plate/parametric/start', {}],
       ['POST', '/api/projects/p--plate/parametric/agent/cells/insert', { after: 'end', code: 'x=1', run: false }],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/edit', { cell: 'Ax7k', code: 'x=2', run: false }],
       ['POST', '/api/projects/p--plate/parametric/agent/cells/run', {}],
       ['POST', '/api/projects/p--plate/thermal/inspections', { source: 'a.step', units: 'mm' }],
       ['POST', '/api/projects/p--plate/structural', { source: 'a.step', analysis: 'solid_static', case: {} }],
-      ['PUT', '/api/projects/p--plate/assembly', { etag: 'old', assembly: { version: 1, components: [] } }],
+      ['PUT', '/api/projects/p--plate/assembly', { partId: 'part1', baseRevision: null, references: [], etag: 'old', assembly: { version: 1, components: [] } }],
     ])
   })
 })
@@ -334,6 +409,26 @@ describe('cad_workbench state and project selection', () => {
       'GET /api/dsh/viewports',
       'GET /api/projects/project-a/viewport/state?client=main',
     ])
+  })
+
+  it('shows selected STEP face measurements and candidate source in the workbench', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cadFace = { index: 0, hint: { region: '缺口', radiusMm: 4.5, source: 'part.py', line: 22, axis: [0, 0, 1] } }
+    const selection = { ...VIEWPORT_STATE.selection, cadFace }
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, selection } }
+    const result = await run(ctx, { action: 'state' })
+    expect(result.text).toContain('STEP face 0, "缺口", candidate "part.py":22, estimated radius 4.5 mm (verify in source), axis=[0,0,1]')
+  })
+
+  it('reads local parameters without relying on a single selected face', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const regionContext = { revision: 'rev', groups: [{ region: 'notch', line: 8, parameters: [{ name: 'R', value: 5, alsoUsedBy: ['base'] }] }] }
+    const selection = { ...VIEWPORT_STATE.selection, regionContext }
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, selection } }
+    const result = await run(ctx, { action: 'state' })
+    expect(result.text).toContain('"name":"R","value":5,"alsoUsedBy":["base"]')
   })
 
   it('lists at most 200 parts and counts the rest', async () => {

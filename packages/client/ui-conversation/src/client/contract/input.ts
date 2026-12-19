@@ -138,6 +138,23 @@ export interface InputTriggerController {
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /** Independent composer choices shown beneath the permission presets.
+     * @mode bail
+     */
+    'conversation/input-modes'(binding: SessionBinding): {
+      title: string
+      options: { id: string; label: string }[]
+      current: string
+      select(id: string): void
+    } | undefined
+    /**
+     * Review an ordinary message before resolving chips. Return { hold: true } to keep the draft,
+     * or replacement text preserving all captured chip and quote offsets.
+     * @param binding - submitting session.
+     * @param attempt - frozen draft and attachments.
+     * @mode bail
+     */
+    'conversation/review-prompt'(binding: SessionBinding, attempt: SubmitAttempt): string | { hold: true } | undefined
     /**
      * Claim a command token for the scoped input machine.
      * @param request - command claim and span.

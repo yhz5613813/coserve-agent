@@ -8,6 +8,18 @@ const first: CadResult = { kind: 'revision', request: 'one' }, second: CadResult
 const drawing = (version: number): CadDrawing => ({ part: { slug: 'default', name: 'PLATE' }, file: 'a.step', size: null, images: [], notes: [], loose: [], version })
 let room: CadDrawingRoom
 
+it('separates identical requests in different conversations', () => {
+  expect(drawingKey('root',{...first,cacheScope:'A'},false)).not.toBe(drawingKey('root',{...first,cacheScope:'B'},false))
+})
+it('releases the queue when a ready renderer stops responding', async () => {
+  room.draw('root',first,false)
+  const renderer = await frame()
+  renderer.say({type:'castudio:drawing-ready'})
+  await vi.advanceTimersByTimeAsync(90001)
+  expect(room.state.getSnapshot().rows[drawingKey('root', first, false)]).toEqual({error:'timeout'})
+  expect(renderer.element.isConnected).toBe(false)
+})
+
 beforeEach(() => { vi.useFakeTimers(); room = new CadDrawingRoom(async id => `${origin}/?project=${id}`) })
 afterEach(() => { room.dispose(); vi.useRealTimers() })
 

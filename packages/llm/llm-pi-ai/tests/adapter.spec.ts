@@ -113,21 +113,6 @@ beforeEach(() => {
 })
 
 describe('PiAiAdapter provider routing', () => {
-  it('blocks CAD drawing replay before attachment access and binds private vision to the configured port', async () => {
-    vi.stubEnv('COSERVE_CASTUDIO_URL', 'http://127.0.0.1:4317')
-    vi.stubEnv('COSERVE_VISION_ORIGIN', 'http://192.168.1.5:9000')
-    const route = (baseURL: string) => adapterOf({ openai: { baseURL } })
-    const cloud = route('https://api.openai.com/v1')
-    const messages = [createToolResultMessage({
-      callId: 'drawing' as never, content: [{ type: 'image', attachment: IMAGE_REF }], isError: false,
-    })]
-    await expect(cloud.stream({ provider: 'openai', model: 'gpt-4.1', messages })[Symbol.asyncIterator]().next())
-      .rejects.toThrow('No cloud fallback')
-    for (const url of ['http://192.168.1.5:9001', 'https://127.0.0.1.example.com', 'http://169.254.169.254'])
-      expect(() => route(url).assertLocalVision('openai', 'gpt-4.1')).toThrow('No cloud fallback')
-    for (const url of ['http://127.0.0.1:8080/v1', 'http://192.168.1.5:9000/v1'])
-      route(url).assertLocalVision('openai', 'gpt-4.1')
-  })
 
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])

@@ -31,6 +31,10 @@ export interface CadDrawing {
   revision?: string
   previous?: string
   changedFaces?: number
+  orientationReview?: string
+  projections?: Uint8Array[]
+  references?: { title: string; evidence?: { image: number; x: number; y: number; width?: number; height?: number } }[]
+  checks?: { title: string; actual: string; status: 'pass' | 'fail' | 'unknown'; evidence?: { image: number; x: number; y: number } }[]
 }
 /** A finished or failed drawing; an absent row is not drawn yet. */
 export type CadDrawingRow = { drawing: CadDrawing; error?: undefined } | { drawing?: undefined; error: string }
@@ -50,7 +54,7 @@ const IDLE_MS = 60_000
  * @returns the key of its row.
  */
 export function drawingKey(projectId: string, source: CadResult, dark: boolean): string {
-  return [projectId, source.kind, source.request, source.since ?? '', dark ? 'dark' : 'light'].join('|')
+  return JSON.stringify([source.cacheScope, projectId, source.kind, source.request, source.since, dark, source.requirements])
 }
 
 /** Own the hidden frame, its queue and the finished pictures. */
@@ -103,9 +107,10 @@ export class CadDrawingRoom {
     }
     const active = this.active = { id: ++this.sequence, job }
     try {
+      const url = new URL(await this.workspaceUrl(job.projectId))
+      if (this.active !== active) return
+      if (this.frame && this.frame.origin !== url.origin) this.close()
       if (this.frame === undefined) {
-        const url = new URL(await this.workspaceUrl(job.projectId))
-        if (this.active !== active) return
         url.searchParams.set('view', 'drawings')
         const element = document.createElement('iframe')
         element.src = url.href
@@ -123,8 +128,12 @@ export class CadDrawingRoom {
   private send(): void {
     if (this.frame === undefined || this.active === undefined) return
     const { id, job } = this.active
+    const {kind, request, since, requirements} = job.source
+    const source = {kind, request, since, requirements: requirements?.map(({partId,rows})=>({partId,rows}))}
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => { this.close(); this.finish({error:'timeout'}) }, 90_000)
     this.frame.element.contentWindow?.postMessage(
-      { type: 'castudio:draw', id, projectId: job.projectId, source: job.source, dark: job.dark }, this.frame.origin === 'null' ? '*' : this.frame.origin)
+      { type: 'castudio:draw', id, projectId: job.projectId, source, dark: job.dark }, this.frame.origin === 'null' ? '*' : this.frame.origin)
   }
 
   private readonly receive = (event: MessageEvent): void => {

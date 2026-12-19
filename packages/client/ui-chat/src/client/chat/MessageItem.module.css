@@ -1,3 +1,8 @@
+/* Automatic startup details remain in the trajectory rather than the conversation. */
+[data-conversation-content] .startupContext {
+  display: none;
+}
+
 /* User messages align their bubble and action row to the right. */
 
 .userRow {

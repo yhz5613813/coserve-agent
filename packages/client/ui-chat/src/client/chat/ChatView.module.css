@@ -29,7 +29,7 @@
   overflow-y: auto;
   /* Sides = composer clearance + 16px: on narrow viewports the transcript
      stays exactly 32px narrower than the input card (the shared width rule). */
-  padding: 16px calc(var(--dsh-composer-side-clearance) + 16px);
+  padding: 20px calc(var(--dsh-composer-side-clearance) + 16px) 14px;
   /* Inline-size query container: wide markdown tables size their breakout
      against this box's content width (100cqw in AssistantMarkdown's
      md-table-wide rule) — the CSS stand-in for deepsuite chat's JS-measured
@@ -92,13 +92,6 @@
   --dsh-chat-flow-gap: 12px;
 }
 
-/* With room for it, everything but the user's own messages is indented past the assistant's mark. */
-@container (min-width: 620px) {
-  :is(.column, :global([data-slot="conversation.chat.flow"])) > :is(.flowItem, [data-chat-group-key], .running):not([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]) {
-    padding-left: 38px;
-  }
-}
-
 /* Settled-flow identity boundary. It is neutral until it becomes the natural
    measurement/mount unit for a virtualizer without changing the column gap. */
 .flowItem {
@@ -142,7 +135,7 @@
 .flowItem[data-chat-flow-kind="turn-process"],
 :is(.column, :global([data-slot="conversation.chat.flow"])) > [data-chat-flow-kind="turn-process"]:not(:empty, :has(> [data-slot="conversation.chat.node"]:empty)) + :not([hidden]):not(.flowItem:is(:empty, :has(> [data-slot="conversation.chat.node"]:empty))):not(.running):not(:has(> [data-slot="conversation.chat.node"] > [data-chat-steering-batch])),
 :is(.column, :global([data-slot="conversation.chat.flow"])) > [data-chat-flow-kind="turn-process"] + :not([hidden]):not(.flowItem:is(:empty, :has(> [data-slot="conversation.chat.node"]:empty))):not(.running):not([data-submission-echo], [data-pending-steering]):not(:has(> [data-slot="conversation.chat.node"] > [data-chat-steering-batch])) {
-  --dsh-chat-flow-gap: 16px;
+  --dsh-chat-flow-gap: 12px;
 }
 
 /* Tail slot: the running status and a completed Turn's actions row both take
@@ -254,7 +247,7 @@
   left: 0;
   right: 0;
   height: 0.5px;
-  background: color-mix(in srgb, var(--dsw-alias-border-l1) 75%, var(--dsw-alias-border-l2));
+  background: linear-gradient(to right, var(--dsw-alias-border-l2), transparent 70%);
   opacity: 0;
   pointer-events: none;
 }
@@ -273,19 +266,6 @@
   gap: 6px;
   margin-top: 4px;
   height: calc(28px + var(--dsh-content-font-delta, 0px));
-}
-
-.runningMark {
-  display: inline-flex;
-}
-
-@container (min-width: 620px) {
-  .runningMark {
-    justify-content: center;
-    width: 28px;
-    margin-left: -38px;
-    margin-right: 4px;
-  }
 }
 
 .runningText {

@@ -49,6 +49,7 @@ beforeEach(() => {
 afterEach(async () => {
   await closeMockServers()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   rmSync(testHome, { recursive: true, force: true })
 })
@@ -535,9 +536,11 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(JSON.stringify(body)).not.toContain('file-api-partial')
   })
 
-  it('refuses cloud image requests with COSERVE_HOME alone before reading attachments', async () => {
-    vi.stubEnv('COSERVE_CASTUDIO_URL', undefined)
-    const attachments = attachmentStoreOf(ref => Promise.resolve(requestImage(ref)))
+  it('accepts CAD images for the selected cloud endpoint and propagates image read failures', async () => {
+    vi.stubEnv('COSERVE_CASTUDIO_URL', 'http://127.0.0.1:4317')
+    const attachments = attachmentStoreOf(async () => { throw new Error('drawing unavailable') })
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
     const adapter = adapterOf({
       baseURL: 'https://deepseek.invalid',
       models: [{ id: 'deepseek-v4-flash-vision-exp', inputModalities: ['text', 'image'] }],
@@ -547,8 +550,9 @@ describe('DeepSeekAdapter against a mock server', () => {
       provider: 'deepseek-official',
       model: 'deepseek-v4-flash-vision-exp',
       messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'image', attachment: imageRef }] })],
-    }))).rejects.toThrow('No cloud fallback')
-    expect(attachments.readImageRequest).not.toHaveBeenCalled()
+    }))).rejects.toThrow()
+    expect(attachments.readImageRequest).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('falls back after the configured Files API deadline without aborting the model request', async () => {

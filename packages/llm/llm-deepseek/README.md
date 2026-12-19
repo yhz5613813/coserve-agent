@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-For CAD vision the adapter verifies the selected connection before preparing images or uploading files. A public API endpoint cannot receive drawings.
+CAD images use the selected model, including cloud providers. Confirm that drawings may be shared with that service before sending them.
 
 Provide the shared DeepSeek Messages transport, request configuration, and model capabilities. Compose [API-key](../llm-deepseek-api-key/README.md) or [account](../llm-deepseek-account/README.md) plugins for authentication, model discovery, and provider registration. Valid settings changes affect subsequent calls while in-flight calls retain their configuration. This package can run beside the [pi-ai adapter](../llm-pi-ai/README.md).
 

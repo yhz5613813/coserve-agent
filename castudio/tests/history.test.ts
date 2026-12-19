@@ -24,7 +24,11 @@ test('feature history follows saved source rather than live edits or STEP face o
     const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/plate' },
       new Map([['plate.step', Buffer.from('step')]]), null);
     await fs.writeFile(file, 'draft');
-    const { nodes } = await f.history.features(f.id, revision.id);
+    const { nodes, models, parameterLinks } = await f.history.features(f.id, revision.id);
+    assert.equal(parameterLinks[0].value, 20);
+    assert.deepEqual(parameterLinks[0].features, [{ name: 'ears (add)', line: 4 }]);
+    assert.equal(models[0].path, 'plate.step');
+    assert.match(models[0].hash, /^[a-f0-9]{64}$/);
     assert.deepEqual(nodes[0].parameters, ['WIDTH = 20']);
     assert.deepEqual(nodes[1], { source: 'plate.py', line: 4, kind: 'feature', name: 'ears (add)', inputs: ['WIDTH'], parameters: [], constraints: ['x = ±WIDTH/2'] });
   } finally { await f.cleanup(); }

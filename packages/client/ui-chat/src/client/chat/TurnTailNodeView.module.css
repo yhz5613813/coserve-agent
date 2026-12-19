@@ -4,6 +4,44 @@
   gap: 16px;
 }
 
+/* Keep CAD output in the turn flow. Leave image geometry and annotation
+   placement to the result renderer, including its narrow-column layout. */
+.root:has([data-cad-result]) {
+  gap: 8px;
+}
+
+.root [data-cad-result] {
+  margin-top: 0;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.root [data-cad-result] > p {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.root [data-cad-result] > div {
+  border-radius: var(--dsw-radius-md);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+.root [data-cad-result] > div > :is(ul, p, [role="status"]) {
+  gap: 4px 12px;
+  padding: 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.root [data-cad-result] footer {
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+}
+
+.root [data-cad-result] footer button {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
 .actions {
   /* With tail content, this adds to the root gap; without it, the Chat flow's
      preceding-item offset supplies the other 16px. */

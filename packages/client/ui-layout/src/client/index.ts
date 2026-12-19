@@ -110,7 +110,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * Mounted for narrow drawers and collapsed macOS desktop sidebars. macOS
      * traffic lights sit before it outside native fullscreen; browser controls
      * start at the frame edge.
-     * OCCUPIED by ui-sidebar's reopen/New Session controls.
+     * OCCUPIED by ui-sidebar's reopen control.
      *
      * While the seat is mounted the frame publishes
      * `--dsh-frame-leading-clearance` (the inline inset the seat's band
@@ -119,6 +119,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * the lights or the controls.
      */
     'shell.leading': { kind: 'single'; scope: 'root' }
+    /** Sidebar action rendered in the conversation title row, including on the welcome page. */
+    'shell.newSession': { kind: 'single'; scope: 'root' }
   }
 }
 
@@ -129,6 +131,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Sidebar owner share: live column state from the frame's concession solve. */
 export interface SidebarOwnerProps {
+  /** Management tools expand inside the sidebar without replacing the conversation. */
+  inlinePanel?: { id: import('./service.ts').MainPanelId; content: import('react').ReactNode; close: () => void }
+  cad?: boolean
   /** True when closed; a drawer is hidden, while other browser columns retain a rail. */
   collapsed: boolean
   /** Rendered sidebar width in px; a hidden drawer retains its expanded width. */

@@ -59,7 +59,9 @@ kind: "package-reference"
 
 ### 每次调用做什么
 
-一个工具 `cad_workbench`，带 `action` 判别字段：
+`cad_part` 用 `action: reference` 读取各个提及的零件，`reference` 填其 `partId`。传入已发布的 `stepPath` 可测量固定修订的 STEP。用 `assembly` 读取当前目标，再将返回的 `etag` 和完整文档交给 `save_assembly`。新增实例需要引用中的零件标识、稳定 ID、修订和已发布路径。用 `assembly_history` 列出目标快照，再用 `restore_assembly` 传入 `restoreRevision` 和当前 `etag`，可单独恢复装配。
+
+`cad_workbench` 支持以下操作：
 
 - `state` 读取工作台的实时视口状态：工作区标签、模型文件或演示几何体及加载状态、最多 200 个零件（含 id/名称/可见性）、选择、显示选项和相机。面向模型的文本逐行列出每个零件（`"名称" (id …)`，隐藏的标 `[hidden]`，超过 200 个时多一行 `…and N more`），使模型能为 `select`、`select_face`、`visible` 指定零件；其他动作只回报零件数量。
 - `snapshot` 让服务把视口渲染为 PNG，写入项目 `artifacts/viewport/` 目录（服务仅保留最新 10 张），返回路径、尺寸与字节数；渲染结果会提示模型用 `Read` 工具打开绝对路径。

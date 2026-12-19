@@ -6,6 +6,11 @@
   flex: none;
 }
 
+@container (min-width: 370px) {
+  .trigger > span { display: none; }
+  .trigger::after { content: attr(aria-label); }
+}
+
 .trigger {
   display: inline-flex;
   align-items: center;

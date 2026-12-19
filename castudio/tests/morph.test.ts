@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { morphStarts } from '../src/scene/morph.js';
+import { BoxGeometry } from 'three';
+import { enclosedVolume, morphStarts } from '../src/scene/morph.js';
+
+test('enclosed volume tells added from removed material, indexed or not and away from the origin', () => {
+  const box = new BoxGeometry(2, 3, 4).translate(50, -20, 7), flat = box.toNonIndexed();
+  assert.ok(Math.abs(enclosedVolume({ positions: box.getAttribute('position').array, index: box.index!.array }) - 24) < 1e-2);
+  assert.ok(Math.abs(enclosedVolume({ positions: flat.getAttribute('position').array, index: null }) - 24) < 1e-2);
+});
 
 const quad = (x: number, z: number) => [0, 0, z, x, 0, z, x, 1, z, 0, 1, z];
 const index = [0, 1, 2, 0, 2, 3];

@@ -21,7 +21,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
-  FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
+  FishLogo, IconAppsAddOutlineRegular, IconChevronDownOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular, IconPinFillRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast,
   Tooltip, useModalLayer, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -57,6 +57,7 @@ function localBuildVersion(): string | undefined {
 
 type PanelRowProps =
   Pick<SidebarPanelMetadata, 'id' | 'label'>
+  & { inlinePanel: PropsRuntime<'sidebar'>['inlinePanel'] }
   & Pick<SidebarSectionOwnerProps, 'wide'>
   & Pick<PropsRuntime<'sidebar'>, 'usePanelInfo'>
   & Pick<InjectFace<SidebarRootInjected>, 'selectPanel' | 'trackEntryClick' | 'setPinned'>
@@ -71,18 +72,23 @@ function officialEntry(id: string): 'plugin' | 'cron' | undefined {
 
 /** Each panel row subscribes only to its own selection state. */
 function PanelRow({
-  id, label, wide, unpinLabel, unpinTooltip, canUnpin, usePanelInfo, selectPanel, setPinned, trackEntryClick, renderFactorySlot,
+  id, label, wide, inlinePanel, unpinLabel, unpinTooltip, canUnpin, usePanelInfo, selectPanel, setPinned, trackEntryClick, renderFactorySlot,
 }: PanelRowProps) {
-  const active = usePanelInfo(info => info.activePanelId === id)
+  const current = usePanelInfo(info => info.activePanelId === id)
+  const expandable = id === 'schedules'
+  const active = expandable ? inlinePanel?.id === id && wide : current
   return (
+    <>
     <div className={clsx(css.panelEntry, wide && css.panelEntryWide, active && css.panelEntryActive)}>
       <Tooltip label={label} delayMs={500} disabled={wide}>
         <button
           type="button"
           className={css.panelRow}
           aria-label={label}
-          aria-current={active ? 'page' : undefined}
+          aria-current={!expandable && active ? 'page' : undefined}
+          aria-expanded={expandable ? active : undefined}
           onClick={() => {
+            if (active && inlinePanel?.id === id) { inlinePanel.close(); return }
             const entry = officialEntry(id)
             if (entry !== undefined) trackEntryClick({ menu_name: entry, position: 'sidebar' })
             selectPanel(id)
@@ -96,6 +102,7 @@ function PanelRow({
               {label}
             </span>
           )}
+          {wide && expandable && <IconChevronDownOutlineRegular className={css.disclosure} size={14} />}
         </button>
       </Tooltip>
       {wide && canUnpin && <Tooltip label={unpinTooltip} side="bottom" align="end" delayMs={500} portal>
@@ -110,6 +117,8 @@ function PanelRow({
         </button>
       </Tooltip>}
     </div>
+    {active && inlinePanel?.id === id && <div className={css.inlinePanel} data-sidebar-management={id}>{inlinePanel.content}</div>}
+    </>
   )
 }
 
@@ -143,12 +152,10 @@ function PanelMoreMenu({ wide, label, entries, onOpen, onPinnedChange, trackEntr
   )
 }
 
-/**
- * Render the sidebar column shell.
- * @param props - composed slot props (runtime share + injected callbacks, contract/slots.ts).
- * @returns the sidebar element tree.
- */
+
+/** Render the sidebar column shell. */
 export function SidebarRoot({
+  inlinePanel,
   collapsed,
   width,
   drawer,
@@ -198,7 +205,7 @@ export function SidebarRoot({
   }
   // A right-side bubble would sit inside the Windows caption drag strip;
   // below the caption keeps it over application content.
-  const captionTooltipSide = windowsTitlebar ? 'bottom' : 'right'
+  const captionTooltipSide = windowsTitlebar || drawer ? 'bottom' : 'right'
   // Freeze the content at its expanded width while it fades out (collapsed
   // && wide): the sliding column then clips it instead of reflowing it. The
   // rail layout (.collapsed styles) only applies once the fade settles.
@@ -327,6 +334,7 @@ export function SidebarRoot({
           traffic lights and keeps the toggle at the sidebar's top-right. */}
       {darwinDesktop && <div className={css.topStrip} data-window-drag>{toggle}</div>}
       <div className={css.logoRow} data-window-drag>
+        {!darwinDesktop && toggle}
         {/* Expanded, the brand doubles as a New Session shortcut while the
             access snapshot allows `session/create` — except on
             macOS, where it stays part of the logo row's window-drag surface
@@ -367,7 +375,6 @@ export function SidebarRoot({
               </button>
             )
         })()}
-        {!darwinDesktop && toggle}
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
@@ -401,15 +408,16 @@ export function SidebarRoot({
         >
           {panels.length > 0 && (
             <nav className={css.panelList} aria-label={t('panels.label')}>
-              {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (
+              {panels.filter(({ id }) => id === FIXED_PANEL_ID || id === inlinePanel?.id || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (
                 <PanelRow
+                  inlinePanel={inlinePanel}
                   key={id}
                   id={id}
                   label={label}
                   wide={wide}
                   unpinLabel={t('panels.unpin', { name: label })}
                   unpinTooltip={t('panels.unpinTooltip')}
-                  canUnpin={hasEntryActions && id !== FIXED_PANEL_ID}
+                  canUnpin={hasEntryActions && id !== FIXED_PANEL_ID && !unpinned.includes(id)}
                   setPinned={setPinned}
                   usePanelInfo={usePanelInfo}
                   selectPanel={selectPanel}

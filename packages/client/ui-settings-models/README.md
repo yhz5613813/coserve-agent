@@ -71,7 +71,7 @@ Empty pi-ai capacity fields display `1M` for the context window and `128K` for m
 
 ### First-run dialogs
 
-The DeepSeek step projects first-run readiness from the same joined snapshot. ANY provider the user can already reach ends it without rendering; only a user with none is asked for the official DeepSeek key. Configure later completes only this coordinator pass, and an absent adapter, inactive route, failed join, read-only deployment, or unusable capability completes the step without rendering — Models remains the diagnostic surface.
+The DeepSeek step projects first-run readiness from the same joined snapshot. ANY provider the user can already reach ends it without rendering; otherwise the dialog offers DeepSeek and the available OpenAI and Anthropic protocols. For a custom API, enter its base URL and choose or add models. New model IDs inherit advertised context limits and input types unless explicitly configured. If the endpoint omits input types, discovery sends a synthetic red image with a 16-token output limit. No generated text is needed to discover the context window. Missing limits inherit the provider default. Configure later completes only this coordinator pass, and an absent adapter, inactive route, failed join, read-only deployment, or unusable capability completes the step without rendering — Models remains the diagnostic surface.
 
 ### Extension slots
 

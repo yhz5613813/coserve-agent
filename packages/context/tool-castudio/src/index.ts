@@ -17,6 +17,7 @@
  * @module @deepseek-ai/dsh-tool-castudio
  */
 
+import { setTimeout as delay } from 'node:timers/promises'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -25,6 +26,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
   cadScopes,
+  describeCadFace,
+  describeRegion,
   parseCAStudioViewportState,
   parseCAStudioViewports,
   resolveCAStudioOrigin,
@@ -34,6 +37,9 @@ import type {
   CAStudioViewportMesh,
   CAStudioViewportState,
 } from '@deepseek-ai/dsh-castudio-context'
+
+import { confirmedCheck } from './confirmed.ts'
+import { isDeepStrictEqual } from 'node:util'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'tool-castudio'
@@ -63,6 +69,9 @@ const DEFAULT_STATE_TIMEOUT_MS = 3_000
 
 /** Default bound for one viewport command; above the service's own 10-second answer window. */
 const DEFAULT_COMMAND_TIMEOUT_MS = 12_000
+
+/** Cold marimo startup and full graph runs can exceed a viewport command. */
+const DEFAULT_NOTEBOOK_TIMEOUT_MS = 180_000
 
 /** Delivery compression alone may take five minutes before the server hashes the archive. */
 const DEFAULT_OPTIMIZATION_TIMEOUT_MS = 330_000
@@ -270,6 +279,7 @@ interface ProjectedPart {
 }
 
 interface ProjectedSelection {
+  face?: string
   meshId: string
   name: string
 }
@@ -458,6 +468,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
       typeof mesh.id === 'string' && typeof mesh.name === 'string',
   )
   const hidden = meshes.filter(mesh => mesh.visible === false).length
+  const face = [describeCadFace(state.selection?.cadFace), describeRegion(state.selection?.regionContext)].filter(Boolean).join(' · ')
   const selection = state.selection
   const options = state.options
   const camera = state.camera
@@ -482,6 +493,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
       : {
         meshId: typeof selection.meshId === 'string' ? selection.meshId : '',
         name: typeof selection.name === 'string' ? selection.name : '',
+        ...(face ? { face } : {}),
       },
     options: {
       edges: options.edges === true,
@@ -539,7 +551,7 @@ function renderText(
     `Model: ${subject} — ${status}`,
     `Meshes: ${state.totalParts} total, ${state.hiddenParts} hidden`,
     ...(action === 'state' ? renderPartRows(state) : []),
-    `Selection: ${selectionText}`,
+    `Selection: ${[selectionText, selection?.face].filter(Boolean).join(' · ')}`,
     `Options: ortho ${state.options.ortho ? 'on' : 'off'}, section ${state.options.section}%, explode ${state.options.explode}, mode ${state.options.mode}`,
   ]
   if (state.camera !== null) {
@@ -618,9 +630,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
     if (session && cadScopes.has(session) && exec.name === 'read_image') {
       const route = session.requestHeader()?.config ?? exec.agent?.options
-      const llm = ctx.get('llm')
-      if (!llm || !route?.provider || !route.model) return { kind: 'deny', reason: 'Cannot verify CAD vision route.' }
-      llm.assertLocalVision(route.provider, route.model)
+      if (!ctx.get('llm') || !route?.provider || !route.model) return { kind: 'deny', reason: 'No active CAD vision route.' }
     }
     if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question', 'skill', 'todo_write'].includes(exec.name))
       return { kind: 'deny', reason: 'CAD writes and commands require cad_part and the session’s selected part.' }
@@ -632,7 +642,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     parameters: {
       action: { type: 'string', required: true, enum: [
         'files', 'build', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
-        'publish_parametric', 'inspect', 'inspection', 'features', 'assembly', 'save_assembly', 'relations',
+        'publish_parametric', 'inspect', 'inspection', 'features', 'reference', 'assembly', 'assembly_history', 'save_assembly', 'restore_assembly', 'relations',
         'thermal_schema', 'thermal_inspect', 'thermal_inspection', 'thermal_surface', 'thermal_resolve', 'thermal_validate',
         'thermal', 'thermal_start', 'thermal_status', 'thermal_cancel', 'thermal_publish',
         'structural', 'structural_inspect', 'structural_start', 'structural_status', 'structural_cancel',
@@ -640,15 +650,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         'optimization_resume', 'optimization_delivery', 'optimization_deliveries',
       ] },
       source: { type: 'string', description: 'Python entry for build or target-relative STEP/STL for simulation.' },
+      reference: { type: 'string', description: 'For action reference only. Exact @ partId from this turn. Returns published paths and features at its recorded revision. Add stepPath to measure that STEP.' },
       primaryModel: { type: 'string', description: 'Exact relative STEP artifact path from build status.' },
+      inspectionRun: { type: 'string', description: 'For publish after local checks, use the inspection id for this exact build STEP. Every submitted check must pass. Omit for unchecked drafts only.' },
       template: { type: 'string', enum: ['blank', 'plate', 'cylinder'] },
       after: { type: 'string' }, name: { type: 'string' }, etag: { type: 'string' },
-      payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, then register the complete set before modelling: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Include drawing, page, view and datum or confirmed user request. Repeat constraints from different views. Never invent tolerance.' },
+      restoreRevision: { type: 'string', description: 'For restore_assembly only. Target snapshot ID from assembly_history. Read assembly for the current etag. Restores only assembly.json.' },
+      payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, register only confirmed independent offsets with explicit tolerance, retaining existing entries: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Use only user-confirmed measurements and datums. Never derive offsets from visual references. Merge evidence for the same offset across views. Never invent tolerance.' },
       stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
-      checks: { type: 'string', description: 'JSON array of {kind,a,b,target,tolerance,evidence,toleranceSource}. a,b are face numbers. diameter(a), axis_distance, axis_angle (degrees), gap (minimum), alignment (signed bbox centre b-a along axis x/y/z), profile (distance on ray from origin along direction, both xyz triples), tangent (normal angle in degrees at shared ray hit). Lengths mm. Include feature, view, page region and datum in evidence. Omit unknown targets or tolerances.' },
+      checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and requirement (exact numeric row), omit annotation and toleranceSource. Check bore_candidate, sweep_deg, location and axis before choosing a hole. Ambiguous geometry needs clarification. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
       expectedSource: { type: 'string' }, candidate: { type: 'string' },
+      parameterEdit: { type: 'string', description: 'For build instead of candidate: JSON {revision,line,name,from,to} from the selected region. Use the feature line, a verified unshared direct input and exact expectedSource. Changes this parameter for the entire operation, never one instance of an array. Inspect before publishing.' },
       run: { type: 'string', description: 'Run or inspection id. For optimization_start use the baseline thermal run id. For optimization status, cancellation, resume and deliveries use the task id.' },
-      cell: { type: 'string' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
+      cell: { type: 'string', description: 'For edit_cell use the id from cells. Edits and inserts save without executing. Call run_cells once after all edits.' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { result: { type: 'string', required: true } } },
@@ -657,6 +671,20 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     execute: async (args, exec) => {
       const session = exec.agent?.session
       const scope = session && cadScopes.get(session)
+      if (args.action === 'reference') {
+        const matches = scope?.references?.filter(r => r.partId === args.reference) ?? []
+        const pin = matches[0]
+        if (!scope || !pin?.revision || matches.some(r => r.revision !== pin.revision || r.part !== pin.part))
+          throw new Error('Mention one published revision of this part in the current message.')
+        const query = new URLSearchParams({ partId: pin.partId, revision: pin.revision })
+        if (args.stepPath) query.set('path', args.stepPath)
+        const route = '/api/projects/' + encodeURIComponent(scope.project) + '/parts/' + encodeURIComponent(pin.part) + '/reference?' + query
+        const response = await caStudioFetch(origin, route, { signal: exec.signal, timeoutMs: args.stepPath ? 125_000 : stateTimeoutMs })
+        const result = await response.text()
+        if (!response.ok) throw new Error(result)
+        return { result }
+      }
+      if (args.reference !== undefined) throw new Error('References are read only. Use action reference.')
       if (!session || !scope?.target) throw new Error('Select a CAD write target first.')
       const target = scope.target
       const binding = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(scope.project) + '/target?client=' + encodeURIComponent(String(session.id)), {
@@ -674,6 +702,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const baseline = { partId: target.partId, baseRevision: target.revision }
       const version = 'relationVersion' in live ? live.relationVersion : undefined
+      const plans = (live as { relations?: Record<string,{ offsets: unknown[]; anchors: unknown[] }> }).relations
+      const withdrawn = (item:unknown) => scope.withdrawn?.includes((item as {toleranceSource:string}).toleranceSource)
+      const publishMode = ['publish','publish_parametric'].includes(args.action) ? 'step'
+        : ['save_assembly','restore_assembly'].includes(args.action) ? 'assembly' : undefined
+      if (publishMode && plans?.[publishMode]?.offsets.some(withdrawn))
+        throw new Error('旧偏移已撤销。请先通过 relations 同步最新确认清单，再发布。')
       const relationPin = version === undefined ? undefined : { sessionId: String(session.id), version }
       let base = '/api/projects/' + encodeURIComponent(target.id) + '/'
       let route: string
@@ -694,10 +728,25 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           if (!args.payload) return { result: JSON.stringify({ version, ...('relations' in live ? live.relations as object : {}) }) }
           const plan = settings()
           if (plan.version !== version) throw new Error('Read the latest relations and retain existing constraints.')
+          if (scope.confirmed) {
+            const mode = plan.mode === 'assembly' || plan.anchors[0]?.component !== undefined ? 'assembly' : 'step'
+            const prior = plans?.[mode]
+            if (!plan.offsets?.length && plan.mode!==mode) throw new Error('请显式指定需清空的 mode。')
+            const previous = prior?.offsets ?? []
+            const removed = previous.filter(a => !plan.offsets.some((b: unknown) => isDeepStrictEqual(a,b)))
+            if (removed.some(a => !withdrawn(a)))
+              throw new Error('只能移除已在当前零件确认撤销的偏移，请先核对清单。')
+            if (removed.length && !plan.changeReason) plan.changeReason = '已确认清单移除或替换对应要求'
+            if (prior && prior.anchors.some(a => !plan.anchors.some((b: unknown) => isDeepStrictEqual(a,b))
+              && plan.offsets.some((r: {a:string;b:string}) => [r.a,r.b].includes((a as {name:string}).name))))
+              throw new Error('请保留仍在使用的基准。')
+            plan.offsets = plan.offsets.map((entry: Record<string, unknown>) =>
+              previous.some(old => isDeepStrictEqual(old,entry)) ? entry : confirmedCheck(entry, scope.confirmed!, true))
+          }
           route = 'relations'
           body = {
             ...baseline, sessionId: String(session.id), version, changeReason: plan.changeReason,
-            relations: { anchors: plan.anchors, offsets: plan.offsets },
+            relations: { anchors: plan.anchors, offsets: plan.offsets }, mode: plan.mode,
           }
           break
         }
@@ -708,14 +757,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         case 'inspect':
           if (!args.stepPath || /^parts[\\/]/i.test(args.stepPath)) throw new Error('Choose a STEP inside the selected part.')
           route = 'cad-inspections'
-          body = { source: { path: args.stepPath, build: args.run }, expected_source_hash: args.sourceHash, checks: JSON.parse(args.checks ?? '[]') }
+          const checks = JSON.parse(args.checks ?? '[]')
+          const rows = scope.reviewing ? [] : scope.confirmed
+          body = { source: { path: args.stepPath, build: args.run }, expected_source_hash: args.sourceHash,
+            checks: rows ? checks.map((c: Record<string, unknown>) => confirmedCheck(c, rows)) : checks }
           break
         case 'inspection':
           if (!args.run || !/^[a-f0-9-]{36}$/i.test(args.run)) throw new Error('Invalid inspection id')
           route = 'cad-inspections/' + args.run
           break
         case 'build': {
-          if (!args.candidate?.trim()) throw new Error('Provide the complete candidate source.')
+          const parameterEdit = args.parameterEdit === undefined ? undefined : JSON.parse(args.parameterEdit)
+          if (args.parameterEdit !== undefined) {
+            if (!target.revision || !target.primarySource || parameterEdit?.revision !== target.revision || args.candidate !== undefined)
+              throw new Error('Use a current published feature and omit candidate for a parameter edit.')
+          } else if (!args.candidate?.trim()) throw new Error('Provide the complete candidate source.')
           let source = target.primarySource
           let creating = false
           if (!source) {
@@ -745,7 +801,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           route = 'builds'
           body = {
             ...baseline, expectedParameters: hash, source,
-            expectedSource: args.expectedSource ?? null, candidate: args.candidate, engine: args.engine,
+            expectedSource: args.expectedSource ?? null, candidate: args.candidate, parameterEdit, engine: args.engine,
           }
           break
         }
@@ -757,7 +813,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               && (!/\.(step|stp)$/i.test(args.primaryModel) || /[\\:]|(^|\/)\.{0,2}(\/|$)/.test(args.primaryModel)))
               throw new Error('Use a relative STEP artifact path.')
             route += '/publish'
-            body = { ...baseline, primaryModel: args.primaryModel, relationPin }
+            body = { ...baseline, primaryModel: args.primaryModel, relationPin, inspectionRun: args.inspectionRun }
           }
           break
         case 'template':
@@ -777,17 +833,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         case 'edit_cell':
           if (!args.cell || !args.candidate) throw new Error('Cell and candidate required')
           route = 'parametric/agent/cells/edit'
-          body = { id: args.cell, code: args.candidate }
+          body = { cell: args.cell, code: args.candidate, run: false }
           break
         case 'publish_parametric':
           route = 'parametric/publish'
           body = { ...baseline, requestId: String(exec.callId), relationPin }
           break
         case 'assembly': route = 'assembly'; break
+        case 'assembly_history': route = 'history'; break
+        case 'restore_assembly':
+          if (!args.etag || !args.restoreRevision) throw new Error('Read assembly and provide etag and restoreRevision.')
+          route = 'assembly'
+          body = { ...baseline, etag: args.etag, restoreRevision: args.restoreRevision, relationPin, references: [] }
+          break
         case 'save_assembly':
           if (!args.etag || !args.payload) throw new Error('Read assembly first and provide etag and payload.')
           route = 'assembly'
-          body = { etag: args.etag, assembly: settings(), relationPin }
+          body = { ...baseline, etag: args.etag, assembly: settings(), relationPin, references: scope.references ?? [] }
           break
         case 'thermal_schema': base = '/api/'; route = 'thermal/schema'; break
         case 'thermal':
@@ -841,13 +903,33 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           break
         default: throw new Error('Unsupported CAD operation')
       }
-      const response = await caStudioFetch(origin, base + route, {
-        method: args.action === 'save_assembly' ? 'PUT' : body ? 'POST' : 'GET', body, signal: exec.signal,
-        timeoutMs: args.action === 'optimization_delivery' || args.action === 'optimization_start'
-          ? config.commandTimeoutMs ?? DEFAULT_OPTIMIZATION_TIMEOUT_MS : commandTimeoutMs,
-      })
-      const result = await response.text()
-      if (!response.ok) throw new Error(result)
+      if (scope.reviewing && body && args.action !== 'inspect')
+        throw new Error('约束分析阶段仅可读取和检查模型。请等待用户确认数值或参考关系后再修改。')
+      const notebook = route === 'parametric/start' || route.startsWith('parametric/agent/cells')
+      const timeoutMs = config.commandTimeoutMs ?? (notebook ? DEFAULT_NOTEBOOK_TIMEOUT_MS
+        : args.action === 'optimization_delivery' || args.action === 'optimization_start'
+          ? DEFAULT_OPTIMIZATION_TIMEOUT_MS : commandTimeoutMs)
+      const deadline = Date.now() + timeoutMs
+      const request = async (path: string, payload?: unknown) => {
+        const response = await caStudioFetch(origin, base + path, {
+          method: path === 'assembly' && payload ? 'PUT' : payload ? 'POST' : 'GET',
+          body: payload, signal: exec.signal, timeoutMs: Math.max(1, deadline - Date.now()),
+        })
+        const text = await response.text()
+        if (!response.ok) throw new Error(text)
+        return text
+      }
+      const result = await request(route, body)
+      // HTTP readiness precedes kernel readiness. Poll status only, never replay a write.
+      if (args.action === 'start') {
+        for (;;) {
+          const status = JSON.parse(await request('parametric'))
+          if (status.kernel?.state === 'failed') throw new Error(status.kernel.error || 'Notebook kernel failed')
+          if (status.kernel?.state !== 'starting') break
+          if (Date.now() >= deadline) throw new Error('Notebook kernel still starting. Check parametric before retrying.')
+          await delay(Math.min(500, deadline - Date.now()), undefined, { signal: exec.signal })
+        }
+      }
       return { result }
     },
   }))
@@ -997,6 +1079,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
                     additionalProperties: false,
                     properties: {
                       meshId: { type: 'string', required: true },
+                      face: { type: 'string' },
                       name: { type: 'string', required: true },
                     },
                   },

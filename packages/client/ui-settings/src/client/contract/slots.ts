@@ -11,6 +11,15 @@
 
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** @mode emit */
+    'settings/open-section'(id: string): void
+    /** @mode emit */
+    'settings/leave-section'(id: string): void
+  }
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Optional sidebar account launcher; opens the shell-owned settings panel. */

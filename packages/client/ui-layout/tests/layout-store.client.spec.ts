@@ -16,6 +16,8 @@ describe('createLayoutStore', () => {
         sidebar: 280,
         viewportWidth: 1920,
         narrowExpanded: false,
+        cad: false,
+        cadWidth: null,
         rightbar: null,
         rightbarShown: false,
         rightbarTrack: false,
@@ -292,7 +294,18 @@ describe('right panel instant geometry', () => {
 })
 
 describe('drawer navigation', () => {
-  it.each(['plugins' as MainPanelId, null])('closes the narrow drawer on navigation to %s', (panel) => {
+  it.each(['schedules'])('opens %s inside the CAD drawer without switching the main panel', id => {
+    const { store, actions } = createLayoutStore().create()
+    actions.openRightbar(true, false, true)
+    actions.selectPanel(id as MainPanelId)
+    expect(store.getSnapshot().layoutInfo).toMatchObject({ narrowExpanded: true, sidebarPanel: id })
+    expect(store.getSnapshot().panelInfo.activePanelId).toBeNull()
+    actions.closeSidebarPanel()
+    expect(store.getSnapshot().layoutInfo.sidebarPanel).toBeUndefined()
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true)
+  })
+
+  it.each(['other' as MainPanelId, null])('closes the narrow drawer on navigation to %s', (panel) => {
     const { store, actions } = createLayoutStore().create()
     actions.setViewportWidth(390)
     actions.toggleSidebar()

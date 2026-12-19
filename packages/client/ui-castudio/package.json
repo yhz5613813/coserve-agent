@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-castudio",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "CAD workspace alongside the native DSH conversation and harness",
   "type": "module",
   "main": "lib/index.js",

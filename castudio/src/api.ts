@@ -44,8 +44,8 @@ export type ExportFormat = 'glb' | 'stl' | 'obj' | 'step';
 export type CatiaFormat = 'CATPart' | 'CATProduct';
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const api = {
-  nativeStatus: (id:string,path:string) => request<{freecad:boolean;catia:boolean}>(`api/projects/${id}/native-export?path=${encodeURIComponent(path)}`),
-  nativeExport: (id:string,path:string,format:'FCStd'|'CATPart') => request<{path:string;name:string}>(`api/projects/${id}/native-export`,json('POST',{path,format})),
+  nativeStatus: (id:string,path:string) => request<{freecad:boolean;catia:boolean;catiaKind?:string}>(`api/projects/${id}/native-export?path=${encodeURIComponent(path)}`),
+  nativeExport: (id:string,path:string,format:'FCStd'|'CATPart',catiaKind?:string) => request<{path:string;name:string}>(`api/projects/${id}/native-export`,json('POST',{path,format,catiaKind})),
   plugins: () => request<Plugin[]>('api/plugins'),
   install: (source: string) => request<Plugin>('api/plugins', json('POST', { source })),
   enable: (id: string, enabled: boolean) => request<Plugin>(`api/plugins/${id}`, json('PATCH', { enabled })),

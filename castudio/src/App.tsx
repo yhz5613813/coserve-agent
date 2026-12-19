@@ -5,7 +5,7 @@ import type { CSSProperties } from 'react';
 import { ParametricPanel } from './components/ParametricPanel';
 import { StructuralPanel } from './components/StructuralPanel';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Box, Camera, Check, ChevronDown, Circle, CircleCheck, Code2, Columns2, FileCode2, FilePlus2, FolderOpen, Grid2X2, History, Layers3, LoaderCircle, Maximize, MessageSquare, MoreHorizontal, MousePointer2, Package, PanelRight, Play, Plus, Save, ScanLine, Scissors, Sparkles, Spline, Square, Terminal, Workflow, X } from 'lucide-react';
+import { Box, Camera, Check, ChevronDown, Circle, CircleCheck, Code2, Columns2, FileCode2, FilePlus2, FolderOpen, Grid2X2, History, Layers3, LoaderCircle, Maximize, MessageSquare, MoreHorizontal, MousePointer2, Package, PanelRight, Play, Plus, Save, ScanLine, Scissors, Scan, Sparkles, Spline, Square, Terminal, Workflow, X } from 'lucide-react';
 import type { Artifact, BuildRun, Part, Plugin, Project, StudioEvent } from '../shared/types';
 import { api, request as apiRequest } from './api';
 import { Viewport, type ViewMemory, type ViewportHandle } from './components/Viewport';
@@ -31,10 +31,12 @@ import { ChangePill } from './components/ChangePill';
 import { PinnedComparison } from './components/PinnedComparison';
 import { HistoryDialog } from './components/HistoryDialog';
 import { SelectionProperties } from './components/SelectionProperties';
+import { FacePins, unlinkPin, type PinLink } from './components/FacePins';
 import { SourceEditor } from './components/SourceEditor';
 import { Dialog, PluginDialog } from './components/Dialogs';
 import type { MeshInfo, Selection, ViewOptions } from './scene/renderer';
-import { StageContext } from './components/Stage';
+import { StageCard, StageContext } from './components/Stage';
+import { FeatureReplay } from './components/FeatureReplay';
 import type { Rebuild } from './components/ParameterControls';
 import { FilePanel, fileLabel, uploadNotice, uploadOpenPath } from './components/FilePanel';
 import { ExportMenu } from './components/ExportMenu';
@@ -59,10 +61,19 @@ export default function App() {
   const latest = useRef(0);
   const [pinned, setPinned] = useState<{ request: Open; name: string; url?: string; file?: string; version?: number; before?: { url: string; name: string; version: number } }>();
   const [opened, setOpened] = useState<Open>();
-  const [embeddedTheme, setEmbeddedTheme] =useState<'light' | 'dark'>(embedding.theme === 'dark' ? 'dark' : 'light');
+  const [preference, setPreference] = useState(() => localStorage.getItem('castudio.appearance') ?? 'system');
+  const [embeddedTheme, setEmbeddedTheme] = useState<'light' | 'dark'>(embedding.theme === 'dark' ? 'dark' : 'light');
+  useEffect(() => {
+    if (embedding.enabled) return;
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setEmbeddedTheme(preference === 'dark' || (preference === 'system' && media.matches) ? 'dark' : 'light');
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [preference, embedding.enabled]);
   const [hostTheme, setHostTheme] = useState<Record<string, string>>({});
   const viewportAppearance = {
-    background: hostTheme['--embed-surface'] ?? (embeddedTheme === 'dark' ? '#1f2123' : '#f3f4f2'),
+    background: hostTheme['--embed-surface'] ?? (embeddedTheme === 'dark' ? '#18181a' : '#f5f5f5'),
     dark: embeddedTheme === 'dark',
   };
   useEffect(() => {
@@ -76,7 +87,17 @@ export default function App() {
         setHostTheme(readHostTheme(event.data.tokens));
       }
       // The host's session turn is the only agent run under DSH; while it runs, sources are read-only here.
-      if (event.data?.type === 'castudio:busy' && typeof event.data.busy === 'boolean') setBusy(event.data.busy);
+      if (event.data.type === 'castudio:unlink-pin' && viewKey && typeof event.data.pinId === 'string')
+        unlinkPin(viewKey, event.data.pinId);
+      if (event.data?.type === 'castudio:busy' && typeof event.data.busy === 'boolean' && event.data.sessionId === embedding.client) {
+        setBusy(event.data.busy);
+        const next = new Map<string, {rows:string[];reviewId?:string}>();
+        if (Array.isArray(event.data.constraints)) for (const item of event.data.constraints) {
+          if (item?.projectId === embedding.projectId && typeof item.partId === 'string' && Array.isArray(item.rows)
+            && item.rows.every((row: unknown) => typeof row === 'string')) next.set(item.partId, {rows:item.rows,reviewId:typeof item.reviewId==='string'?item.reviewId:undefined});
+        }
+        setConfirmedRows(next);
+      }
       if (event.data.type === 'castudio:open' && event.data.sessionId === embedding.client && event.data.page === page
         && Number.isSafeInteger(event.data.seq) && event.data.seq > latest.current) {
         latest.current = event.data.seq;
@@ -97,7 +118,12 @@ export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState<Workspace>('model');
   const analysis = workspaceMode === 'thermal' || workspaceMode === 'structural';
   const [visited, setVisited] = useState<Workspace[]>(['model']);
-  const [layout, setLayout] = useState(initialLayout);
+  const viewKey = embedding.client && embedding.projectId ? JSON.stringify(['cad-view-v1', embedding.projectId, embedding.client]) : null;
+  const [savedView] = useState<{
+    partId?: string; path?: string; card: boolean; sections: Sections; options: ViewOptions;
+    stance?: import('./scene/renderer').Stance; selection?: Selection['review'];
+  } | null>(() => viewKey ? JSON.parse(sessionStorage.getItem(viewKey) ?? 'null') : null);
+  const [layout, setLayout] = useState({ ...initialLayout, card: savedView?.card ?? true });
   const stage = useRef<HTMLElement>(null), [room, setRoom] = useState<StageRoom>('wide');
   useLayoutEffect(() => {
     const resized = new ResizeObserver(([entry]) => setRoom(stageRoom(entry.contentRect.width)));
@@ -112,34 +138,51 @@ export default function App() {
   /** 结构 and 热 open inside the studio card, 参数程序 in the left drawer; the model stays on screen in every mode. */
   const openWorkspace = (mode: Workspace) => {
     setWorkspaceMode(mode); setVisited(old => old.includes(mode) ? old : [...old, mode]);
-    if (mode === 'structural' || mode === 'thermal') { setComparison(false); setLayout(old => ({ card: true, drawer: room === 'narrow' ? null : old.drawer })); }
+    if (mode === 'structural' || mode === 'thermal') { setSections({ tree: false, features: false, parameters: false, history: false, analysis: true }); setComparison(false); setLayout(old => ({ card: true, drawer: room === 'narrow' ? null : old.drawer })); }
   };
   // `rootProject` is the CAD project (one per DSH workspace); `project` is the part being worked on, the root itself for `default`.
   const [rootProject, setRootProject] = useState<Project | null>(null), [parts, setParts] = useState<Part[]>([]);
   const [projects, setProjects] = useState<Project[]>([]), [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<Artifact[]>([]), [busy, setBusy] = useState(false);
+  const [confirmedRows, setConfirmedRows] = useState(new Map<string, {rows:string[];reviewId?:string}>());
   const [asset, setAsset] = useState<Artifact | null>(null), [reference, setReference] = useState<(Artifact & { revision?: string; revisionLabel?: string }) | null>(null), [comparison, setComparison] = useState(false);
   const [preview, setPreview] = useState<PreviewState | null>(null), [pendingReview, setPendingReview] = useState<ReviewNote | null>(null), [reviewRevision, setReviewRevision] = useState(0);
   const [scenePackage, setScenePackage] = useState<PackageInfo | null>(null);
-  /** The assembly panel shows beside the viewer while assembly.json is open, until dismissed. */
-  const [assemblyOpen, setAssemblyOpen] = useState(true);
+  const [boundPart, setBoundPart] = useState<string>();
+  useEffect(() => {
+    setBoundPart(undefined);
+    if (!rootProject || !embedding.client) return;
+    const controller = new AbortController();
+    const url = `api/projects/${rootProject.id}/target?selection=1&client=${encodeURIComponent(embedding.client)}`;
+    void apiRequest<{ partId: string } | null>(url, { signal: controller.signal }).then(binding => {
+      if (!controller.signal.aborted) setBoundPart(binding?.partId);
+    }, error => { if (!controller.signal.aborted) notify(error.message); });
+    return () => controller.abort();
+  }, [rootProject?.id, project?.id, embedding.client, busy]);
   /** Reloads the root's part list (with statuses); set by the root event stream. */
   const refreshParts = useRef<() => void>(() => {});
   const requestedPreview = useRef<{ projectId: string; path: string } | null>(null);
   /** A model to show once the part switch it waits for has reset the page. */
   const pendingOpen = useRef<{ projectId: string; path: string } | null>(null);
-  const openProject = (next: Project) => { setProject(next); setRootProject(next); setParts([]); };
+  const openProject = (next: Project) => {
+    // The host may deliver this session's confirmed rows before the initial project fetch resolves.
+    if (!embedding.enabled || next.id !== embedding.projectId) setConfirmedRows(new Map());
+    setProject(next); setRootProject(next); setParts([]);
+  };
   const partRecord = (root: Project, part: Part): Project => part.slug === 'default' ? root : { ...root, partId: part.partId, id: part.id, name: part.name, parentId: root.id, slug: part.slug };
   const currentPart: ViewportPart = project?.slug ? { slug: project.slug, name: project.name } : { slug: 'default', name: parts[0]?.name ?? '默认零件' };
-  const [meshes, setMeshes] = useState<MeshInfo[]>([]), [selection, setSelection] = useState<Selection | null>(null), [options, setOptions] = useState(initialOptions);
+  const [meshes, setMeshes] = useState<MeshInfo[]>([]), [picked, setSelection] = useState<Selection | null>(null), [options, setOptions] = useState<ViewOptions>({ ...initialOptions, ...savedView?.options, mode: 'component' });
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const refreshPlugins = useCallback(async () => setPlugins(await api.plugins()), []);
   const [dialog, updateDialog] = useState<'plugins' | 'new' | 'projects' | 'resources' | 'history' | 'scene' | 'reviews' | 'builds' | 'structural' | 'parametric' | 'thermal' | 'measurements' | null>(null), [newName, setNewName] = useState(''), [toast, setToast] = useState('');
   const [geometryTab, setGeometryTab] = useState<'cad' | 'mesh'>('cad');
-  const [layer, setLayer] = useState<HTMLDivElement | null>(null), [cards, setCards] = useState<HTMLDivElement | null>(null), [values, setValues] = useState<HTMLDivElement | null>(null);
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null), [cards, setCards] = useState<HTMLDivElement | null>(null), [dockedCards, setDockedCards] = useState<HTMLDivElement | null>(null),[values, setValues] = useState<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<HTMLSpanElement | null>(null);
   const [quality, setQuality] = useState<StepQuality>('standard');
-  const [sections, setSections] = useState<Sections>({ tree: true, parameters: false, features: false, analysis: false, history: false });
+  const pinLink = useRef<PinLink>(null);
+  const [pinSlot, setPinSlot] = useState<HTMLDivElement | null>(null);
+  const [treeRequest, setTreeRequest] = useState(0);
+  const [sections, setSections] = useState<Sections>(savedView?.sections ?? { tree: true, parameters: false, features: false, analysis: false, history: false });
   const viewMemory = useRef<ViewMemory>({ parts: new Map() }), cardBody = useRef<HTMLDivElement>(null);
   /** Card scroll position each part was left at. */
   const cardScroll = useRef(new Map<string, number>());
@@ -150,6 +193,7 @@ export default function App() {
     changePanel(panel === 'source' ? 'editor' : panel, true);
   };
   /** What an Agent or the user is rebuilding now, and the last finished rebuild for a short while. */
+  const [replay, setReplay] = useState<{ id: string; names: string[]; first: boolean; hashes: string[] }>();
   const [liveBuild, setLiveBuild] = useState<BuildRun | null>(null), [doneBuild, setDoneBuild] = useState<BuildRun | null>(null), [operation, setOperation] = useState('');
   const liveRef = useRef<BuildRun | null>(null); liveRef.current = liveBuild;
   const [linkedSource, setLinkedSource] = useState<{ model: string; source: string; hash?: string } | null>(null);
@@ -157,9 +201,11 @@ export default function App() {
   const sourceLoad = useRef(0);
   const sourceScope = useRef<{ partId?: string; baseRevision: string | null } | undefined>(undefined);
   const draftKey = (part: Project) => JSON.stringify(['castudio-draft', embedding.client, part.partId]);
-  const view = useRef<ViewportHandle>(null), referenceView = useRef<ViewportHandle>(null), upload = useRef<HTMLInputElement>(null);
+  const view = useRef<ViewportHandle>(null), upload = useRef<HTMLInputElement>(null);
   const currentProject = useRef<string>(''), assetRef = useRef<Artifact | null>(null); assetRef.current = asset;
   const projectEpoch = useRef(0), fileRequest = useRef(0), appliedFileRequest = useRef(0);
+  const [hint, setHint] = useState<{ picked: Selection; enriched: Selection }>();
+  const selection = hint && hint.picked === picked ? hint.enriched : picked;
   const viewportLive = useRef<{ workspace: Workspace; modelPath: string | null; demo: boolean; preview: PreviewState | null; previewCurrent: boolean; meshes: MeshInfo[]; selection: Selection | null; options: ViewOptions; part?: ViewportPart }>({ workspace: 'model', modelPath: null, demo: false, preview: null, previewCurrent: false, meshes: [], selection: null, options: initialOptions });
   const handledViewportCommands = useRef<Set<string>>(new Set()), viewportCommandQueue = useRef<Promise<void>>(Promise.resolve());
   const notify = (text: string) => setToast(text);
@@ -175,7 +221,7 @@ export default function App() {
     if (!selection || !asset || !project) return;
     const part = parts.find(row => row.id === project.id);
     if (!embedding.enabled) { notify('请在桌面工作区中使用设计对话。'); return; }
-    postWorkspaceMessage('castudio:selection', { selection: { ...selection, file: asset.path, isDemo: false,
+    postWorkspaceMessage('castudio:selection', { selection: { ...selection, pinId: selection.cadFace ? pinLink.current?.ensure() : undefined, file: asset.path, isDemo: false,
       part: currentPart.slug, partId: project.partId, revision: part?.formats?.includes(asset.path) ? part.currentRevision : null,
       identity: preview?.identity } });
   };
@@ -216,7 +262,14 @@ export default function App() {
         if (embedding.enabled && !requested) throw new Error('未找到指定项目，请在桌面端重新选择项目。');
         const selected = requested || list[0] || await api.createProject('我的第一个设计');
         if (!live) return;
+        const previous = savedView?.partId && (await api.parts(selected.id)).find(p => p.partId === savedView.partId);
+        if (!live) return;
         openProject(selected); setProjects(list.length ? list : [selected]);
+        if (previous && !latest.current) {
+          setProject(partRecord(selected, previous));
+          if (savedView?.path) pendingOpen.current = { projectId: previous.id, path: savedView.path };
+          if (savedView?.stance) viewMemory.current.restored = { part: previous.id, stance: savedView.stance };
+        }
         await refreshGlobal();
       } catch (e) { if (live) { const message = (e as Error).message; setProjectError(message); notify(message); } }
     })();
@@ -323,6 +376,7 @@ export default function App() {
         setProject(partRecord(rootProject, row));
       } else if (file) { assetRef.current = file; setAsset(file); }
       openWorkspace('model');
+      setRequested(undefined);
       setOpened(req);
     };
     void show().catch(error => { if (active()) acknowledge(req, error.message); })
@@ -330,7 +384,7 @@ export default function App() {
     return () => { live = false; };
   }, [requested, rootProject, project]);
   useEffect(() => {
-    if (!opened || currentPart.slug !== (opened.part ?? 'default') || (opened.path && opened.path !== asset?.path)) return;
+    if (!opened || opened.projectId !== rootProject?.id || currentPart.slug !== (opened.part ?? 'default') || (opened.path && opened.path !== asset?.path)) return;
     acknowledge(opened);
     setOpened(undefined);
   }, [opened, currentPart.slug, asset?.path]);
@@ -419,6 +473,12 @@ export default function App() {
   useLayoutEffect(() => {
     if (!project) return;
     projectEpoch.current++;
+    setRecord(undefined); setPinned(undefined); setPendingDiscard(null); updateDialog(null); setHint(undefined); setToast('');
+    setOpened(old => old?.projectId === (project.parentId ?? project.id) && (old.part ?? 'default') === (project.slug ?? 'default') ? old : undefined);
+    if (embedding.enabled) {
+      const origin = document.referrer ? new URL(document.referrer).origin : 'null';
+      window.parent.postMessage({ type: 'castudio:part-changed', projectId: project.parentId ?? project.id }, origin === 'null' ? '*' : origin);
+    }
     setFiles([]); setMeshes([]); setScenePackage(null); setStructuralSource(''); requestedPreview.current = null;
     if (pendingOpen.current?.projectId === project.id) { requestedPreview.current = pendingOpen.current; pendingOpen.current = null; }
     const id = project.id; localStorage.setItem('pi-studio-project', project.parentId ?? id); currentProject.current = id; setPendingReview(null); setPreview(null); setLiveBuild(null); setDoneBuild(null); setOperation(''); setComparison(false); setAsset(null); assetRef.current = null; setReference(null); setSelection(null); setSourcePath(''); setSourceText(''); setSavedText('');
@@ -434,9 +494,16 @@ export default function App() {
     // Under DSH the host reports busy only when it changes, so a part switch must keep the last value.
     if (!embedding.nativeHarness) setBusy(false);
     let live = true, operationTimer: ReturnType<typeof setTimeout>;
+    setReplay(undefined);
+    let replayed = '';
     const showBuild = (run: BuildRun) => {
+      if (run.state !== 'succeeded') setReplay(undefined);
+      else if (run.featurePreview && replayed !== run.id && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        replayed = run.id;
+        setReplay({ id: run.id, names: run.featurePreview, first: !view.current?.engine()?.size(), hashes: run.artifacts.map(file => file.hash) });
+      }
       // A published build stays the running change until its model is on screen; the file event may come later.
-      if (run.publishedRevision && liveRef.current?.id === run.id) setDoneBuild(run);
+      if (run.publishedRevision || ['failed', 'interrupted', 'cancelled'].includes(run.state)) setDoneBuild(run);
       if (run.state === 'cancelled' || run.state === 'failed' || run.state === 'interrupted' || run.publishedRevision) setLiveBuild(old => old?.id === run.id ? null : old);
       else { setDoneBuild(null); setLiveBuild(run); }
     };
@@ -446,7 +513,9 @@ export default function App() {
     events.onmessage = event => {
       if (!live) return; const payload = JSON.parse(event.data) as StudioEvent, data = payload.data;
       if (['annotations_changed', 'artifacts_changed', 'history_changed'].includes(payload.type)) setReviewRevision(n => n + 1);
-      if (payload.type === 'artifacts_changed' && typeof data.open === 'string') { requestedPreview.current = { projectId: id, path: data.open };
+      if (payload.type === 'artifacts_changed' && typeof data.open === 'string' && (!data.client || data.client === embedding.client)) {
+        requestedPreview.current = { projectId: id, path: data.open };
+        if (data.open === 'assembly.json') setComparison(false);
         // The new version replaces the model in place, so an analysis or a drawer the user has open stays open.
         if (liveRef.current?.state === 'succeeded') { setDoneBuild(liveRef.current); setLiveBuild(null); }
       }
@@ -487,8 +556,36 @@ export default function App() {
   useEffect(() => { if (openSourceFile && sourceText === savedText) void loadSource(openSourceFile, false); }, [openSourceFile?.modified]);
   const setOption = <K extends keyof ViewOptions>(key: K, value: ViewOptions[K]) => setOptions(old => ({ ...old, [key]: value }));
   const isAssembly = asset?.path === 'assembly.json', hasAssembly = files.some(f => f.path === 'assembly.json');
+  const revealSelection = () => {
+    if (!selection) return;
+    setLayout(old => ({ ...old, card: true, drawer: room === 'narrow' ? null : old.drawer }));
+    setSections(old => (selection.cadFace || selection.feature) && !isAssembly ? { ...old, features: true } : { ...old, tree: true });
+    setTreeRequest(n => n + 1);
+  };
+  useEffect(() => {
+    if (!selection) return;
+    if (!analysis && !layout.drawer && !sections.parameters && !sections.analysis && !sections.history && !comparison && !pinned) revealSelection();
+    if (selection.cadFace) setOptions(old => old.mode === 'face' ? old : { ...old, mode: 'face' });
+  }, [picked]);
   const modelUrl = asset && project ? isAssembly ? `${api.assemblyUrl(project.id)}?v=${asset.modified}` : `${api.fileUrl(project.id, asset.path)}&v=${asset.modified}` : undefined;
-  useEffect(() => { if (isAssembly) setAssemblyOpen(true); }, [isAssembly]);
+  const restoreSelection = useRef(savedView?.selection);
+  useEffect(() => {
+    if (!viewKey || !project || !asset || preview?.status !== 'ready' || preview.url !== modelUrl || comparison || pinned) return;
+    const engine = view.current?.engine();
+    if (!engine) return;
+    const anchor = restoreSelection.current;
+    restoreSelection.current = undefined;
+    if (anchor && savedView && savedView.partId === project.partId && savedView.path === asset.path && anchor.sourceHash === preview.identity?.sourceHash)
+      engine.locateReview({ ...anchor, file: asset.path });
+    const save = () => {
+      sessionStorage.setItem(viewKey, JSON.stringify({ partId: project.partId, path: asset.path, card: layout.card,
+        sections, options, stance: engine.stance(), selection: selection?.review }));
+    };
+    save();
+    engine.controls.addEventListener('end', save);
+    window.addEventListener('pagehide', save);
+    return () => { engine.controls.removeEventListener('end', save); window.removeEventListener('pagehide', save); };
+  }, [viewKey, project, asset, preview, modelUrl, comparison, pinned, layout.card, sections, options, selection]);
   // Two models share the canvas while comparing, so the studio card folds and comes back afterwards.
   useEffect(() => {
     if (!comparison || !layout.card) return;
@@ -496,13 +593,7 @@ export default function App() {
     return () => setLayout(old => ({ ...old, card: true }));
   }, [comparison]);
   /** Both models of a comparison share one camera, so their sizes compare directly. */
-  const linkViews = () => {
-    const left = view.current?.engine(), right = referenceView.current?.engine();
-    if (!left || !right) return;
-    left.onMove = () => right.look(left); right.onMove = () => left.look(right);
-    left.fit();
-  };
-  useEffect(() => () => { const left = view.current?.engine(); if (left) left.onMove = undefined; }, [comparison]);
+  const compareUrl = reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined;
   /** 对比: against the chosen reference, otherwise the version before the current one. */
   const compare = async () => {
     if (comparison) { setComparison(false); return; }
@@ -523,7 +614,7 @@ export default function App() {
     const id = project.id;
     try {
       if (!hasAssembly) { const current = await api.assembly(id); if (!current.exists) await api.saveAssembly(id, current.etag, { version: 1, components: [] }); }
-      setAssemblyOpen(true); setComparison(false); openWorkspace('model'); showPreview(id, 'assembly.json');
+      setComparison(false); openWorkspace('model'); showPreview(id, 'assembly.json');
       setLayout(old => ({ ...old, card: true }));
     } catch (e) { notify((e as Error).message); }
   };
@@ -534,7 +625,7 @@ export default function App() {
   };
   // Every page after 模型 acts on this model; simulations take it as their STEP/STL input when it is one (or has one beside it).
   const model = currentModel(asset, files);
-  const modelSource = model && { path: model.path, name: model.name, origin: modelOrigin(model.path, files.map(f => f.path)) };
+  const modelSource = model && { path: model.path, name: model.name, origin: modelOrigin(model.path, files.map(f => f.path), parts.find(p => p.partId === project?.partId)) };
   /** 让 Agent 转为参数化: asks for the current model rewritten as the part's parametric notebook. */
   const convertModel = () => {
     if (!modelSource) return '';
@@ -639,7 +730,15 @@ export default function App() {
   const replaced = !!drawer && (room === 'narrow' || room === 'medium' && drawer === 'parametric'), cardOpen = layout.card && !replaced;
   const closeDrawer = () => { if (workspaceMode === 'parametric') openWorkspace('model'); setLayout(old => ({ ...old, drawer: null })); };
   // Keep the model centred in the area the cards leave free.
-  useEffect(() => { const frame = requestAnimationFrame(() => view.current?.refresh()); return () => cancelAnimationFrame(frame); }, [cardOpen, drawer, comparison, room]);
+  useEffect(() => { const frame = requestAnimationFrame(() => view.current?.refresh()); return () => cancelAnimationFrame(frame); }, [cardOpen, drawer, comparison, room, analysis]);
+  // Analysis cards beside the model change height with their state and result.
+  useEffect(() => {
+    if (!analysis || !cards) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const resized = new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(() => view.current?.refresh(), 120); });
+    resized.observe(cards);
+    return () => { clearTimeout(timer); resized.disconnect(); };
+  }, [analysis, cards]);
   // As a sheet below the model the card covers more or less of it whenever a section opens or closes.
   const card = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -737,20 +836,28 @@ export default function App() {
   };
   const visibleMeshes = meshes.filter(m => m.visible).length, isStep = /\.(step|stp)$/i.test(asset?.name ?? '');
   const setVisible = (ids: string[], visible: boolean) => { const affected = new Set(ids); ids.forEach(id => view.current?.visible(id, visible)); setMeshes(old => old.map(mesh => affected.has(mesh.id) ? { ...mesh, visible } : mesh)); };
-  const cardView = analysis ? workspaceMode : isAssembly && assemblyOpen ? 'assembly' : 'inspector';
-  const cardTitle = { structural: '结构仿真', thermal: '热分析', assembly: '组件位置', inspector: '设计工作室', model: '', parametric: '' }[cardView];
+  const cardTitle = isAssembly ? '总成' : '设计工作室';
+  const pinModel = isAssembly ? ['components', quality] : preview?.identity;
+  const pinKey = JSON.stringify(['face-pins', viewKey, project?.id, asset?.path, pinModel]);
   const size = meshes.length && asset ? view.current?.engine()?.size() : null;
   const loadingModel = !!asset && (preview?.url !== modelUrl || preview?.status === 'loading');
   const morphing = useMorphing();
   /** The change on its way to the screen: building, publishing, loading and then growing into shape. */
-  const changing = building || liveBuild ? (liveBuild ?? doneBuild)?.edits ?? [] : doneBuild && (loadingModel || morphing) ? doneBuild.edits ?? [] : undefined;
+  // The publication event can precede the file refresh. A ready preview of
+  // the previous file is not evidence that the new model is on screen.
+  const renderedHash = preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash.replace(/^sha256:/, '') : undefined;
+  const updating = doneBuild?.state === 'succeeded' && preview?.status !== 'error' &&
+    (loadingModel || morphing || !!replay || !doneBuild.artifacts.some(file => file.hash === renderedHash));
+  const changing = building || liveBuild ? (liveBuild ?? doneBuild)?.edits ?? [] : updating ? doneBuild.edits ?? [] : undefined;
   /** The change is shown on the model itself; the pill then only names the step. */
   const marked = !analysis && !comparison;
-  const progress = changing ? building || (liveBuild?.state === 'succeeded' ? '正在发布' : '正在重建')
+  useEffect(() => { if (!marked) setReplay(undefined); }, [marked, replay]);
+  const stopped = !liveBuild && doneBuild && ['failed', 'interrupted', 'cancelled'].includes(doneBuild.state) ? doneBuild : null;
+  const progress = changing ? building || (updating ? '正在更新模型' : liveBuild?.state === 'succeeded' ? '等待发布' : '正在重建')
     : operation ? operation === 'publish' ? '正在发布参数程序' : 'AI 正在编辑参数程序'
     : loadingModel && meshes.length ? '正在更新模型'
     : busy ? 'AI 正在处理' : '';
-  return <StageContext.Provider value={{ view, layer, cards, values, status }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
+  return <StageContext.Provider value={{ view, layer, cards: analysis && cardOpen && (room === 'narrow' || drawer) ? dockedCards : cards, values, status, meshes, selection: picked, onHint: setHint }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
     {record && <Dialog title={record.name + (record.result.kind === 'check' ? ' · 历史几何检查' : ' · 历史结构分析')}
       subtitle={record.result.job.createdAt + ' · ' + record.result.job.id}
       close={() => { acknowledge(record.request, undefined, true); setRecord(undefined); }}>
@@ -782,21 +889,33 @@ export default function App() {
 
     {!embedding.enabled && <header className="studio-appbar">
       <strong>CAStudio</strong>
+      <select aria-label="工作台主题" className="studio-appearance" value={preference} onChange={e => {
+        localStorage.setItem('castudio.appearance', e.target.value);
+        setPreference(e.target.value);
+      }}>
+        <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+      </select>
       <button className="button" onClick={() => setDialog('projects')} title="切换、新建或重命名项目"><FolderOpen/>{rootProject ? `项目 ${rootProject.name}` : '正在打开项目'}<ChevronDown/></button>
     </header>}
     <main ref={stage} className="studio-stage" aria-label="模型工作区" data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
-      <div className={`viewports ${comparison ? 'compare' : ''}`}>
+      {comparison && compareUrl && reference && modelUrl && asset ? <PinnedComparison key={JSON.stringify([compareUrl, modelUrl])}
+        before={{ url: compareUrl, name: reference.name, label: reference.revisionLabel ?? reference.name + ' · 参考' }}
+        after={{ url: modelUrl, name: asset.name, label: currentPart.name + ' · 当前' }}
+        options={options} appearance={viewportAppearance} workspace={{ view, quality, preview: setPreview, meshes: setMeshes, selection: setSelection }}/>
+      : <div className="viewports">
         <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
-        {comparison && <Viewport onPreview={state => { if (state.status === 'ready') linkViews(); }} appearance={viewportAppearance} key={`reference-${project?.id}-${reference?.revision || 'current'}-${reference?.path || ''}`} ref={referenceView} url={reference && project ? reference.revision ? api.revisionFileUrl(project.id, reference.revision, reference.path) : `${api.fileUrl(project.id, reference.path)}&v=${reference.modified}` : undefined} name={reference?.name} options={options} quality={quality} label={reference ? reference.revision ? `${currentPart.name} · ${reference.revisionLabel}` : `${reference.name} · 参考` : undefined}/>}
-      </div>
-      <div className="stage-layer" ref={setLayer}/>
+      </div>}
+      <div className="stage-layer" data-picking={options.mode === 'region' && !analysis || undefined} ref={setLayer}/>
+      {marked && project && replay && <FeatureReplay key={replay.id} project={project.id} run={replay.id} names={replay.names} first={replay.first} ready={!!renderedHash && replay.hashes.includes(renderedHash)}
+        appearance={viewportAppearance} options={options} published={!!doneBuild?.publishedRevision} finish={() => setReplay(undefined)}/>}
       <ChangeMarks key={project?.id} edits={changing} live={!!building || !!liveBuild} meshes={meshes} enabled={marked}/>
+      {marked && stopped && <StageCard title={stopped.source} tone={stopped.state === 'cancelled' ? 'info' : 'fail'}
+        badge={stopped.state === 'cancelled' ? '已取消' : '构建未完成'}><p>{stopped.error}</p></StageCard>}
 
       <div className="stage-side">
-        {rootProject && project ? <PartSwitcher parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly} onImport={() => upload.current?.click()}/>
+        {rootProject && project ? <PartSwitcher key={rootProject.id} projectId={rootProject.id} parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly} onImport={() => upload.current?.click()}/>
           : <p className="studio-note" role={projectError ? 'alert' : 'status'}>{projectError || '正在打开 CAD 工作区…'}</p>}
-        {selection && <SelectionProperties selection={selection} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false} quote={asset ? quoteSelection : undefined} close={() => view.current?.select(null)}/>}
-        <div className="stage-cards" ref={setCards}/>
+        <div className="stage-cards" data-covers={analysis ? 'hud' : undefined} ref={setCards}/>
       </div>
 
       {project && <aside className="studio-drawer" data-covers="left" data-view={drawer ?? undefined} hidden={!drawer} aria-label="文件与源码">
@@ -812,10 +931,12 @@ export default function App() {
 
       {project && <aside ref={card} className="studio-card" hidden={replaced} data-covers={cardOpen ? 'right' : undefined} data-open={cardOpen || undefined} aria-label={cardTitle}>
         <header>
-          {cardView !== 'inspector' && layout.card ? <button className="icon-button" aria-label="返回设计工作室" onClick={() => { if (analysis) openWorkspace('model'); else setAssemblyOpen(false); }}><ArrowLeft/></button>
-            : <button className="icon-button" aria-label={layout.card ? '收起设计工作室' : '展开设计工作室'} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>}
-          <strong>{cardOpen && cardView === 'inspector' ? <>{currentPart.name} · {cardTitle}</> : cardTitle}{cardOpen && cardView === 'inspector' && size && <small>{sizeText(size)}</small>}</strong>
-          <span className="card-status" ref={setStatus} hidden={!analysis}/>
+            <button className="icon-button" aria-label={layout.card ? '收起设计工作室' : '展开设计工作室'} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>
+          <strong title={size ? sizeText(size) : undefined}>{cardOpen ? currentPart.name : cardTitle}
+            {cardOpen && (boundPart && boundPart !== project.partId
+              ? <small className="reference-target" role="status" title="引用不会切换对话的修改目标">仅作对话参考</small>
+              : size && <small>{sizeText(size)}</small>)}</strong>
+          <span className="card-status" ref={setStatus} hidden={!analysis || cardOpen}/>
           <button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', drawer === 'files' ? 'collapse' : 'expand')}><FolderOpen/></button>
           <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={showSource}><Code2/></button>
           <Popover label="更多工具" icon={<MoreHorizontal/>} width={210}>
@@ -829,16 +950,23 @@ export default function App() {
           </Popover>
         </header>
         <div className="studio-card-body" ref={cardBody} hidden={!cardOpen}>
-          <div hidden={cardView !== 'inspector'}><PartInspector key={project.partId ?? project.id} project={project} files={files} path={asset?.path}
-            meshes={meshes} selected={selection?.meshId} select={id => view.current?.select(id)} visibility={setVisible}
-            active={cardView === 'inspector'} loading={loadingModel} partName={currentPart.name} sections={sections} setSections={setSections}
+          <div className="stage-dock" ref={setDockedCards}/>
+
+          <div><PartInspector key={project.partId ?? project.id} treeRequest={treeRequest} project={project} files={files} path={asset?.path}
+            meshes={meshes} selected={selection?.meshId} visibility={setVisible}
+            active={cardOpen} loading={loadingModel} partName={currentPart.name} sections={sections} setSections={setSections}
             openSource={path => { const file = files.find(f => f.path === path); if (file) openSource(file); else notify(`${path} 已不在项目中`); }}
             part={part} assembly={() => void openAssembly()} hasAssembly={hasAssembly}
             hash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined}
-            edits={changing} agent={busy} source={linkedSource?.source}
+            confirmedRows={project.partId ? confirmedRows.get(project.partId)?.rows : undefined}
+            reviewId={project.partId ? confirmedRows.get(project.partId)?.reviewId : undefined} edits={changing} agent={busy} source={linkedSource?.source}
             blocked={busy || sourceDirty || !!building || !!liveBuild} rebuild={rebuildParameters} onEdit={trackSliders}
             inspect={() => { setGeometryTab('cad'); setDialog('measurements'); }}
-            tree={() => setDialog('resources')} analyze={openWorkspace}
+            assemblyPanel={isAssembly && asset ? <AssemblyPanel key={project.id} treeRequest={treeRequest} projectId={project.id} parts={parts} revision={asset.modified} active={!analysis && !comparison} ready={preview?.status === 'ready' && preview.url === modelUrl}/> : null}
+            analysisMode={workspaceMode} panels={{
+              structural: visited.includes('structural') && <section className="workspace-content" hidden={workspaceMode !== 'structural'} aria-label="结构仿真"><StructuralPanel active={workspaceMode === 'structural'} key={project.id} projectId={project.id} partName={currentPart.name} initialSource={structuralSource} sourceRequest={structuralSourceRequest} currentModel={model && simulationInput(model.path, files, /\.(step|stp)$/i)} files={files}/></section>,
+              thermal: visited.includes('thermal') && <section className="workspace-content" hidden={workspaceMode !== 'thermal'} aria-label="热分析"><ThermalPanel active={workspaceMode === 'thermal'} key={project.id} projectId={project.id} partName={currentPart.name} files={files} currentModel={model && simulationInput(model.path, files, /\.(step|stp|stl)$/i)} busy={busy} unsaved={thermalUnsaved} changed={() => refreshFiles(project.id)} feedback={text => { if (appendConversationContext(text)) notify('分析反馈已加入对话草稿'); }}/></section>,
+            }} analyze={openWorkspace}
             compare={(revision, path, label) => {
               setReference({ revision, path, revisionLabel: label, name: path.split('/').pop()!, kind: 'model', category: 'cad', size: 0, modified: 0, detail: label });
               setComparison(true);
@@ -848,9 +976,6 @@ export default function App() {
               refreshParts.current(); void refreshFiles(project.id); setSelection(null);
               notify('已恢复为新版本');
             }}/></div>
-          {asset && isAssembly && <section className="workspace-content" hidden={cardView !== 'assembly'} aria-label="装配组件"><AssemblyPanel key={project.id} projectId={project.id} parts={parts} revision={asset.modified}/></section>}
-          {visited.includes('structural') && <section className="workspace-content" hidden={workspaceMode !== 'structural'} aria-label="结构仿真"><StructuralPanel active={workspaceMode === 'structural'} key={project.id} projectId={project.id} partName={currentPart.name} initialSource={structuralSource} sourceRequest={structuralSourceRequest} currentModel={model && simulationInput(model.path, files, /\.(step|stp)$/i)} files={files}/></section>}
-          {visited.includes('thermal') && <section className="workspace-content" hidden={workspaceMode !== 'thermal'} aria-label="热分析"><ThermalPanel active={workspaceMode === 'thermal'} key={project.id} projectId={project.id} partName={currentPart.name} files={files} currentModel={model && simulationInput(model.path, files, /\.(step|stp|stl)$/i)} busy={busy} unsaved={thermalUnsaved} changed={() => refreshFiles(project.id)} feedback={text => { if (appendConversationContext(text)) notify('分析反馈已加入对话草稿'); }}/></section>}
         </div>
       </aside>}
 
@@ -858,16 +983,29 @@ export default function App() {
         <div className="stage-values" ref={setValues}/>
         <div className="stage-center">
           {progress ? <ChangePill text={progress} edits={marked ? undefined : changing}/>
-            : doneBuild ? <ChangePill text="已更新" edits={marked ? undefined : doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>对比上一版</button></ChangePill>
+            : doneBuild?.state === 'succeeded' && preview?.status === 'ready' ? <ChangePill text="已更新" edits={marked ? undefined : doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>对比上一版</button></ChangePill>
             : sourceDirty ? <div className="stage-pill" role="status"><FileCode2/><span>{sourcePath} 未保存</span></div> : null}
-          {options.section < 100 && <div className="stage-pill"><Scissors/><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X/></button></div>}
+          {options.section < 100 && <div className="stage-pill"><Scissors/><select aria-label="剖切方向" value={options.sectionAxis ?? 'z'} onChange={e => setOption('sectionAxis', e.target.value as ViewOptions['sectionAxis'])}><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X/></button></div>}
+          {selection && !comparison && <SelectionProperties selection={selection} pinSlot={setPinSlot} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}
+            reveal={revealSelection} quote={asset ? quoteSelection : undefined} close={() => view.current?.select(null)}/>}
           <div className="stage-tools" role="toolbar" aria-label="视图工具">
-            <ToolButton label="点选部件" active={options.mode === 'component'} onClick={() => setOption('mode', 'component')}><MousePointer2/><span>部件</span></ToolButton>
-            <ToolButton label={isStep ? '点选几何面' : '点选三角面'} active={options.mode === 'face'} onClick={() => setOption('mode', 'face')}><Square/><span>面</span></ToolButton>
+            <ToolButton label="选择组件并定位到工作树" active={options.mode === 'component'} onClick={() => {
+              setOption('mode', 'component');
+              if (selection) view.current?.select(selection.meshId);
+            }}><MousePointer2/><span>选择</span></ToolButton>
+            <ToolButton label={isStep || meshes.some(m => m.faceCount) ? '点选几何面' : '点选三角面'} active={options.mode === 'face'} onClick={() => setOption('mode', 'face')}><Square/><span>选面</span></ToolButton>
+            {meshes.some(m => m.faceCount) && <ToolButton label="区域选择 · 拖框追加，单击增减面" active={options.mode === 'region'} onClick={() => {
+              view.current?.select(null);
+              setOption('mode', options.mode === 'region' ? 'face' : 'region');
+            }}><Scan/><span>框选</span></ToolButton>}
+            {options.mode === 'region' && <ToolButton label="剖切查看内部" active={options.section < 100} onClick={() => setOption('section', options.section < 100 ? 100 : 50)}><Scissors/></ToolButton>}
+            {project && preview?.status === 'ready' && preview.url === modelUrl && pinModel && !comparison && !replay &&
+              <FacePins key={pinKey} storage={pinKey} link={pinLink} slot={pinSlot}
+                previous={isAssembly ? JSON.stringify(['face-pins', viewKey, project.id, asset?.path, [quality, meshes.map(m => [m.componentId, m.stepHash])]]) : undefined}/>}
             <i/>
             <ToolButton label="适应视图" onClick={() => view.current?.fit()}><Maximize/></ToolButton>
             <ToolButton label={comparison ? '结束对比' : '与上一版对比'} active={comparison} onClick={() => void compare()}><Columns2/></ToolButton>
-            {project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} visibleMeshes={visibleMeshes}/>}
+            {project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} meshes={meshes}/>}
             <Popover label="显示选项" icon={<MoreHorizontal/>} className="tool-button">
               <PopoverItem icon={<Spline/>} label="边线" checked={options.edges} onSelect={() => setOption('edges', !options.edges)}/>
               <PopoverItem icon={<Grid2X2/>} label="地面网格" checked={options.grid} onSelect={() => setOption('grid', !options.grid)}/>
@@ -891,7 +1029,7 @@ export default function App() {
       if (sourcePath) { try { const text = await api.source(id, sourcePath); setSourceText(text); setSavedText(text); } catch { setSourcePath(''); setSourceText(''); setSavedText(''); } }
     }} preview={(revision, file) => { setReference({ ...file, name: file.path.split('/').pop() || file.path, kind: 'model', category: 'cad', detail: revision.label, modified: Date.parse(revision.createdAt), revision: revision.id, revisionLabel: revision.label }); setComparison(true); openWorkspace('model'); setDialog(null); }}/>}
     {dialog === 'builds' && project && <Dialog title="构建与运行环境" subtitle="执行项目源码，检查日志，保留每次构建成果。" close={() => setDialog(null)}><BuildPanel key={project.id} filesChanged={() => refreshFiles(project.id)} editState={trackParameterEdits} confirmDiscard={confirmDiscard} projectId={project.id} files={files} initialSource={sourcePath} sourceDirty={sourceDirty} busy={busy} published={path => { void refreshFiles(project.id); setDock('files'); notify(`产物已另存到 ${path}`); }}/></Dialog>}
-    {dialog === 'measurements' && project && <Dialog title="几何检查与对比" subtitle="检查 CAD 实体属性、比较材料变化，或检查预览网格。" close={() => setDialog(null)}>
+    {dialog === 'measurements' && project && <Dialog className="geometry-dialog" title="几何检查与对比" close={() => setDialog(null)}>
       <div className="geometry-check-tabs" role="tablist" aria-label="几何检查方法"><button role="tab" aria-selected={geometryTab === 'cad'} onClick={() => setGeometryTab('cad')}>CAD 实体检查</button><button role="tab" aria-selected={geometryTab === 'mesh'} onClick={() => setGeometryTab('mesh')}>预览网格检查</button></div>
       {geometryTab === 'cad' ? <CadInspectionPanel key={project.id} projectId={project.id} files={files} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} reference={reference ? {path:reference.path,revision:reference.revision,label:reference.revisionLabel} : undefined} changed={() => refreshFiles(project.id)} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('CAD 检查结果已加入对话草稿'); }} preview={path => { showPreview(project.id,path); setComparison(false); openWorkspace('model'); setDialog(null); }} compare={(source,baseline) => { const ref=files.find(f=>f.path===baseline); if(ref){setReference(ref);setComparison(true);showPreview(project.id,source);openWorkspace('model');setDialog(null);}else notify('参考文件列表正在更新，请稍后重试'); }}/> : <MeasurementPanel key={project.id} projectId={project.id} anchor={reviewAnchor} busy={busy} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} measure={(anchor, signal) => view.current ? view.current.measure(anchor, signal) : Promise.reject(new Error('视口尚未就绪'))} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('检查结果已加入对话草稿'); }}/>}
     </Dialog>}

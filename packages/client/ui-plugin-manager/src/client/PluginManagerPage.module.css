@@ -7,9 +7,12 @@
    for a focused field under 16px and leaves the page pannable afterwards. */
 
 .page {
-  --plugin-page-inset: clamp(24px, 4vw, 48px);
+  /* Let the hover surfaces and scrollbar use the settings gutter. */
+  --plugin-page-inset: 20px;
+  margin-inline: -20px -12px;
+  --dsh-frame-top-clearance: 0px;
   /* Every head row's top inset; the collapsed page bar narrows it. */
-  --plugin-page-top-inset: 28px;
+  --plugin-page-top-inset: 4px;
   --bundle-progress-size: 14px;
   --bundle-toggle-gap: 8px;
 
@@ -25,11 +28,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-@media (max-width: 767px) {
-  .page {
-    --plugin-page-inset: 20px;
-  }
-}
 
 .page > * {
   flex: none;
@@ -43,7 +41,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: calc(100% + 2 * var(--plugin-page-inset) + var(--plugin-page-scrollbar-width, 0px));
+  width: calc(100% + 2 * var(--plugin-page-inset));
   max-width: none;
   margin-inline: calc(-1 * var(--plugin-page-inset));
   box-sizing: border-box;
@@ -58,6 +56,12 @@
 
 /* Spans the page's full width, so its scrollbar sits at the page edge, and re-centres the column inside. */
 .page > .pageBody {
+  --dsh-scrollbar-width: 8px;
+  --dsh-scrollbar-thumb-border: 2px;
+  --dsh-scrollbar-track-margin: 8px;
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  scrollbar-gutter: stable;
   flex: 1;
   min-height: 0;
   width: calc(100% + 2 * var(--plugin-page-inset));

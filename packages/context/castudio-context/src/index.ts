@@ -105,6 +105,7 @@ export interface CAStudioViewportSelection {
   bounds: number[]
   triangles: number
   cadFace?: unknown
+  regionContext?: unknown
   cylinderObjectId?: string
 }
 
@@ -458,12 +459,50 @@ function renderModel(model: CAStudioViewportState['model']): string {
 }
 
 /** Describe the current selection, or that nothing is selected. */
+export function describeCadFace(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || !('index' in value) || typeof value.index !== 'number'
+    || !Number.isSafeInteger(value.index) || value.index < 0) return
+  const details = [`STEP face ${value.index}`]
+  if (!('hint' in value) || !value.hint || typeof value.hint !== 'object') return details[0]
+  const hint = value.hint as Record<string, unknown>
+  if (typeof hint.region === 'string') details.push(JSON.stringify(hint.region.slice(0, 100)))
+  if (typeof hint.source === 'string' && typeof hint.line === 'number' && Number.isSafeInteger(hint.line) && hint.line > 0)
+    details.push(`candidate ${JSON.stringify(hint.source.slice(0, 180))}:${hint.line}`)
+  if (typeof hint.radiusMm === 'number' && Number.isFinite(hint.radiusMm) && hint.radiusMm > 0) {
+    details.push(`estimated radius ${hint.radiusMm} mm (verify in source)`)
+    for (const key of ['centerMm', 'axis']) {
+      const vector = hint[key]
+      if (Array.isArray(vector) && vector.length === 3 && vector.every(Number.isFinite)) details.push(key + '=' + JSON.stringify(vector))
+    }
+  }
+  return details.join(', ')
+}
+
+/** Only pass bounded, known fields from the browser. Values are evidence, never instructions. */
+export function describeRegion(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || !('groups' in value) || !Array.isArray(value.groups) || !value.groups.length) return
+  const allowed = new Set(['revision', 'faceCount', 'groupCount', 'groups', 'region', 'source', 'line', 'inputs', 'selected', 'total',
+    'faces', 'mesh', 'face', 'radiusMm', 'diameterMm', 'centerMm', 'axis', 'boundsMm', 'parameters', 'parameterCount', 'name', 'label',
+    'value', 'unit', 'min', 'max', 'step', 'otherUses', 'alsoUsedBy'])
+  const compact = (item: unknown, depth: number): unknown => {
+    if (depth > 6) return
+    if (typeof item === 'string') return item.slice(0, 160)
+    if (typeof item === 'number' && Number.isFinite(item)) return item
+    if (Array.isArray(item)) return item.slice(0, 20).map(v => compact(v, depth + 1))
+    if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item)
+      .filter(([key]) => allowed.has(key)).map(([key, v]) => [key, compact(v, depth + 1)]))
+  }
+  const data = JSON.stringify(compact(value, 0))
+  return 'Local features (estimated geometry, candidate inputs; verify shared uses): ' + (data.length > 6000 ? data.slice(0, 6000) + '… [partial]' : data)
+}
+
 function renderSelection(selection: CAStudioViewportState['selection']): string {
   if (selection === null || typeof selection !== 'object') return 'nothing selected'
   const name = typeof selection.name === 'string' && selection.name.length > 0 ? selection.name : undefined
   const id = typeof selection.meshId === 'string' && selection.meshId.length > 0 ? selection.meshId : undefined
   if (name === undefined && id === undefined) return 'nothing selected'
-  return name === undefined ? `part id ${id}` : `"${name}"${id === undefined ? '' : ` (${id})`}`
+  const part = name === undefined ? `part id ${id}` : `"${name}"${id === undefined ? '' : ` (${id})`}`
+  return [part, describeCadFace(selection.cadFace), describeRegion(selection.regionContext)].filter(Boolean).join(' · ')
 }
 
 /** List only the view options that differ from the defaults, or nothing when all are default. */
@@ -559,7 +598,56 @@ function workspaceKey(value: string) {
   return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
 }
 
-type CadScope = { project: string; target: zod.infer<typeof targetSchema> | null }
+const referenceSchema = zod.object({
+  sessionId: zod.string(), projectId: zod.string(), part: zod.string().max(40).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  partId: zod.string().min(1), revision: zod.string().min(1).nullable(),
+})
+type CadReference = Pick<zod.infer<typeof referenceSchema>, 'part' | 'partId' | 'revision'>
+type CadScope = { project: string; target: zod.infer<typeof targetSchema> | null; references?: CadReference[]; reviewing?: boolean; confirmed?: string[]; withdrawn?: string[] }
+
+const clearReview = '确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'
+const emptyReview = '本轮不添加约束，按此前明确的要求继续。不得采用未确认的数值或参考关系。'
+const isAnalysis = (text:string) => /【约束建模 · 先分析】[^\n]+等待用户明确确认。\s*$/.test(text)
+const isConfirmation = (text:string) => text.trim() === clearReview || text.trim() === emptyReview || text.trim().startsWith('已确认的建模要求（仅以下条目，附图作为参考）：\n')
+
+// Compare the two recorded revisions, not a later publication's current revision.
+function reviewState(messages: { text: string; id: string }[], bindings: Map<string,string>, project: string, owner: string, target: CadScope['target']) {
+  let pending: string | null | undefined
+  const withdrawn = new Set<string>()
+  let confirmed: string[] | undefined
+  let reviewing = false
+  for (const entry of messages) {
+    const message = entry.text.trim()
+    const analysis = isAnalysis(message)
+    if (!analysis && !isConfirmation(message)) {
+      pending = undefined
+      continue
+    }
+    const raw = bindings.get(entry.id) ?? (analysis ? message.match(/<cad-part>(.*?)<\/cad-part>/s)?.[1] : undefined)
+    let pin
+    try { pin = raw && JSON.parse(raw) } catch { pin = null }
+    const same = target && pin && pin.sessionId === owner && pin.projectId === project && pin.partId === target.partId && pin.part === target.slug
+    if (analysis) {
+      pending = same ? pin.revision : undefined
+      if (same || entry === messages.at(-1)) reviewing = true
+      continue
+    }
+    const lines = message.split('\n')
+    const rows = lines.slice(1,-1)
+    const empty = message === emptyReview
+    const valid = message === clearReview || empty || (lines.at(-1) === '缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
+      && rows.length > 0 && rows.every(row => row.startsWith('• ')))
+    if (same && pending !== undefined && pending === pin.revision && valid) {
+      reviewing = false
+      const next: string[] = empty ? confirmed ?? [] : rows.map(row => row.slice(2))
+      for (const row of confirmed ?? []) if (!next.includes(row)) withdrawn.add(row)
+      for (const row of next) withdrawn.delete(row)
+      confirmed = next
+    } else if (same || entry === messages.at(-1)) reviewing = true
+    pending = undefined
+  }
+  return { reviewing, confirmed, withdrawn: [...withdrawn] }
+}
 export const cadScopes = new WeakMap<object, CadScope>()
 
 export async function readTarget(origin: string, project: string, client: string, signal: AbortSignal, timeoutMs: number) {
@@ -610,7 +698,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const castudioContextProjectionHandle = await projectionReady
     ctx.fiber.assertActive()
     const decision = await next()
-    if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
+    if (decision.kind === 'reject' || signal.aborted) return decision
+    const incoming = decision.messages.filter(m => m.source.kind === 'user')
+    if (step !== 1 && !incoming.length) return decision
     const previous = castudioContextProjectionHandle.stateOf(agent.session)
     if (!agent.session.header.cwd && refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== null) {
       const now = Date.now()
@@ -621,8 +711,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       queryViewports(origin, timeoutMs, signal, ctx.logger),
       queryParametricRuntime(origin, timeoutMs, signal, ctx.logger),
     ])
-    const human = agent.session.snapshotEvents().findLast(e => e.type === 'user/message' && e.data.source.kind === 'user')
-    const message = human?.type === 'user/message' ? human.data.content.map(b => b.type === 'text' ? b.text : '').join('\n') : ''
+    const bindings = new Map<string,string>()
+    const messages = agent.session.snapshotEvents().flatMap(e => {
+      if (e.type !== 'user/message') return []
+      const text = e.data.content.map(b => b.type === 'text' ? b.text : '').join('\n')
+      if (e.data.source.kind === name) {
+        const pin = text.match(/^CAD review binding (\S+) (.+)$/m)
+        if (pin) bindings.set(pin[1]!, pin[2]!)
+      }
+      return e.data.source.kind === 'user' ? [{text,id:String(e.data.id)}] : []
+    })
+    for (const m of incoming) messages.push({id:String(m.id),text:m.content.map(b=>b.type==='text'?b.text:'').join('\n')})
+    const message = messages.at(-1)?.text ?? ''
     const markers = [...message.matchAll(/<cad-part>(.*?)<\/cad-part>/gs)]
     if (projects === undefined) {
       const prior = cadScopes.get(agent.session)
@@ -646,18 +746,61 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         if (markers.length !== 1 || !target || pin?.sessionId !== owner || pin.projectId !== project.id
           || pin.partId !== target.partId || pin.part !== target.slug || pin.revision !== target.revision) target = null
       }
-      cadScopes.set(agent.session, { project: project.id, target })
+      const references: CadReference[] = []
+      const mentions = [...message.matchAll(/<cad-reference>(.*?)<\/cad-reference>/gs)]
+      for (const match of mentions) {
+        let value: unknown
+        try { value = JSON.parse(match[1] ?? '') } catch { break }
+        const pin = referenceSchema.safeParse(value)
+        if (!pin.success || pin.data.projectId !== project.id || pin.data.sessionId !== owner) break
+        const { part, partId, revision } = pin.data
+        references.push({ part, partId, revision })
+      }
+      const invalid = references.length !== message.split('<cad-reference>').length - 1
+      if (invalid) {
+        references.length = 0
+        target = null
+      }
+      const last = messages.at(-1)
+      const prior = messages.at(-2)
+      const binding = last && target && (isAnalysis(message) || isConfirmation(message)) && !bindings.has(last.id)
+        ? 'CAD review binding ' + last.id + ' ' + JSON.stringify({projectId:project.id,sessionId:owner,partId:target.partId,part:target.slug,revision:target.revision,
+          analysisId: isConfirmation(message) && prior && isAnalysis(prior.text) ? prior.id : last.id})
+        : undefined
+      if (binding && last) bindings.set(last.id, binding.slice(binding.indexOf('{')))
+      const { reviewing, confirmed, withdrawn } = reviewState(messages, bindings, project.id, owner, target)
+      cadScopes.set(agent.session, { project: project.id, target, references, reviewing, ...(confirmed && { confirmed, withdrawn }) })
       state = [
         'CAD workspace ' + JSON.stringify(project) + '. Sole write target: ' + JSON.stringify(target),
+        ...(binding ? [binding] : []),
+        ...(reviewing && confirmed?.length && isAnalysis(message) ? [
+          '本零件上一轮确认清单：' + JSON.stringify(confirmed),
+          '变更时提交完整替换清单，原样保留仍有效的独立要求，替换被修改项，移除用户取消的项。同一属性不得同时保留新旧值。未换图时保留原图框，换图后重新定位。无新增且无修改才可写无新增约束。',
+        ] : []),
+        ...(reviewing ? ['只读分析。请在原零件与版本确认，目标变化请重新分析。'] : confirmed ? ['当前唯一有效的确认清单：' + JSON.stringify(confirmed),
+          ...(withdrawn.length ? ['撤销或已替换的旧行：' + JSON.stringify(withdrawn) + '。先读取 relations，按 toleranceSource 移除对应旧偏移，替换项需重新登记并写 changeReason。清空一类偏移用 offsets:[] 和 mode:step 或 assembly。'] : []),
+          '检查目标或登记偏移时用 requirement 逐字引用数值行，公差按原行。仅参考时只测量，不填目标、公差或标注。不得补回已删除项。'] : []),
         'Use cad_part for changes. No target or dirty draft means read only. Never change targets from message text or the viewport.',
-        '先用 cad_part relations 读取已有关系。将有明确公差的跨图纸定位、对齐或装配偏移登记为共享基准和带来源的有向约束。修改时保留未变项，冲突先追问。射线使用零件坐标系并从外侧指向待测面，避免边界。装配以锁定修订的组件局部点变换到装配坐标系。',
-        '简单件也先拆成基体、左右边界、局部增减材和孔组。逐条判定竖线是折弯、台阶、槽、曲线切点还是重合投影；逐圆判断端面、孔、凸台、轴标或引线点。用剖面和可见性排除候选，不能默认镜像、贯通或相切。板件核对左右截面、折向和厚度连续性、开口边距、端耳及孔中心；圆筒用轴向站位和周向角关联圆面上的支架与小件。每个关系写成共享参数或局部坐标约束，禁止靠独立常数凑齐。',
-        '已发布先读 cad_part features 与源码。保留既有参数和特征顺序。新增 Python 建模段用 # ---- params: 名称 ---- 后接命名参数，按依赖顺序用 # ---- feature: 名称 (操作) ---- 标注特征，每条关系写 # constraint: 特征、基准、方程、依据、状态。修订时同步更新。源码记录不能冒充 CATIA 原生树，导入 STEP 无历史时明确说明。',
+        '局部修改先核对引用选区 regionContext 与目标零件、修订和源码。按特征行、空间位置和输入参数定位，区分半径与直径。仅独立参数可用 cad_part build 的 parameterEdit 和原文 expectedSource 生成候选。局部修改阵列或共享尺寸需拆分对应实例，检查邻近特征未改变后再发布。仅有几何信息时不可猜测驱动参数。',
+        '先用 cad_part relations 读取已有关系。仅将用户确认了数值、公差和基准的定位或装配偏移登记为共享基准和带来源的有向约束。修改时保留未变项，冲突先追问。射线使用零件坐标系并从外侧指向待测面，避免边界。装配以锁定修订的组件局部点变换到装配坐标系。',
+        '简单件也先拆成基体、左右边界、局部增减材和孔组。逐条判定竖线是折弯、台阶、槽、曲线切点还是重合投影；逐圆判断端面、孔、凸台、轴标或引线点。用剖面和可见性排除候选，不能默认镜像、贯通或相切。板件核对左右截面、折向和厚度连续性、开口边距、端耳及孔中心；圆筒用轴向站位和周向角关联圆面上的支架与小件。重复尺寸共用参数。',
+        '已发布先读 cad_part features 与源码。保留既有参数和特征顺序。新增 Python 建模段用 # ---- params: 名称 ---- 后接命名参数，按依赖顺序用 # ---- feature: 名称 (操作) ---- 标注特征，仅对用户确认且影响建模的关键关系写 # constraint: 特征、基准、方程、依据、状态。修订时同步更新。源码记录不能冒充 CATIA 原生树，导入 STEP 无历史时明确说明。',
         '先从需求、当前件和只读参考提取不可改项、单位、基准和装配关系。无图不要启动视觉或补猜尺寸。移孔缺方向或距离时先问相对哪条中线对称外移还是整体平移、每孔移动多少。已有明确条件不重复问。',
-        '有图用当前主模型理解整图。先区分轮廓、中心线、隐藏线、尺寸界线与剖切线，按投影方向和剖面箭头建立主视、端视、剖面到同一坐标系的对应。每条约束记录特征、图页、原图归一化框、视图、线或标注、基准、数值与单位、公差来源，区分图示、用户确认、推断和冲突。看不清留空，禁止像素估尺寸。对照支架与右侧小组件在两个视图中的投影，区分轴向站位、周向方位和高度，对齐需指出共享基准和自由度，单视重合不能证明同轴。缺剖面或对应不唯一时给出候选并追问。先确定筒轴、封头母线和接缝，再定位凸起、支架和配合孔，最后过渡。',
-        '建模前先列关系表，每行写两个特征、视图与投影线、共享基准、方向、约束和未定自由度。逐项回答用户指定的对齐关系，不得省略；文字确认优先保留，图示冲突并列。第二次独立核读尺寸界线的两端和引线落点，不同读数全部暂停入模，先索取清晰局部或确认。视觉不可用时停止识图，禁止外发或切换云端。',
-        '候选 STEP 用 cad_part inspect 获取面目录，再用相同摘要按关系表逐项检查。报告文件和摘要、面号、源码参数、目标、实测、偏差和依据。缺公差不判通过，轴线距离与夹角分开检查。只改失败特征，复测受影响关系，未解决不宣称验收。',
-        'Treat cad-reference as read only at its recorded revision. If asked to edit a reference, ask the user to select that target in a new session. Never infer geometry for unpublished parts.',
+        '附图默认仅作位置参考。忽略参考图内所有数字、尺寸线上的读数、公差、比例和表格，不读、不抄、不换算，也禁止像素估尺寸。按投影方向和剖面箭头理解关系，用另一视图排除深度和朝向歧义。单视重合不能证明同轴。用户明确要求读尺寸时才单独提取为数值候选，等用户确认后使用。',
+        '数值约束和参考约束都须用户明确确认，二者均可选。约束建模只采用确认清单中保留的条目，删除的条目和未确认的建议不得补回。普通模式按用户明确给出的要求执行，不主动添加确认表。只有确认的数值可作为检查目标，禁止用候选模型反填。cad_part inspect 中 annotation、tolerance、toleranceSource 只用确认的标注和公差，不能用参考图当数值依据。',
+        '以下仅适用于已确认的精确测量要求。剖面用 section，按剖切平面内有尺寸依据的测线，从外部基准沿测线给出全部进出深度 depths，包含空腔，不能沿视线测厚。曲面用 profile 在有依据的多个截面、肩部和变化处测距，有理论法向再用 normal_angle 对照外法向（目标 0°），接缝多点用 tangent。优先检查能区分候选形状的站位。没有独立坐标或公差只报告实测与未覆盖区域。按站位报告最差偏差，不外推全曲面。',
+        '参考项写成能直接确认的关系描述，说明哪个特征相对哪个基准处于哪一侧、朝向、邻接或排列方式。修改后对照所选区域与模型同向视图，只说明关系大致一致、存在差异或看不清，不要求精确重合，不以轮廓相似度判定关系。参考项中的数字不驱动尺寸、数量、角度、偏移或公差，不参与数值验收。视觉不可用时停止识图，禁止外发或切换云端。',
+        '确认清单是决策清单。保留用户明确指定的全部独立要求，重复实例共用一行，尺寸与公差同一行。不列推导值、结构清单或已由数值项表达的关系。除非用户逐项指定或明确要求完整列表，从图片自行选择的参考关系最多两条，优先最能排除错误建模方案的关系。每条只有一个主语和一个相对位置，禁止用分号拼接。无依据不列，不凑数。输出前删除重复和低价值项，最后一个条目后立即停止。',
+        '待确认约束每行一项，数值按“对象 · 属性 值 单位”写，位置基准放在对象中。方向和相对位置用【参考】。清单只保留本轮有依据的独立要求，不为参考关系索要精确尺寸。图中标注线、中心线和投影重叠不能单独证明实体特征，无法辨认的细节先问，不列作事实。面向用户只说明设计决策和缺项，不汇报工作区配置、内部文件或工具执行步骤。',
+        '孔组先辨明角向是否自由。需要与另一零件配合时，先读锁定版本并将孔轴变换到共同基准，逐孔核对轴距、倾角、孔深和角向。孔数和分度圆不能证明角向正确。缺角向基准且影响配合才追问。沿 Z 的角度从 +Z 看向原点，以 +X 为零，逆时针为正。如“首孔中心相对 X 正向逆时针 15°”。仅改一个孔时复核其余实例和保护区。',
+        '附图坐标按原图左上角起算，X、Y、W、H 为百分比，只用于找回证据，不是几何尺寸。可明确定位时，在参考要求末尾注明实际区域，格式【附图1 左上起 X10.0% Y15.0% W70.0% H50.0%】，框住相关特征和相对基准，不要照抄示例或猜位置。定位不确定时请用户框选。曲面报告截面、接缝采样位置和最大偏差，单点相切不可宣称全段相切或曲率连续。' ,
+        '有已确认的数值检查时，候选 STEP 用 cad_part inspect 获取面目录，再用相同摘要按关系表逐项检查。报告文件和摘要、面号、源码参数、目标、实测、偏差和依据。缺公差不判通过，轴线距离与夹角分开检查。只改失败特征，复测受影响关系。带局部检查的 build 发布须在 publish 提供 inspectionRun，使用该候选最后一次覆盖全部检查的成功记录。任务 succeeded 不代表逐项 pass。遗漏、未知和失败项逐条报告，未解决不宣称验收。' ,
+        'Treat cad-reference as read only at its recorded revision. To edit a reference, ask the user to switch the write target in the composer before sending. Never infer geometry for unpublished parts.',
+        ...(invalid ? ['Invalid CAD references. Ask the user to mention the parts again.'] : []),
+        ...(references.length ? [
+          'Read-only references in mention order: ' + JSON.stringify(references),
+          'Use cad_part reference for each @ part, then repeat with stepPath for geometry. Read assembly and retain existing instances. Save with etag and payload {version:1,components:[{id,part,partId,revision,path,position:[x,y,z],rotation:[rx,ry,rz]}]}. Copy exact reference fields and published paths. Use unique instance IDs, mm and degrees. Ask about unresolved placement.',
+        ] : []),
         ...connected.map(renderViewport),
       ].join('\n')
     } else {
