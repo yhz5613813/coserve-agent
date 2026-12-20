@@ -189,3 +189,23 @@ test('qualified round dimensions are measured independently of wording, target a
   assert.equal(verify(['安装孔直径 18 mm'],model)[0].status,'unknown');
   assert.equal(verify(['安装孔直径 18 mm'],flange(0))[0].status,'fail');
 });
+
+test('STEP on a stepped mounting body verifies local geometry without matching by requested value', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { createRequire } = await import('node:module');
+  const { readFaces } = await import('../src/scene/changes');
+  const occt = await createRequire(import.meta.url)('occt-import-js')();
+  const bytes = await readFile(new URL('./fixtures/stepped-boss.step', import.meta.url));
+  const model = occt.ReadStepFile(bytes, null);
+  const faces = readFaces(model.meshes.map((m: any) => ({ positions: m.attributes.position.array,
+    normals: m.attributes.normal.array, index: m.index.array, faces: m.brep_faces })));
+  const rows = ['中心孔 · 贯通直径 12 mm','安装孔组 · 孔中心距 72 mm','安装孔 · 贯通直径 6 mm',
+    '中心圆形台阶 · 外圆直径 28 mm','基体与安装耳 · 厚度 7 mm','安装孔 · 直径 9 mm',
+    '安装孔组 · 中心连线方向相对 +X 正向逆时针角 0°','安装孔组 · 分度圆直径 7.2 cm','安装孔 · 数量 2 个',
+    '安装孔 · 孔径 12 mm','局部 · 直径 12 mm','中心凸台 · 高度 11 mm'];
+  const check = (input: Face[]) => verify(rows, plate(input), undefined, input).map(r => r.status);
+  assert.deepEqual(check(faces), ['pass','pass','pass','pass','pass','fail','pass','pass','pass','fail','unknown','pass']);
+  assert.ok(check([...faces, {...faces[0],mesh:2}]).every(s => s === 'unknown'));
+  const hole = faces.find(f => f.surface.kind === 'cylinder' && f.surface.inward && f.high[2] === 7)!;
+  assert.equal(check([...faces,hole])[1], 'unknown');
+});

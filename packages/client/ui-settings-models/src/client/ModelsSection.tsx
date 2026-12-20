@@ -30,7 +30,7 @@ import type {} from './slot-contract.ts'
 import { CustomProviderCard } from './CustomProviderCard.tsx'
 import { deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
 import type { ModelsSettingsStore, ProviderRow } from './store.ts'
-import type { ModelsOperations } from './operations.ts'
+import { type ChatCheck, type ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import { ProviderEditor, type ProviderEditorProps } from './ProviderEditor.tsx'
 import type { en } from './locales.ts'
@@ -270,11 +270,13 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   const [deleteFailure, setDeleteFailure] = useState<string | undefined>(undefined)
   const [savedTarget, setSavedTarget] = useState<ProviderIdentity | undefined>(undefined)
 
-  const announceSaved = (target: ProviderIdentity): void => {
+  type Access = ChatCheck
+  const [access, setAccess] = useState<Access>()
+  const announceSaved = (target: ProviderIdentity, check?: Access): void => {
     // Announced only once the refreshed directory is in the snapshot the
     // notice reads its name from: an apply can rename the route, and the
     // target captured when the card opened still carries the old name.
-    void controller.load().then(() => { setSavedTarget(target) })
+    void controller.load().then(() => { setAccess(check); setSavedTarget(target) })
   }
 
   /**
@@ -291,9 +293,9 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
     setCustomBusy(false)
   }
 
-  const closeEditor = (changed: boolean, target: ProviderIdentity): void => {
+  const closeEditor = (changed: boolean, target: ProviderIdentity, check?: Access): void => {
     closeAdd()
-    if (changed) announceSaved(target)
+    if (changed) announceSaved(target, check)
   }
 
   const closeDelete = (): void => {
@@ -401,13 +403,19 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   return (
     <div className={styles['section']}>
       <h2 className={styles['title']}>{t('title')}</h2>
-      <p className={styles['intro']}>{t('intro')}</p>
+      {configured.some(row => row.credential?.configured === true || row.entry.provider === 'deepseek-account')
+        ? null
+        : <p className={styles['intro']}>{t('intro')}</p>}
       {!state.writable && state.status === 'ready' ? <p className={styles['notice']}>{t('readOnly')}</p> : null}
       {savedIdentity === undefined
         ? null
         : (
           <p className={styles['savedNotice']} role="status" aria-live="polite">
-            {providerCopy(t('savedProvider'), savedIdentity)}
+            {providerCopy(t('savedProvider'), savedIdentity)}{access && (
+              <span className={access.status === 'chatVerified' ? styles['accountStatus'] : styles['error']}>
+                {' · ' + t(access.status)}{access.model && ' · ' + access.model}
+              </span>
+            )}
           </p>
         )}
       <ul className={styles['rows']}>
@@ -429,6 +437,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
               <div className={styles['rowHead']}>
                 <span className={styles['rowIdentity']}>
                   <span className={styles['rowName']}>{row.entry.displayName}</span>
+                  {credentialConfigured && row.entry.displayName !== row.entry.provider
+                    ? <span className={styles['routeId']}>{row.entry.provider}</span> : null}
                   {/* Only the adapter can tell a hand-declared route from a
                       shipped one it also has a stored profile for, so the tag
                       follows its answer and stays off when it gives none. */}
@@ -446,12 +456,15 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                     : null}
                   {credentialConfigured
                     ? (
-                      <span
-                        className={`${styles['credentialDot']} ${styles['credentialDotConfigured']}`}
-                        role="img"
-                        aria-label={t('credentialConfigured')}
-                        title={t('credentialConfigured')}
-                      />
+                      <span className={styles['configuredStatus']}>
+                        <span
+                          className={`${styles['credentialDot']} ${styles['credentialDotConfigured']}`}
+                          role="img"
+                          aria-label={t('credentialConfigured')}
+                          title={t('credentialConfigured')}
+                        />
+                        <span aria-hidden="true">{t('credentialConfigured')}</span>
+                      </span>
                     )
                     : credentialMissing
                       ? (
@@ -507,6 +520,12 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                     : null}
                 </span>
               </div>
+              {!open && credentialConfigured && row.credential?.source === 'file' && (
+                <div className={styles['keySummary']}>
+                  <span>{t('keyInput')}</span>
+                  <code>{row.credential.maskedKey ?? '••••••••'}</code>
+                </div>
+              )}
               {error}
               {renderSlot(
                 'settings.models.provider-card',
@@ -522,7 +541,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   operations,
                   t,
                   readOnly: !state.writable,
-                  onClose: (changed) => { closeEditor(changed, target) },
+                  onClose: (changed, check) => { closeEditor(changed, target, check) },
                 })
                 : null}
             </li>
@@ -614,7 +633,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       {...addRow?.credentialChecks === undefined ? {} : { credentialChecks: addRow.credentialChecks }}
                       t={t}
                       readOnly={!state.writable}
-                      onClose={(changed) => { closeEditor(changed, draft.target) }}
+                      onClose={(changed, check) => { closeEditor(changed, draft.target, check) }}
                       onBusyChange={setCatalogBusy}
                     />
                     {addRow === undefined
@@ -643,9 +662,10 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       operations={operations}
                       t={t}
                       readOnly={!state.writable}
-                      onClose={(changed) => {
+                      onClose={(changed, check, provider) => {
                         closeAdd()
-                        if (changed) void controller.load()
+                        if (changed && provider) announceSaved({ provider, displayName: provider }, check)
+                        else if (changed) void controller.load()
                       }}
                       onBusyChange={setCustomBusy}
                     />

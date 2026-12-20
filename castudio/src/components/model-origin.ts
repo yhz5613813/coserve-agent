@@ -8,7 +8,6 @@ import { choosePreview } from '../scene/preview-file';
  * `imported` — an upload under imports/; `other` — anything else (files written directly, assemblies).
  */
 export type ModelOrigin = 'notebook' | 'script' | 'imported' | 'other';
-export const originLabels: Record<ModelOrigin, string> = { notebook: '参数化程序', script: '脚本生成', imported: '导入', other: '其他来源' };
 
 export function modelOrigin(path: string, filePaths: string[], part?: Pick<Part, 'formats' | 'primarySource'>): ModelOrigin {
   // Current versions also publish aliases at the part root. Match the exact artifact.

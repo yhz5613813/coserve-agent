@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
-import { PartChoice, type PartOffer } from '../src/client/PartChoice.tsx'
+import { CadDock, PartChoice, type PartOffer } from '../src/client/PartChoice.tsx'
 import { ModelReview, type ReviewState } from '../src/client/ModelReview.tsx'
 import { zh } from '../src/client/locales.ts'
 import type { CadPart, CadState } from '../src/client/cad-controller.ts'
@@ -67,9 +67,14 @@ it('adds two references and stages an explicit switch in an existing session', a
 it('lets a fresh project explicitly bind its unpublished root before the first build', async () => {
   const root = { ...part('default'), partId: 'stable-root' }
   const face = mount(async () => ({ parts: [root], recommended: 'default' }))
+  await vi.waitFor(() => expect(face.loadParts).toHaveBeenCalledOnce())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
+  expect(screen.getByRole('dialog')).toBeTruthy()
   const choose = await screen.findByRole('button', { name: zh.partContinue })
   expect(face.choosePart).not.toHaveBeenCalled()
   fireEvent.click(choose)
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(face.choosePart).toHaveBeenCalledWith('root', root, undefined)
 })
 
@@ -83,9 +88,11 @@ it('asks whether to continue an existing part, recommended first, without offeri
   expect(screen.queryByRole('textbox')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: zh.partContinue }))
   expect(face.choosePart).toHaveBeenLastCalledWith('root', part('lid', ['structural']), undefined)
+  fireEvent.click(screen.getByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
   fireEvent.click(screen.getByRole('radio', { name: new RegExp('零件 default') }))
   fireEvent.click(screen.getByRole('button', { name: zh.partContinue }))
   expect(face.choosePart).toHaveBeenLastCalledWith('root', part('default', ['published']), undefined)
+  fireEvent.click(screen.getByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
   fireEvent.click(screen.getByRole('button', { name: zh.partNoInherit }))
   expect(face.decline).toHaveBeenCalledOnce()
 })
@@ -101,17 +108,67 @@ it('does not confirm an invisible target while filtering a long list', async () 
   expect(face.choosePart).toHaveBeenCalledWith('root', part('plate7'), undefined)
 })
 
-it('stays hidden when the project lists no parts', async () => {
+it('shows None without a dialog when the project lists no parts', async () => {
   const face = mount(async () => ({ parts: [], recommended: undefined }))
   await vi.waitFor(() => { expect(face.loadParts).toHaveBeenCalledOnce() })
   await Promise.resolve()
   expect(screen.queryByText(zh.partChoiceTitle)).toBeNull()
+  expect(screen.getByText(zh.partNone)).toBeTruthy()
 })
 
 it('keeps the start-without-a-part action when the parts cannot be listed', async () => {
   const face = mount(async () => { throw new Error('offline') })
+  fireEvent.click(await screen.findByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
   expect((await screen.findByRole('alert')).textContent).toBe(`${zh.partLoadFailed} offline`)
   expect(screen.queryByRole('button', { name: zh.partContinue })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: zh.partNoInherit }))
   expect(face.decline).toHaveBeenCalledOnce()
+})
+
+it('places mode beside the workspace and keeps it above the draft after the first turn', () => {
+  const workspaceActions = document.createElement('div')
+  const review: ReviewState = { enabled: false, sheet: null, confirmed: [] }
+  const change = vi.fn()
+  const face = {
+    session: { sessionId: 'mode', blank: false }, input: { phase: 'plain', occurrences: [] },
+    t: (key: keyof typeof zh) => zh[key], change, useReview: () => review,
+    useCad: () => state.projects, usePartDeclined: () => false,
+    useSessions: (select: (value: unknown) => unknown) => select({ byId: { mode: { cwd: 'C:/CAD' } } }),
+  } as unknown as ComponentProps<typeof CadDock>
+  const view = render(<CadDock {...face} workspaceActions={workspaceActions}/>)
+  expect(workspaceActions.querySelector('button')?.textContent).toBe(zh.normalMode)
+  view.rerender(<CadDock {...face} workspaceActions={null}/>)
+  fireEvent.click(screen.getByRole('button', { name: zh.normalMode }))
+  fireEvent.click(screen.getByText(zh.constraintMode))
+  expect(change).toHaveBeenCalledWith({ ...review, enabled: true })
+})
+
+it('opens for a versioned root and stays closed after explicit confirmation', async () => {
+  mount(async () => ({ parts: [{ ...part('default'), currentRevision: 'v1' }], recommended: 'default' }))
+  fireEvent.click(await screen.findByRole('button', { name: zh.partContinue }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('preselects an existing part over an empty workspace root', async () => {
+  mount(async () => ({ parts: [part('default'), part('bracket')], recommended: 'default' }))
+  const option = await screen.findByRole('radio', { name: /bracket/ })
+  expect((option as HTMLInputElement).checked).toBe(true)
+})
+
+it('offers projects from the default workspace without enabling constraints prematurely', () => {
+  const showProjects = vi.fn(), change = vi.fn()
+  const face = {
+    session: { sessionId: 'blank', blank: true }, input: { phase: 'plain', occurrences: [] },
+    t: (key: keyof typeof zh) => zh[key], change, showProjects,
+    useReview: () => ({ enabled: false, sheet: null, confirmed: [] }),
+    useCad: (select: (value: CadState) => unknown) => select(state), usePartDeclined: () => false,
+    useSessions: (select: (value: unknown) => unknown) => select({ byId: { blank: {} } }),
+  } as unknown as ComponentProps<typeof CadDock>
+  render(<CadDock {...face}/>)
+  expect(screen.getByRole('button', { name: '无 · 选择项目' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: zh.normalMode }))
+  fireEvent.click(screen.getByText(zh.constraintMode))
+  fireEvent.click(screen.getByText('CAD'))
+  expect(showProjects).toHaveBeenCalledWith('root')
+  expect(change).not.toHaveBeenCalled()
 })

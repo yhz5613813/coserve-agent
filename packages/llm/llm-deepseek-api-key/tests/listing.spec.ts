@@ -194,3 +194,14 @@ it.each([undefined, null])('notifies an idle client when a badge is replaced and
   expect(changed).toHaveBeenCalledTimes(3)
   expect((await ctx.llm.listModels('deepseek-official'))[0]).not.toHaveProperty('badge')
 })
+
+it('checks each draft against the official endpoint without reusing the active key', async () => {
+  const requests = officialListing(request => request.headers.get('x-api-key') === 'new-test-key'
+    ? listing(FLASH)() : new Response(null, { status: 401 }))
+  const { ctx } = await host()
+  await ctx.plugin(ApiKey, {})
+  const check = (apiKey: string) => ctx.llm.discoverModels('llm-deepseek-api-key', { provider: 'deepseek-official', apiKey })
+  await expect(check('new-test-key')).resolves.toEqual([{ id: 'deepseek-flash' }])
+  await expect(check('bad-test-key')).rejects.toThrow('HTTP 401')
+  expect(requests).toHaveLength(2)
+})

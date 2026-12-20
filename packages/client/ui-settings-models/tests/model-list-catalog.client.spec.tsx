@@ -2,6 +2,7 @@
 /** Catalog reads preserve draft ownership and discard responses for a previous provider. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { detectCapabilities } from '../src/client/model-capabilities.ts'
 import { ModelListEditor } from '../src/client/ModelListEditor.tsx'
 import type { ModelDiscoveryOutcome, ModelsOperations } from '../src/client/operations.ts'
 import { en } from '../src/client/locales.ts'
@@ -103,4 +104,21 @@ it('restores inherited image input after a failed catalog read is retried manual
   expect(screen.queryByText('Catalog unavailable')).toBeNull()
   expect(discover).toHaveBeenCalledTimes(2)
   expect(onChange).not.toHaveBeenCalled()
+})
+
+it('adopts advertised reasoning together with image input and preserves explicit opt-outs', async () => {
+  const ops = operations(async () => ({
+    kind: 'found',
+    models: ['new', 'off', 'saved'].map(id => ({
+      id, inputModalities: ['text', 'image'] as const, reasoningLevels: ['off', 'medium', 'high'],
+    })),
+  }))
+  const result = await detectCapabilities(ops, { settingsNs: 'llm-pi-ai', baseURL: 'https://gateway.example/v1' },
+    [{ id: 'new' }, { id: 'off', reasoningEfforts: false }, { id: 'saved' }],
+    [{ id: 'saved' }], ['off', 'medium'])
+  expect(result).toEqual([
+    { id: 'new', input: ['text', 'image'], reasoningEfforts: { off: null, medium: 'medium' } },
+    { id: 'off', input: ['text', 'image'], reasoningEfforts: false },
+    { id: 'saved' },
+  ])
 })

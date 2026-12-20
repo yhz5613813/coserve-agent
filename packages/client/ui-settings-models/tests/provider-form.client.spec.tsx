@@ -985,7 +985,7 @@ describe('hand-declared providers', () => {
     fireEvent.click(screen.getByRole('button', { name: en.addModel }))
     fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'model' } })
     fireEvent.click(screen.getByText(en.create))
-    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
+    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true, { status: 'noCompatibleModels' }, 'acme-gateway') })
     expect(mutate).toHaveBeenCalledOnce()
     expect(set).toHaveBeenCalledOnce()
     expect(initialize).not.toHaveBeenCalled()
@@ -1004,7 +1004,7 @@ describe('hand-declared providers', () => {
     fireEvent.change(screen.getByLabelText(`${en.contextWindow} 1`), { target: { value: '65536' } })
     fireEvent.click(screen.getByText(en.create))
 
-    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
+    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true, { status: 'noCompatibleModels' }, 'acme-gateway') })
     expect(firstMutate(mutate)).toEqual({
       ns: 'llm-pi-ai',
       ops: [{
@@ -1234,7 +1234,7 @@ describe('hand-declared providers', () => {
 
     fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'gw-key-2' } })
     fireEvent.click(screen.getByText(en.create))
-    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
+    await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true, { status: 'noCompatibleModels' }, 'acme') })
     // Re-running the profile write would carry the revision this card's own
     // first write superseded, so the Host would answer settings-conflict and
     // the key could never be stored from here at all.
@@ -1747,6 +1747,34 @@ describe('API key field', () => {
 
     expect(screen.getByText(en.keyIllegalCharacters)).toBeTruthy()
     expect(buttonNamed(en.apply).disabled).toBe(true)
+  })
+
+  it('keeps the key for retry when the credential write throws', async () => {
+    const { set } = await mountSection()
+    set.mockRejectedValueOnce(new Error('private transport details'))
+    openEditor('openai')
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'sk-test-retry' } })
+    fireEvent.click(buttonNamed(en.apply))
+    await screen.findByText(en.saveFailed)
+    expect(screen.queryByText('private transport details')).toBeNull()
+    expect(screen.getByDisplayValue('sk-test-retry')).toBeTruthy()
+    fireEvent.click(buttonNamed(en.apply))
+    await waitFor(() => { expect(set).toHaveBeenCalledTimes(2) })
+    expect(set.mock.calls[1]?.[1]).toBe('sk-test-retry')
+  })
+
+  it('accepts a clipboard input and passes the trimmed token to credential storage', async () => {
+    const { set } = await mountSection()
+    openEditor('openai')
+    const key = screen.getByLabelText(en.keyInput)
+    const value = '  sk-test-clipboard-121  '
+    expect(fireEvent.paste(key, { clipboardData: { getData: () => value } })).toBe(true)
+    // jsdom does not insert clipboard text after the paste event.
+    fireEvent.input(key, { inputType: 'insertFromPaste', target: { value } })
+    expect(buttonNamed(en.apply).disabled).toBe(false)
+    fireEvent.click(buttonNamed(en.apply))
+    await waitFor(() => { expect(set).toHaveBeenCalledOnce() })
+    expect(set.mock.calls[0]?.[1]).toBe(value.trim())
   })
 
   it('trims a padded key before storing it', async () => {

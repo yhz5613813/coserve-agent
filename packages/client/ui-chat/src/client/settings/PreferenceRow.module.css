@@ -32,12 +32,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.desc {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
-}
 
 .selector {
   display: inline-flex;

@@ -1,5 +1,5 @@
 import type { StructuralRecord } from './conversation-record';
-import type { Drawing, DrawingNote, DrawingSource } from '../shared/conversation-drawing';
+import type { Drawing, DrawingSource } from '../shared/conversation-drawing';
 import type { CadInspectionJob } from '../shared/cad-inspections';
 import { sourceParameters, type ParameterEdit } from '../shared/source-parameters';
 import type { Part } from '../shared/types';

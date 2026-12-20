@@ -216,7 +216,7 @@
 /* Give the close button its own space so short titles stay fully legible. */
 .panel :global([data-dockkit-tab]):has([data-dockkit-tab-close]) {
   padding-right: 29px;
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm);
   font-weight: 500;
 }
 .panel :global([data-dockkit-tab]) :global([data-dockkit-tab-title]:not([data-dockkit-tab-clipped])) {

@@ -1,3 +1,4 @@
+import { reviewPublication } from './constraint-review.js';
 import { isDeepStrictEqual } from 'node:util';
 import {Optimizations,optimizationRoutes} from './optimization.js';
 import {Deliveries,deliveryRoutes} from './delivery.js';
@@ -225,6 +226,12 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     res.json(files);
   });
   app.get('/api/projects/:id/part-suggestions', async (req, res) => res.json(await store.suggestions(req.params.id)));
+  app.post('/api/projects/:id/constraint-review', async (req, res) => {
+    const id = req.params.id;
+    const part = await store.project(id);
+    if (!part.partId || req.body?.partId !== part.partId) throw new HttpError(409, '零件已变化');
+    res.json(await reviewPublication(history, id, req.body.requestId, req.body.rows, run => cadInspections.read(id, run)));
+  });
   app.get('/api/projects/:id/publications', async (req, res) => res.json(await history.publications(req.params.id)));
   app.get('/api/projects/:id/publications/:revision/features', async (req, res) => res.json(await history.features(req.params.id, req.params.revision)));
   app.post('/api/projects/:id/publications/:revision/restore', async (req, res) => {
@@ -240,6 +247,23 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.get('/api/projects/:id/parts', async (req, res) => res.json(await listParts(req.params.id)));
   // Host choices live with project metadata, outside the editable workspace.
+  app.post('/api/projects/:id/target/new', async (req, res) => {
+    const { sessionId, name } = req.body ?? {};
+    if (typeof sessionId !== 'string' || !sessionId.trim() || typeof name !== 'string' || !name.trim() || name.length > 60)
+      throw new HttpError(400, '会话或零件名称无效');
+    const root = rootOnly(req.params.id);
+    const created = await modify(root, async () => {
+      if (await activeBinding(store, root, sessionId)) throw new HttpError(409, '已有修改目标');
+      const part = await store.createFreshPart(root, name);
+      if (!part.partId) throw new HttpError(409, '新零件缺少标识');
+      const release = store.acquire(part.id);
+      try { await bindPart(store, root, sessionId, { partId: part.partId }); }
+      finally { release(); }
+      return part;
+    });
+    events.emit(root, 'parts_changed', {});
+    res.status(201).json(created);
+  });
   app.post('/api/projects/:id/target', async (req, res) => {
     const { sessionId, partId, part, revision } = req.body;
     if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');

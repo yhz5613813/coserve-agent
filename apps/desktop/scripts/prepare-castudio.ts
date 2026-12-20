@@ -16,7 +16,7 @@ const SOURCE = process.env.COSERVE_CASTUDIO_SOURCE_DIR ?? resolve(REPOSITORY_ROO
 const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')
 
 /** Files the staged service reads at runtime; everything else stays in the source checkout. */
-const STAGED_ENTRIES = ['server', 'shared', 'resources', 'dist', 'src/scene/vendor', 'package.json', 'package-lock.json'] as const
+const STAGED_ENTRIES = ['server', 'shared', 'resources', 'dist', 'src/scene/vendor', 'src/scene/changes.ts', 'src/scene/requirements.ts', 'src/scene/measurements.ts', 'package.json', 'package-lock.json'] as const
 
 function npmCli(): string {
   const candidate = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')

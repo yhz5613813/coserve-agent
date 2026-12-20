@@ -52,8 +52,8 @@ function readEfforts(model: DeepSeekModelDraft): Entries | undefined {
 function withEfforts(model: DeepSeekModelDraft, entries: Entries | undefined): DeepSeekModelDraft {
   const next = { ...model }
   if (entries === undefined) {
-    // Absent is how a hand-declared model says it does not reason.
-    Reflect.deleteProperty(next, 'reasoningEfforts')
+    // Explicit opt-out survives capability detection on first save.
+    next['reasoningEfforts'] = false
     return next
   }
   next['reasoningEfforts'] = Object.fromEntries(entries)

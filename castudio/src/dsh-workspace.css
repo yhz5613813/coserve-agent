@@ -60,7 +60,6 @@
 .embedded-workspace :is(.viewport-empty, .viewport-error, .viewport-notice, .viewport-label) { background: var(--embed-panel); color: var(--embed-text); border: 1px solid var(--embed-border); border-radius: var(--embed-radius); box-shadow: none; }
 .embedded-workspace :is(.viewport-empty, .viewport-error) :is(p, span) { color: var(--embed-muted); }
 .embedded-workspace .viewport-notice .text-button { color: var(--embed-text); }
-.embedded-workspace :is(.tabs) span { background: var(--embed-surface); color: var(--embed-subtle); font-size: 12px; }
 .embedded-workspace :is(.artifact-name, .file-size, .tree-item, .tree-root) { font-size: 13px; }
 .embedded-workspace :is(.file-size, .artifact-name small, .field small, .small-empty, .empty-state) { color: var(--embed-subtle); font-size: 13px; }
 .embedded-workspace .file-size { font-size: 12px; }

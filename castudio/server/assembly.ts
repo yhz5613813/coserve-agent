@@ -41,13 +41,6 @@ export async function partFile(store: Store, rootId: string, slug: string, relat
   return safePath(store.workspace(part.id), relative);
 }
 
-/** Resolves a cross-part reference `part:<slug>/<path relative to that part>` within root project `rootId`. */
-export async function resolvePartReference(store: Store, rootId: string, reference: string): Promise<string> {
-  const match = /^part:([^/]+)\/(.+)$/.exec(reference);
-  if (!match) throw new HttpError(400, '引用格式应为 part:<零件>/<相对路径>');
-  return partFile(store, rootId, match[1], match[2]);
-}
-
 /** Validates an assembly document (format in shared/types.ts) and returns it without unknown keys; throws 422 naming the first bad field. */
 export function validateAssembly(value: unknown): Assembly {
   const bad = (message: string): never => { throw new HttpError(422, `装配文件无效：${message}`); };

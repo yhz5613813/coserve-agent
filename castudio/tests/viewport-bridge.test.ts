@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { applyViewportCommand, buildViewportState, type ViewportBridgeDeps, type ViewportReportInput } from '../src/viewport-bridge.js';
 import type { MeshInfo, Selection, ViewOptions } from '../src/scene/renderer.js';
 import type { ViewportHandle } from '../src/components/Viewport.js';
-import type { ViewportState } from '../shared/viewport.js';
 import { validateViewportState } from '../shared/viewport.js';
 
 const options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };

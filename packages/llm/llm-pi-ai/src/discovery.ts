@@ -25,7 +25,7 @@
 import { INVALID_CREDENTIAL_CODE, LlmError, normalizeApiKey } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
-import { catalogModels } from './catalog.ts'
+import { catalogModels, THINKING_LEVELS } from './catalog.ts'
 import { checkModelEndpoint, modelFetch, networkFault } from './network.ts'
 
 /**
@@ -85,7 +85,11 @@ interface ListingEntry {
   input_modalities?: unknown
   inputModalities?: unknown
   architecture?: { input_modalities?: unknown } | null
-  capabilities?: { vision?: unknown } | null
+  reasoning_efforts?: unknown
+  reasoning_levels?: unknown
+  supported_reasoning_efforts?: unknown
+  reasoningEfforts?: unknown
+  capabilities?: { vision?: unknown; reasoning_efforts?: unknown } | null
   maxOutputTokens?: unknown
   max_tokens?: unknown
   max_output_tokens?: unknown
@@ -231,7 +235,11 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
     const inputs = entry?.input_modalities ?? entry?.inputModalities ?? entry?.architecture?.input_modalities
     const vision = Array.isArray(inputs) && (inputs.includes('text') || inputs.includes('image'))
       ? inputs.includes('image') : entry?.capabilities?.vision
+    const advertised = entry?.reasoning_efforts ?? entry?.supported_reasoning_efforts
+      ?? entry?.reasoning_levels ?? entry?.reasoningEfforts ?? entry?.capabilities?.reasoning_efforts
+    const levels = THINKING_LEVELS.filter(level => Array.isArray(advertised) && advertised.includes(level))
     models.push({
+      ...levels.some(level => level !== 'off') ? { reasoningLevels: levels } : {},
       id,
       name,
       ...(typeof vision === 'boolean' ? { inputModalities: vision ? ['text', 'image'] : ['text'] } : {}),

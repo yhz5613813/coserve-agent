@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Artifact } from '../shared/types.js';
-import { convertedStep, exportOptions, findStepSource, isCatiaOriginal, revisionPattern, uploadNotice, uploadOpenPath } from '../src/components/export-state.js';
+import { convertedStep, exportOptions, findStepSource, isCatiaOriginal, uploadNotice, uploadOpenPath } from '../src/components/export-state.js';
 
 const file = (p: string, kind: Artifact['kind'] = 'model', category: Artifact['category'] = 'cad'): Artifact => ({ path: p, name: p.split('/').at(-1)!, size: 10, modified: 1, kind, category, detail: '' });
 const ready = { installed: true, version: '1', read: true, write: true, formats: ['CATPart', 'CATProduct'] };
@@ -58,10 +58,6 @@ test('mesh items need visible meshes and everything is disabled without a model'
   assert.equal(o.glb.reason, '没有可见的网格');
   const none = exportOptions({ asset: null, files: [], converter: ready, visibleMeshes: 0 });
   assert.equal(none.options.some(x => x.enabled), false); assert.ok(none.options.every(x => x.reason === '没有打开的模型'));
-});
-
-test('revision pattern matches V5-6R20xx only', () => {
-  assert.ok(revisionPattern.test('V5-6R2024')); assert.ok(!revisionPattern.test('V5-6R24')); assert.ok(!revisionPattern.test('V5-6R2024x'));
 });
 
 test('CATIA originals are recognised and matched to their converted STEP', () => {

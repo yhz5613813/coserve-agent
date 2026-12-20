@@ -493,7 +493,7 @@ function DetailTop({ crumbLabel, crumbText, onBack, icon, actions }: {
   readonly actions?: ReactNode
 }): ReactNode {
   return (
-    <div className={css.detailTop}>
+    <div className={css.detailTop} data-window-drag>
       <button type="button" className={css.crumb} aria-label={crumbLabel} onClick={onBack}>
         <IconChevronDownOutlineRegular className={css.crumbIcon} aria-hidden="true" />
         <span>{crumbText}</span>
@@ -1657,7 +1657,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
   return (
     <section className={css.page} data-plugin-panel aria-busy={state.status === 'loading' || refreshing}>
       {showsMoreList ? (
-        <header className={css.moreHead}>
+        <header className={css.moreHead} data-window-drag>
           <Button size="sm" className={css.moreBack} aria-label={t('backToList')} onClick={() => { setView({ kind: 'list' }) }}>
             <IconChevronLeftOutlineMedium size={20} aria-hidden="true" />
           </Button>
@@ -1672,7 +1672,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
               data-plugin-bar
               ref={headerRef}
             >
-              <header className={css.pageHead}>
+              <header className={css.pageHead} data-window-drag>
                 <div className={css.pageHeading}>
                   <h1 className={css.pageTitle} data-plugin-header-part="title">{t('title')}</h1>
                   <div className={css.pageIntro} data-plugin-header-part="intro">

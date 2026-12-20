@@ -1,4 +1,4 @@
-- textbox "发消息或创建任务, / 调用指令, @ 文件或对话":
+- textbox "发消息，/ 指令，@ 引用":
   - paragraph:
     - button "移除引用"
     - text: "## User Comment 2 File: src/extra.ts Side: R Lines: 1 Source: Local (branch) Base: origin/main Diff hunk: ```diff @@ -0,0 +1,1 @@ +export const extra = 1 ``` Comment: 请检查这项修改"

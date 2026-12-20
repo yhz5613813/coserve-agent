@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { constraintDraft, anchorRow, regionRow, reviewedPrompt, splitRequirements } from '../src/client/ModelReview.tsx'
+import { constraintDraft, anchorRow, regionRow, reviewedPrompt } from '../src/client/ModelReview.tsx'
 
 it('continues without inventing requirements when neither kind applies', () => {
   expect(reviewedPrompt('', [])).toContain('本轮不添加约束')
@@ -24,13 +24,10 @@ it('moves the drawing reference with its row without duplicating a stale positio
   expect(reviewedPrompt('', [marked])).toContain(marked)
 })
 
-it('keeps reference offsets and sends only reviewed requirements', () => {
-  const parts = splitRequirements('@tank 筒径 160；壁厚 3\n壁厚 3', [{ offset: 0, length: 5 }])
-  expect(parts).toEqual({ prefix: '@tank', rows: ['筒径 160', '壁厚 3'] })
-  const text = reviewedPrompt(parts.prefix, ['筒径 180', '筒径 180', ''])
+it('keeps the reference prefix and sends each reviewed requirement once', () => {
+  const text = reviewedPrompt('@tank', ['筒径 180', '筒径 180', ''])
   expect(text.startsWith('@tank\n')).toBe(true)
   expect(text.match(/筒径 180/g)).toHaveLength(1)
-  expect(text).not.toMatch(/160|壁厚/)
 })
 
 it('drafts an edit as a full list for review and keeps other rows and the reference kind', () => {

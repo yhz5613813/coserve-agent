@@ -326,6 +326,32 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
     played.current = flash.serial
     return panel.active ? flashPane(panelRef.current, flash) : undefined
   }, [flash, panel.active, panelRef])
+  // Closing CAD restores the normal workspace width before the outgoing dock has slid away.
+  const lastOpenWidth = useRef(width)
+  const interruptedWidth = useRef<number>()
+  const previousMode = useRef({ fullscreen, expanded, auto: panel.autoFullscreen })
+  useLayoutEffect(() => {
+    const previous = previousMode.current
+    previousMode.current = { fullscreen, expanded, auto: panel.autoFullscreen }
+    const element = panelRef.current
+    const interrupted = interruptedWidth.current
+    interruptedWidth.current = undefined
+    if (!element?.animate || !expanded || !previous.expanded || previous.fullscreen === fullscreen
+      || previous.auto || panel.autoFullscreen || !panel.active
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // Only explicit fullscreen toggles ease. Dragging and window resizing stay live.
+    const style = getComputedStyle(element)
+    const from = interrupted !== undefined ? `${interrupted}px` : previous.fullscreen ? '100vw' : `calc(${lastOpenWidth.current}px - var(--dsh-frame-panel-gap, 0px))`
+    const animation = element.animate([{ width: from }, { width: element.style.width }], {
+      duration: 320, easing: style.getPropertyValue('--ds-ease-in-out').trim() || 'ease-in-out',
+    })
+    return () => {
+      if (animation.playState === 'running') interruptedWidth.current = element.getBoundingClientRect().width
+      animation.cancel()
+    }
+  }, [fullscreen, expanded, panel.autoFullscreen, panel.active, panelRef])
+  useLayoutEffect(() => { if (expanded) lastOpenWidth.current = width }, [expanded, width])
+  const slideWidth = expanded ? width : lastOpenWidth.current
   // True from the render that opens the on-screen panel until a transition in
   // it ends, the panel closes, or it leaves the screen, which cancels the
   // slide; the stylesheet starts items mounted meanwhile at the closed position.
@@ -341,8 +367,8 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
     <div
       ref={panelRef}
       className={css.panel}
-      style={{ width: fullscreen ? '100vw' : `calc(${width}px - var(--dsh-frame-panel-gap, 0px))`,
-        '--dsh-sidebar-width': fullscreen ? '100vw' : `${width}px` } as CSSProperties}
+      style={{ width: fullscreen ? '100vw' : `calc(${slideWidth}px - var(--dsh-frame-panel-gap, 0px))`,
+        '--dsh-sidebar-width': fullscreen ? '100vw' : `${slideWidth}px` } as CSSProperties}
       data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
       data-sidebar-right-open={expanded || undefined}

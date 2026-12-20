@@ -45,6 +45,9 @@ function parseRequest<T>(method: string, schema: z.ZodType<T>, value: unknown): 
 function projectCredentialInfo(info: CredentialInfo): CredentialInfo {
   return {
     configured: info.configured,
+    ...info.configured && info.source === 'file' && info.maskedKey !== undefined
+      && /^[\x21-\x7e]{5}••••••••(?:[\x21-\x7e]{2}|[\x21-\x7e]{4})$/.test(info.maskedKey)
+      ? { maskedKey: info.maskedKey } : {},
     ...info.source === undefined ? {} : { source: info.source },
     writable: info.writable,
   }
@@ -101,7 +104,11 @@ export class CredentialsController extends TypertRemoteService {
     const request = parseRequest('credentials.set', setRequestSchema, { ref, value })
     const branded = credentialRef(request.ref)
     const credentials = this.provider()
-    await this.write(request.ref, () => credentials.set(branded, request.value))
+    await this.write(request.ref, async () => {
+      await credentials.set(branded, request.value)
+      const active = await credentials.resolve(branded).catch(() => undefined)
+      if (active?.value !== request.value) throw new Error('Runtime credential did not match the saved value')
+    })
   }
 
   /**

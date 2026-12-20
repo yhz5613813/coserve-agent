@@ -1,4 +1,4 @@
-/* NEW SESSION hero: brand mark, headline and subtitle, workspace chip
+/* NEW SESSION hero: brand mark, headline, workspace chip
    above the shared InputBar card. The input itself is InputBar — only stack
    geometry and the chip live here. */
 
@@ -39,17 +39,6 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
-  text-wrap: balance;
-}
-
-.subtitle {
-  align-self: center;
-  max-width: 30em;
-  margin: 0 0 14px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 15px;
-  line-height: 24px;
-  text-align: center;
   text-wrap: balance;
 }
 

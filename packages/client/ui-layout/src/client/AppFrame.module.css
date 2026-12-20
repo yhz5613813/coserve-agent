@@ -282,6 +282,15 @@
   overflow: visible;
 }
 
+/* Keep the Windows caption toggle fixed while the full-width list slides under the clip. */
+:global([data-windows-titlebar]) .frame:not([data-sidebar-drawer]) .sidebarCol {
+  display: flex;
+  justify-content: flex-end;
+}
+:global([data-windows-titlebar]) .frame:not([data-sidebar-drawer]) .sidebarCol > * {
+  flex-shrink: 0;
+}
+
 .frame[data-sidebar-drawer] {
   --dsh-frame-leading-clearance: 48px;
   overflow: clip;
@@ -343,6 +352,8 @@
 }
 
 .frame[data-cad] .sidebarCol {
+  --ds-transition-duration-slow: 380ms;
+  will-change: transform;
   inset: calc(var(--dsh-windows-titlebar-height, 0px) + 8px) auto auto 8px;
   height: min(640px, calc(100% - var(--dsh-windows-titlebar-height, 0px) - 16px));
   border-radius: var(--dsw-radius-lg);

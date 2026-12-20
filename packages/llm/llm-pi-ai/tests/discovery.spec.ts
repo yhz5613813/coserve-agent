@@ -572,3 +572,14 @@ describe('recorded provider listings', () => {
     await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: server.url, api })).resolves.toEqual(models)
   })
 })
+
+it('accepts only advertised supported reasoning levels alongside image metadata', async () => {
+  const server = await listingServer({ body: JSON.stringify({ data: [
+    { id: 'a', reasoning_efforts: ['high', 'off', 'bogus'], input_modalities: ['image', 'text'] },
+    { id: 'b', reasoning_efforts: ['off'] },
+  ] }) })
+  expect(await discoverModels({ baseURL: server.url })).toEqual([
+    { id: 'a', name: 'a', reasoningLevels: ['off', 'high'], inputModalities: ['text', 'image'] },
+    { id: 'b', name: 'b' },
+  ])
+})

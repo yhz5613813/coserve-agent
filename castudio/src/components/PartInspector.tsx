@@ -156,10 +156,11 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const [meshSearch, setMeshSearch] = useState('');
   const filtered = meshes.filter(m => m.name.toLowerCase().includes(meshSearch.trim().toLowerCase()));
   // While values are being rebuilt their rows are on top; afterwards the card returns to where it was, unless the user scrolled meanwhile.
-  const root = useRef<HTMLDivElement>(null), changing = !!source && !!edits?.length;
+  const root = useRef<HTMLDivElement>(null), changing = !!edits?.length;
   useLayoutEffect(() => {
     const scroller = root.current?.closest<HTMLElement>('.studio-card-body'), target = root.current?.querySelector<HTMLElement>('[data-section=parameters]');
     if (!changing || !active || !scroller || !target) return;
+    const firstBuild = !source;
     const before = { top: scroller.scrollTop, open: sections.parameters }, gestures = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     let following = true;
     const release = () => { following = false; };
@@ -170,8 +171,8 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     return () => {
       resized.disconnect(); gestures.forEach(type => scroller.removeEventListener(type, release));
       if (!following) return;
-      setSections(old => ({ ...old, parameters: before.open }));
-      requestAnimationFrame(() => { scroller.scrollTop = before.top; });
+      setSections(old => ({ ...old, parameters: firstBuild || before.open }));
+      if (!firstBuild) requestAnimationFrame(() => { scroller.scrollTop = before.top; });
     };
   }, [changing, active]);
   const matching = graph?.revision === current?.id && graph?.models.some(m => m.path === path && m.hash === hash?.replace(/^sha256:/, ''));
@@ -369,7 +370,9 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const similar = count(c => !c.tone && c.reference?.status === 'similar');
   const open = constraints.length - violations - satisfied - busy - similar;
   const problems = [violations && `${violations} 不满足`, open && `${open} 待核对`, busy && `${busy} 处理中`].filter(Boolean);
-  const summary = (problems.length ? problems : [satisfied && `${satisfied} 项吻合`, similar && `${similar} 项轮廓相近`].filter(Boolean)).join(' · ');
+  const summary = checklist && satisfied > 0 && !busy && !violations && open > 0 && !similar
+    ? `${satisfied}/${constraints.length} 吻合 · ${open} 待核对`
+    : (problems.length ? problems : [satisfied && `${satisfied} 项吻合`, similar && `${similar} 项轮廓相近`].filter(Boolean)).join(' · ');
   const priority = (c: Constraint) => c.tone === 'fail' ? 0 : c.tone === 'pass' ? 4 : c.reference?.status === 'different' ? 1 : c.reference?.status === 'similar' ? 3 : 2;
   constraints.sort((a,b) => priority(a) - priority(b));
   const constraintRow = (c: Constraint) => {
@@ -413,7 +416,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const all = readFaces(model);
     engine.focusFaces(measuredFaces.faces!.flatMap(box => faceInBox(all, box) ?? []));
   }, [measuredFaces?.key, measuredFaces?.tone, meshes]);
-  const locked = building ? '参数已锁定' : agent ? 'AI 正在处理，参数已锁定' : blocked ? '源码未保存，暂不可改' : '';
+  const locked = building ? '参数已锁定' : agent ? 'AI 处理中' : blocked ? '源码未保存，暂不可改' : '';
   const { selection, onHint } = useContext(StageContext);
   const [trace, setTrace] = useState<BuildRun>();
   const expanded = !assemblyPanel && ((sections.features && active) || !!selection?.cadFace || !!selection?.feature) && !loading && !morphing;
@@ -548,13 +551,13 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     </Section>}
 
     {!assemblyPanel && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title="参数" count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
-      {!source ? <p>{path ? '未关联参数源码' : '暂无模型'}</p>
-        : source.startsWith('parametric/') ? <>
+      {!source && !changing ? <p>{path ? '未关联参数源码' : '暂无模型'}</p>
+        : source?.startsWith('parametric/') ? <>
           <StageValues rows={declaredValues.map(p => ({ label: parameterLabel(p), value: [p.value, p.unit].filter(v => v != null).join(' ') }))}/>
           <dl>{values.filter(line=>!declaredValues.some(p=>p.name===assignment(line).name)).map((line, i) => { const { name, value, note } = assignment(line); return [<dt key={'t' + i} title={line}>{name}{note && !note.startsWith('ui:') && <small>{note}</small>}</dt>, <dd key={'d' + i}>{value}</dd>]; })}</dl>
-        </> : <ParameterControls key={source} projectId={project.id} source={source} version={`${current?.id}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source.replace(/\.py$/i, '.parameters.json'))?.modified}`}
+        </> : <ParameterControls key={source} projectId={project.id} source={source ?? ''} version={`${current?.id}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source?.replace(/\.py$/i, '.parameters.json'))?.modified}`}
           locked={!!locked} onCount={setParameterCount} edits={edits ?? []} rebuild={rebuild} onEdit={onEdit}/>}
-      {(!source || source.startsWith('parametric/')) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? '打开参数程序' : '参数化建模'}</button></nav>}
+      {(!source && !changing || source?.startsWith('parametric/')) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? '打开参数程序' : '参数化建模'}</button></nav>}
     </Section></div>}
 
     {!assemblyPanel && <Section {...section('features')} icon={<ListTree/>} title="特征树" count={operations.length || ''}>
@@ -601,7 +604,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
 
     <Section {...section('history')} icon={<History/>} title="发布历史" count={releases.length ? releases.length + ' 版' : ''}>
       {!releases.length && <p>还没有发布版本</p>}
-      {blocked && releases.length > 1 && <p className="pi-note"><Lock/>正在处理或有未保存的修改，暂时不能恢复历史版本。</p>}
+      {blocked && releases.length > 1 && <p className="pi-note"><Lock/>处理中或未保存，暂不可恢复</p>}
       <ol className="pi-timeline">{releases.map((r, i) => {
         const label = '第 ' + (releases.length - i) + ' 版';
         const model = r.formats.find(f => f === path) ?? r.formats.find(f => /\.(step|stp|glb|stl|obj)$/i.test(f));
@@ -618,6 +621,6 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
         </li>;
       })}</ol>
     </Section>
-    {current && !current3d && path && <p className="pi-note">视口显示的 {path.split('/').pop()} 不属于当前发布版本。</p>}
+    {current && !current3d && path && <p className="pi-note">{path.split('/').pop()} 非当前版本</p>}
   </div>;
 }

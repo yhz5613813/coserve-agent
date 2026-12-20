@@ -281,6 +281,10 @@ export function apply(ctx: Context): void {
   const declinedParts = createSnapshotStore<{ declined: SessionId[] }>({ declined: [] })
   const partChoiceFace = (sessionId: SessionId): PartChoiceFace => ({
     hooks: { cad: controller.snapshot, partDeclined: declinedParts },
+    showProjects: id => {
+      openCad()
+      if (id !== undefined) void controller.open(id)
+    },
     loadParts: async (project) => {
       const [parts, shown, binding] = await Promise.all([
         controller.parts(project.id), controller.shownPart(project, sessionId),
@@ -315,6 +319,13 @@ export function apply(ctx: Context): void {
     const events = ctx.sessions.binding(id)!.eventSource
     const sync = (initial = false) => {
       const { entries, change } = events.getSnapshot()
+      if (!initial && change.kind === 'append') {
+        for (const { event } of change.entries) {
+          if (event.type !== 'cad/created-target') continue
+          const { projectId, partId, slug } = event.data
+          if (projectOf(id)?.id === projectId) controller.requestOpen(id, { projectId, partId, part: slug, revision: null })
+        }
+      }
       if (!initial && change.kind === 'append' && !change.entries.some(({ event }) =>
         event.type === 'user/message' || event.type === 'turn/end')) return
       const { confirmed, proposal, analyzing, images } = constraintHistory(entries, id)
@@ -375,8 +386,7 @@ export function apply(ctx: Context): void {
   let confirming: Context | undefined
   ctx.on('conversation/review-prompt', (binding, attempt) => {
     const { sessionId, ctx: scope } = binding
-    const target = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.cadPart
-    if (!attempt.occurrences.some(item => item.source === CAD_PART_SOURCE) && !target) return
+    if (!projectOf(sessionId)) return
     if (!attempt.draftSnapshot.trim() && !attempt.attachmentIds.length) return
     const state = reviewFor(scope, sessionId).getSnapshot()
     if (!state.enabled) return

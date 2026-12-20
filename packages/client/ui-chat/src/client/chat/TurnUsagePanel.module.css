@@ -58,7 +58,7 @@
   }
 }
 
-/* Narrow viewport: the pills collapse to bare icons with the sibling
+/* Narrow container: the pills collapse to bare icons with the sibling
    `.action` geometry (28px circle, 6px padding, centered glyph); the
    label-padding rebate no longer applies, so the pair keeps the row's plain
    8px rhythm. The dialogs keep the words. */

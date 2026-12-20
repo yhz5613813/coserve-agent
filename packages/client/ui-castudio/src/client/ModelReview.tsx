@@ -20,13 +20,6 @@ export interface ReviewFace {
   confirm(state: ReviewState, input: InputState): void
 }
 
-/** Leave inline references and quotations in their original positions for DSH serialization. */
-export function splitRequirements(text: string, spans: readonly { offset: number; length: number }[]) {
-  const end = spans.reduce((n, span) => Math.max(n, span.offset + span.length), 0)
-  const rows = [...new Set(text.slice(end).split(/[\n；;]+/).map(row => row.trim()).filter(Boolean))]
-  return { prefix: text.slice(0, end), rows: rows.length ? rows : [''] }
-}
-
 /** Only the reviewed rows enter the prompt. Attachments stay with the native composer. */
 export function reviewedPrompt(prefix: string, rows: string[]) {
   const values = [...new Map(rows.map(row => row.trim()).filter(rowText).map(row => [requirementKey(row),row])).values()]

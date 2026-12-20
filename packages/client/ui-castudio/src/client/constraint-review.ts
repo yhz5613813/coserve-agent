@@ -34,7 +34,12 @@ export function conflictingDimensions(rows:string[]) {
   return false
 }
 
-function proposalRows(text: string) {
+/**
+ * Parse the confirmable rows an analysis reply proposes.
+ * @param text - Full assistant reply.
+ * @returns Distinct rows, an empty list for an explicit "no new constraints", or undefined when nothing can be confirmed.
+ */
+export function proposalRows(text: string) {
   const section = text.split(/^#{1,4}\s*待确认约束[：:]?\s*$/m)
   if (section.length !== 2) return
   const lines = section[1]!.trim().split(/\r?\n/).filter(line => line.trim())
@@ -70,10 +75,6 @@ function proposalRows(text: string) {
   return distinct.size ? [...distinct.values()] : undefined
 }
 
-export function proposedRows(text: string) {
-  return proposalRows(text) ?? []
-}
-
 type Entries = ReturnType<SessionBinding['eventSource']['getSnapshot']>['entries']
 type Event = Extract<Entries[number], { type: 'event' }>['event']
 type Content = Extract<Event, { type: 'user/message' }>['data']['content'][number]
@@ -84,6 +85,13 @@ export interface ConfirmedRows { projectId: string; partId: string; rows: string
 export function constraintHistory(entries: Entries, sessionId?: string) {
   type Binding = { projectId:string; partId:string; sessionId:string; revision:string|null; analysisId:string }
   const bindings = new Map<string,Binding>()
+  // Creation is approved after the analysis request, so resolve its identity before replay.
+  for (const entry of entries) {
+    if (entry.type !== 'event' || entry.event.type !== 'cad/created-target') continue
+    const { projectId, partId, review } = entry.event.data
+    if (review && review.sessionId === sessionId)
+      bindings.set(review.analysisId, { ...review, projectId, partId, revision: null })
+  }
   let analysis: Binding | undefined
   const confirmed = new Map<string, ConfirmedRows>()
   let part: Omit<ConfirmedRows, 'rows'> | undefined

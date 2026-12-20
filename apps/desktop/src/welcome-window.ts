@@ -27,6 +27,8 @@ export function welcomeWindowOptions(platform: NodeJS.Platform, locale: DesktopL
     useContentSize: true,
     center: true,
     resizable: false,
+    // A minimized modal can leave its disabled owner as the only taskbar entry.
+    minimizable: mode !== 'setup',
     maximizable: false,
     fullscreenable: false,
     show: false,
@@ -52,6 +54,17 @@ export function welcomeWindowOptions(platform: NodeJS.Platform, locale: DesktopL
       webSecurity: true,
     },
   }
+}
+
+/** Restore the modal's owner first on a second launch or application activation. */
+export function focusSetupWindow(setup: BrowserWindow | undefined, owner: BrowserWindow | undefined): boolean {
+  if (!setup || setup.isDestroyed()) return false
+  if (owner && !owner.isDestroyed() && owner.isMinimized()) owner.restore()
+  if (setup.isDestroyed()) return false
+  if (setup.isMinimized()) setup.restore()
+  setup.show()
+  setup.focus()
+  return true
 }
 
 let disposeActiveHandlers: (() => void) | undefined

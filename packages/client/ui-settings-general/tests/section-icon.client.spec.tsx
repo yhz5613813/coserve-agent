@@ -43,6 +43,7 @@ it('renders a contributed section icon and restores the default after its plugin
     else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
   })
   const c = await start()
+  const initialIcons = [...c.ctx.slots.entries('settings.section.icon')]
   const plugin = c.ctx.plugin(contribution)
   await act(async () => { await plugin })
   // Without the account row, the sidebar's Settings button opens the panel directly.
@@ -77,5 +78,5 @@ it('renders a contributed section icon and restores the default after its plugin
   expect(general.querySelector('svg')?.getAttribute('data-icon')).toBe(fallback)
   await act(async () => { await plugin.dispose() })
   expect(screen.queryByRole('button', { name: 'Custom' })).toBeNull()
-  expect(c.ctx.slots.entries('settings.section.icon')).toHaveLength(0)
+  expect(c.ctx.slots.entries('settings.section.icon')).toEqual(initialIcons)
 }, 60_000)

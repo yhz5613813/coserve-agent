@@ -1,5 +1,5 @@
 /** Localized two-column selector shared by Chat preference rows. */
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './PreferenceRow.module.css'
 
@@ -17,6 +17,7 @@ export function PreferenceRow({ title, description, value, selectedLabel, option
   onSelect: (value: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const descriptionId = useId()
   const selectorRef = useRef<HTMLButtonElement>(null)
   const closeMenu = () => { setOpen(false) }
   const selectMode = (id: string) => {
@@ -27,6 +28,8 @@ export function PreferenceRow({ title, description, value, selectedLabel, option
   const selector = (
     <button
       ref={selectorRef}
+      aria-describedby={descriptionId}
+      title={description}
       type="button"
       className={css.selector}
       aria-haspopup="menu"
@@ -42,7 +45,7 @@ export function PreferenceRow({ title, description, value, selectedLabel, option
     <div className={css.row}>
       <div className={css.rowText}>
         <div className={css.title}>{title}</div>
-        <div className={css.desc}>{description}</div>
+        <span hidden id={descriptionId}>{description}</span>
       </div>
       <Menu
         open={open}

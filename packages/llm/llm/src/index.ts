@@ -611,6 +611,21 @@ export class LlmRuntime extends TypertRemoteService {
     request: LlmModelDiscoveryRequest,
     signal?: AbortSignal,
   ): Promise<LlmDiscoveredModel[]> {
+    if (request.chatCheck === true) {
+      const provider = request.provider
+      if (!provider || this.directory.get(provider)?.settingsNs !== settingsNs
+        || request.apiKey !== undefined || request.baseURL !== undefined || request.api !== undefined || request.imageCheck !== undefined) {
+        throw new LlmError('Invalid saved route', 'INVALID_DISCOVERY')
+      }
+      const timeout = AbortSignal.timeout(15000)
+      const stop = signal ? AbortSignal.any([timeout, signal]) : timeout
+      const expired = new Promise<never>((_, reject) => {
+        const abort = () => reject(new LlmError('CHAT_TIMEOUT', 'TIMEOUT'))
+        if (stop.aborted) abort()
+        else stop.addEventListener('abort', abort, { once: true })
+      })
+      return Promise.race([this.checkChat(provider, stop), expired])
+    }
     const discover = this.discoveries.get(settingsNs)
     if (discover === undefined) {
       throw new LlmError(`no model discovery is registered for "${settingsNs}"`, 'NO_DISCOVERY')
@@ -633,10 +648,38 @@ export class LlmRuntime extends TypertRemoteService {
         ...model.name === undefined ? {} : { name: model.name },
         ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
         ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
+        ...model.reasoningLevels === undefined ? {} : { reasoningLevels: [...model.reasoningLevels] },
         ...model.inputModalities === undefined ? {} : { inputModalities: [...model.inputModalities] },
       })
     }
     return models
+  }
+
+  /** Exercise the same prepared adapter as a turn, outside the retry and replay middleware. */
+  private async checkChat(provider: string, signal: AbortSignal): Promise<LlmDiscoveredModel[]> {
+    const first = (await this.listModels(provider))[0]
+    if (!first) return []
+    const model = first.id
+    const info = await this.resolveModelInfo(provider, model)
+    const off = info.reasoning?.efforts.find(e => e.id === 'off')
+    signal.throwIfAborted()
+    let answered = false
+    for await (const part of this.adapterStream({
+      provider, model, signal, maxTokens: 16,
+      ...off ? { reasoningEffort: off.id } : {},
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply OK' }] }],
+    })) {
+      if (part.type === 'text-delta' && part.text.trim()) answered = true
+      if (part.type === 'block-end' && part.block.type === 'text' && part.block.text.trim()) answered = true
+      if (part.type !== 'finish') continue
+      if (answered && part.reason.kind === 'stop' && !signal.aborted) return [{ id: model }]
+      if (part.reason.kind === 'error' || part.reason.kind === 'aborted') {
+        const status = part.reason.failure.status
+        throw new LlmError('CHAT_FAILED_' + String(status ?? 0), 'DISCOVERY_FAILED')
+      }
+      break
+    }
+    throw new LlmError('CHAT_INCOMPLETE', 'DISCOVERY_FAILED')
   }
 
   /**

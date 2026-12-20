@@ -33,7 +33,7 @@ export function ThermalPowerCurve({points,power,end,duration,disabled,onChange}:
         <button className="icon-button" title="删除曲线点" disabled={disabled||points.length<=2} onClick={()=>onChange(points.filter((_,j)=>j!==i))} aria-label={'删除曲线点 '+(i+1)}><Trash2 size={14}/></button>
       </div>)}</div>
       <div className="ui-actions"><button className="button" disabled={disabled||points.length>=128} onClick={()=>onChange(insertPowerPoint(points,end))}>增加控制点</button><button className="button" disabled={disabled} onClick={()=>onChange([])}>恢复恒定功率</button></div>
-      <p className="ui-hint">拖动控制点调整时间和功率；启停仍由开始与结束时间控制。</p>
+      <p className="ui-hint">拖动调功率，启停另设</p>
     </>}
   </div>;
 }

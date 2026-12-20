@@ -61,7 +61,7 @@ export function Welcome({ api }: { api: WelcomeApi }) {
       const result = await api.saveApiKey(value, endpoint === '' ? undefined : endpoint)
       if (!mounted.current) return
       if (result.ok) setDraft('')
-      else setError(m.welcomeKeyFailed)
+      else setError(result.saved ? m.welcomeChatFailed : m.welcomeKeyFailed)
     } catch {
       if (mounted.current) setError(m.welcomeKeyFailed)
     } finally {

@@ -13,6 +13,8 @@ import { DESKTOP_IPC } from '../src/ipc.ts'
 const state = vi.hoisted(() => ({
   appListeners: new Map<string, (...args: unknown[]) => void>(),
   dialogLocale: undefined as (() => DesktopLocale) | undefined,
+  focusSetup: vi.fn(),
+  setupClosed: false,
   beforeRead: vi.fn(async () => {}),
   beforeWelcome: vi.fn(async () => {}),
   copy: vi.fn(),
@@ -157,11 +159,13 @@ vi.mock('../src/update-coordinator.ts', () => ({ DesktopUpdateCoordinator: class
   check = vi.fn(async () => this.state)
   dispose = vi.fn()
 } }))
-vi.mock('../src/welcome-window.ts', () => ({
+vi.mock('../src/welcome-window.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/welcome-window.ts')>(),
   openWelcomeWindow: async (locale: DesktopLocale, operations: WelcomeHostOperations, parent?: unknown) => {
     state.welcomeLocale = locale
     state.setupParent = parent
-    if (parent !== undefined) return { once: vi.fn(), close: vi.fn(), isDestroyed: () => false }
+    if (parent !== undefined) return { once: vi.fn(), close: vi.fn(), isDestroyed: () => state.setupClosed,
+      isMinimized: () => true, restore: vi.fn(), show: vi.fn(), focus: state.focusSetup }
     state.operations = operations
     await state.beforeWelcome()
     return { once: vi.fn(), close: state.closeWelcome, isDestroyed: () => false,
@@ -179,6 +183,8 @@ afterEach(() => {
 
 it.each([false, true])('asks only for a model API key at startup and keeps update focus out of a later login or skip (Windows update=%s)', async (updated) => {
   vi.resetModules()
+  state.setupClosed = false
+  state.focusSetup.mockClear()
   vi.clearAllMocks()
   state.preference = 'zh'
   state.hasApiKey = false
@@ -217,6 +223,10 @@ it.each([false, true])('asks only for a model API key at startup and keeps updat
   expect(state.startHost).toHaveBeenCalledOnce()
   expect(state.loadWorkspace).toHaveBeenCalledExactlyOnceWith('dsh-app://app/')
   expect(state.showWorkspace).toHaveBeenCalledOnce()
+  activate()
+  expect(state.focusSetup).toHaveBeenCalledTimes(2)
+  expect(state.showWorkspace).toHaveBeenCalledOnce()
+  state.setupClosed = true
   const signedOut: AccountView = { status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } }
   state.accountListener!({ ...signedOut, status: 'credential-stored' })
   state.accountListener!(signedOut)

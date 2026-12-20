@@ -392,3 +392,48 @@ test('part relations survive session changes, guard unpinned publication and cle
     await publish()
   } finally { await f.cleanup() }
 })
+
+test('new target is exclusive, never reuses a reference and cannot replace a binding', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('housing');
+    const old = await f.store.createPart(root.id, 'Bracket');
+    const create = (name: string) => f.send(root.id + '/target/new', 'POST', { sessionId: 'fresh', name });
+    assert.equal((await create('bracket')).status, 409);
+    const read = async () => (await f.send(root.id + '/target?client=fresh', 'GET')).json();
+    assert.equal(await read(), null);
+    const results = await Promise.all([create('Lid'), create('Base')]);
+    assert.equal(results.filter(r => r.status === 201).length, 1);
+    const part = await results.find(r => r.status === 201)!.json();
+    assert.notEqual(part.partId, old.partId);
+    assert.equal((await read()).partId, part.partId);
+    assert.equal((await create('Another')).status, 409);
+    assert.equal((await f.store.parts(root.id)).length, 3);
+  } finally { await f.cleanup(); }
+});
+
+test('constraint review measures a frozen publication, rejects stale runs and keeps references open', async () => {
+  const f = await appFixture();
+  try {
+    const part = await f.store.createProject('review'), id = part.id, history = new History(f.store);
+    await fs.writeFile(path.join(f.store.workspace(id), 'body.py'), 'source');
+    const step = await fs.readFile(new URL('./fixtures/stepped-boss.step', import.meta.url));
+    const publish = (requestId: string, base: string | null, bytes: Buffer) => history.publish(id,
+      { requestId, archive: 'builds/'+requestId, primarySource:'body.py', sources:['body.py'] }, new Map([['body.step',bytes]]),base);
+    const first = await publish('first',null,step);
+    const review = (requestId:string, rows:string[]) => f.send(id+'/constraint-review','POST',{partId:part.partId, requestId,rows});
+    const row = '中心孔 · 贯通直径 12 mm';
+    const result = await (await review('first',[row,'中心孔 · 直径 13 mm','未指定 · 直径 12 mm','【参考】同心'])).json();
+    assert.equal(result.revision,first.id);
+    assert.deepEqual(result.checks.map((c:{status:string})=>c.status),['pass','fail','unknown']);
+    assert.equal(result.references.length,1);
+    assert.equal(result.accepted,false);
+    assert.equal((await (await review('first',[row])).json()).accepted,true);
+    assert.equal((await (await review('first',['【参考】同心'])).json()).accepted,false);
+    await publish('second',first.id,Buffer.from('invalid'));
+    assert.equal((await review('first',[row])).status,409);
+    const broken = await (await review('second',[row])).json();
+    assert.equal(broken.accepted,false);
+    assert.equal(broken.unknown,1);
+  } finally { await f.cleanup(); }
+});

@@ -176,7 +176,11 @@ function describableReasoningLevel(
   model: Model<Api>,
   effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
+  if (effort === undefined) {
+    const supported = getSupportedThinkingLevels(model)
+    const preferred: ModelThinkingLevel[] = ['medium', 'high', 'low', 'minimal', 'xhigh', 'max']
+    return preferred.find(level => supported.includes(level))
+  }
   return getSupportedThinkingLevels(model).some(level => level === effort)
     ? effort as ModelThinkingLevel
     : undefined
@@ -187,7 +191,7 @@ function resolveReasoningLevel(
   model: Model<Api>,
   effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
+  if (effort === undefined) return describableReasoningLevel(model, undefined)
   const supported = getSupportedThinkingLevels(model)
   if (supported.some(level => level === effort)) return effort as ModelThinkingLevel
   throw new LlmError(

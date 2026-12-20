@@ -283,7 +283,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
           {!!area&&<p className="ui-hint">选区 {(area*1e6).toFixed(3)} mm²{kind==='heat'&&` · 平均热流密度 ${Number(row.power_W)>0?(Number(row.power_W)/area).toPrecision(5):'待填写功率'} W/m²`}</p>}
         </>:<Empty icon={<Thermometer size={20}/>} text="还没有热源或散热区。点击「＋ 热源」新增，再在模型上点击放置。"/>}
       </fieldset>
-      {resolving&&<p className="ui-hint" role="status">正在核对选区与实际面积…</p>}{selectionError&&<p role="alert" className="form-error">{selectionError}</p>}
+      {resolving&&<p className="ui-hint" role="status">正在核对选区面积…</p>}{selectionError&&<p role="alert" className="form-error">{selectionError}</p>}
       {!!unconfirmed&&<p role="alert" className="form-error">模型或热表面已变化，还有 {unconfirmed} 个条件需要重新选区</p>}
       {errorLine}
       <div className="ui-actions"><button className="button primary" disabled={unconfirmed>0} title={unconfirmed?'还有条件需要重新选区':undefined} onClick={()=>onStep(3)}>下一步</button><span className="ui-spacer"/>
@@ -307,7 +307,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
         <div className="ui-grid">{[['k','导热系数 W/(m·K)'],['rho','密度 kg/m³'],['cp','比热 J/(kg·K)']].map(([key,label])=><Numeric key={key} label={label} value={material[key]} onCommit={value=>setConfig({base_material:{...material,[key]:value}})}/>)}</div>
         <div className="ui-grid"><label className="ui-field">分析类型<select value={String(config.analysis_mode||'transient')} onChange={event=>setConfig({analysis_mode:event.target.value})}><option value="transient">瞬态（升温与冷却）</option><option value="steady">稳态</option></select></label>{scalar('duration_s','仿真总时长 s')}</div>
         <div className="ui-grid">{scalar('initial_C','初温 °C')}{scalar('ambient_C','环境 °C')}{scalar('default_h','对流 W/(m²·K)')}</div>
-        <p className="ui-hint">预设值仅供参考，请核对实际材料。</p>
+        <p className="ui-hint">请核对实际材料</p>
       </fieldset>
       {errorLine}
       <div className="ui-actions"><button className="button primary" disabled={locked||!loaded||!surface||!!rawError||unconfirmed>0} onClick={()=>void save(true)}>{working?'正在处理…':'运行热仿真'}</button><button className="text-button" disabled={locked||!loaded||!!rawError} onClick={()=>void save()}>保存工况</button><span className="ui-hint">{busy?'计算中，工况已冻结':dirty?'有未保存修改':'已保存'}</span></div>

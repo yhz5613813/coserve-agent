@@ -1,3 +1,4 @@
+import { sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -25,6 +26,36 @@ async function finish(builds: Builds, id: string, run: string) {
   while (Date.now() < until) { const value = await builds.read(id, run); if (!['preparing', 'running'].includes(value.state)) return value; await new Promise(r => setTimeout(r, 100)); }
   throw new Error('build did not finish');
 }
+test('first build advertises controls before publication and rebuilds the edited driving values together', async () => {
+  const f = await fixture();
+  try {
+    const source = [
+      'from pathlib import Path', '# ---- params: dimensions ----',
+      'WIDTH = 25.0 # ui: slider(10, 80, step=0.5, unit="mm", label="宽度")',
+      'HEIGHT = 4.0 # 高度', 'AREA = WIDTH * HEIGHT',
+      'Path("body.step").write_text("#1=MANIFOLD_SOLID_BREP(%s)" % AREA)', '',
+    ].join('\n');
+    const first = await f.builds.start(f.id, 'body.py', null, undefined, 'cadflow', source);
+    assert.deepEqual(first.edits?.map(e => [e.name, e.to, e.min, e.max]), [
+      ['WIDTH', 25, 10, 80], ['HEIGHT', 4, undefined, undefined],
+    ]);
+    assert.equal(first.edits?.[0].step, 0.5);
+    const entry = path.join(f.workspace, 'body.py');
+    await assert.rejects(fs.access(entry), { code: 'ENOENT' });
+    assert.equal((await finish(f.builds, f.id, first.id)).state, 'succeeded');
+    await f.builds.publish(f.id, first.id);
+    const saved = await fs.readFile(entry, 'utf8');
+    const candidate = withSourceValues(saved, { WIDTH: 32.5, HEIGHT: 8 });
+    const next = await f.builds.start(f.id, 'body.py', saved, undefined, 'cadflow', candidate);
+    assert.deepEqual(next.edits?.map(e => [e.name, e.from, e.to]), [['WIDTH',25,32.5], ['HEIGHT',4,8]]);
+    assert.equal((await finish(f.builds, f.id, next.id)).state, 'succeeded');
+    await f.builds.publish(f.id, next.id);
+    assert.match(await fs.readFile(path.join(f.workspace, 'body.step'), 'utf8'), /BREP\(260.0\)/);
+    assert.deepEqual(sourceParameters(await fs.readFile(entry, 'utf8')).map(p => [p.name,p.value,p.step]),
+      [['WIDTH',32.5,0.5], ['HEIGHT',8,undefined]]);
+    assert.equal((await f.history.publications(f.id)).length, 2);
+  } finally { await f.cleanup(); }
+});
 test('local edits build only the verified input and reject stale, shared and out-of-range edits', async () => {
   const f = await fixture();
   try {

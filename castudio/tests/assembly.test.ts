@@ -7,7 +7,7 @@ import { promises as fs } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/app.js';
-import { resolvePartReference, validateAssembly } from '../server/assembly.js';
+import { partFile, validateAssembly } from '../server/assembly.js';
 import { scanArtifacts } from '../server/storage.js';
 import type { AssemblyView } from '../shared/types.js';
 
@@ -143,12 +143,11 @@ test('assembly validation names the first bad field and drops unknown keys', () 
 test('cross-part references resolve inside the target part only', async () => {
   const f = await fixture();
   try {
-    assert.equal(await resolvePartReference(f.store, f.root.id, 'part:shaft/cad/shaft.stl'), path.join(f.store.workspace(f.shaft.id), 'cad', 'shaft.stl'));
-    assert.equal(await resolvePartReference(f.store, f.root.id, 'part:default/base.step'), path.join(f.store.workspace(f.root.id), 'base.step'));
-    await assert.rejects(resolvePartReference(f.store, f.root.id, 'part:shaft/../../base.step'), (e: Error & { status?: number }) => e.status === 400);
-    await assert.rejects(resolvePartReference(f.store, f.root.id, 'part:x/../../base.step'), (e: Error & { status?: number }) => e.status === 400);
-    await assert.rejects(resolvePartReference(f.store, f.root.id, 'part:nope/a.step'), (e: Error & { status?: number }) => e.status === 404);
-    await assert.rejects(resolvePartReference(f.store, f.root.id, 'shaft/cad/shaft.stl'), (e: Error & { status?: number }) => e.status === 400);
+    assert.equal(await partFile(f.store, f.root.id, 'shaft', 'cad/shaft.stl'), path.join(f.store.workspace(f.shaft.id), 'cad', 'shaft.stl'));
+    assert.equal(await partFile(f.store, f.root.id, 'default', 'base.step'), path.join(f.store.workspace(f.root.id), 'base.step'));
+    await assert.rejects(partFile(f.store, f.root.id, 'shaft', '../../base.step'), (e: Error & { status?: number }) => e.status === 400);
+    await assert.rejects(partFile(f.store, f.root.id, 'x', '../../base.step'), (e: Error & { status?: number }) => e.status === 400);
+    await assert.rejects(partFile(f.store, f.root.id, 'nope', 'a.step'), (e: Error & { status?: number }) => e.status === 404);
     const read = await fetch(`${f.base}api/projects/${f.root.id}/parts/shaft/file?path=${encodeURIComponent('cad/shaft.stl')}`);
     assert.equal(read.status, 200); assert.equal(await read.text(), 'shaft stl');
     assert.equal((await fetch(`${f.base}api/projects/${f.root.id}/parts/shaft/file?path=${encodeURIComponent('../base.step')}`)).status, 400);

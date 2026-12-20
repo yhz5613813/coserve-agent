@@ -22,9 +22,11 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-user-questions'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
+  readTarget,
   cadScopes,
   describeCadFace,
   describeRegion,
@@ -47,6 +49,79 @@ export const name = 'tool-castudio'
 /** The tool registry this plugin contributes to. */
 export const inject = ['tools']
 
+type RepairReview = { revision: string; checks: { title: string; status: string; actual: string }[] }
+
+// This object lives only as long as the selected target's current user turn.
+// A build spends one attempt before dispatch. Notebook edits share one attempt
+// until the cell batch runs or publishes, with a separate cap on cell writes.
+class RepairBudget {
+  used = 0
+  stop = ''
+  private failures?: Set<number>
+  private measured = new Set<number>()
+  private run: string | undefined
+  private cells = 0
+  private executed = false
+  constructor(readonly limit: number, readonly notebook: boolean) {}
+
+  review(review: RepairReview) {
+    const failed = new Set<number>()
+    const problems: string[] = []
+    let regression = false
+    review.checks.forEach((check, i) => {
+      if (check.status === 'fail') {
+        failed.add(i)
+        problems.push(JSON.stringify([check.title, check.actual]))
+        if (this.failures && !this.failures.has(i)) regression = true
+      }
+      if (this.measured.has(i) && check.status === 'unknown') regression = true
+      if (check.status !== 'unknown') this.measured.add(i)
+    })
+    this.stop = regression ? '出现新失败或失去测量依据' : !failed.size ? '无可自动修正的失败项'
+      : this.failures && failed.size >= this.failures.size ? '失败项未减少'
+        : this.used >= this.limit ? '修复预算已用尽' : ''
+    this.failures = failed
+    this.run = undefined
+    this.cells = 0
+    this.executed = false
+    const instruction = this.stop ? this.stop + '。停止修改，报告验收结果和遗留项。'
+      : '继续自动修复，仅修正以下实测不满足项（约束、实测）：' + problems.join('、') +
+        '。读取最新源码，保持已通过项、数据来源和公差不变，按原工作流构建、检查、发布并复核。不得改写清单、改换目标或绕过确认。缺依据先停下询问。'
+    return { limit: this.limit, used: this.used, remaining: this.limit - this.used, next: this.stop ? 'stop' : 'repair', instruction }
+  }
+
+  reserve(action: string, run?: string) {
+    if (this.stop) throw new Error(this.stop + '，停止修改。')
+    if (this.notebook !== ['edit_cell','insert_cell','run_cells','publish_parametric'].includes(action))
+      throw new Error('修复必须沿用原建模方式。')
+    if (action === 'publish') {
+      if (!run || run !== this.run) throw new Error('只能发布本轮修复候选。')
+      this.run = undefined
+      return
+    }
+    if (action === 'publish_parametric') {
+      if (!this.cells || !this.executed) throw new Error('先修改并运行本轮参数单元。')
+      this.cells = 0
+      return
+    }
+    if (action === 'run_cells') {
+      if (!this.cells || this.executed) throw new Error('不得重复运行同一批单元。')
+      this.executed = true
+      return
+    }
+    if (action === 'build' || !this.cells || this.executed) {
+      if (this.used >= this.limit) throw new Error('修复预算已用尽，停止修改。')
+      this.used++
+      this.run = undefined
+      this.cells = 0
+      this.executed = false
+    }
+    if (this.notebook && ++this.cells > 8) throw new Error('单轮修复最多编辑 8 个单元。')
+  }
+
+  built(id: string) { this.run = id }
+}
+
 /** CAStudio service scheduling bounds. Invalid values fail plugin load. */
 export interface Config {
   /** Service origin such as `http://127.0.0.1:4317`. Omit to read `COSERVE_CASTUDIO_URL`, then the default loopback origin. */
@@ -55,6 +130,8 @@ export interface Config {
   stateTimeoutMs?: number
   /** Per-request timeout in milliseconds for viewport commands; the service answers within 10 seconds. */
   commandTimeoutMs?: number
+  /** Extra attempts per confirmed modeling turn, 0–5. Defaults to two. */
+  repairBudget?: number
 }
 
 /** Schemastery validation for {@link Config}. */
@@ -62,6 +139,7 @@ export const Config: z<Config> = z.object({
   url: z.string(),
   stateTimeoutMs: z.number(),
   commandTimeoutMs: z.number(),
+  repairBudget: z.number(),
 })
 
 /** Default bound for listing and reading viewport state. */
@@ -610,6 +688,10 @@ function buildCommand(
  * @throws when the service origin or a timeout is invalid.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  const limit = config.repairBudget ?? Number(process.env.COSERVE_CAD_REPAIR_BUDGET ?? 2)
+  if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new TypeError('repairBudget must be an integer from 0 to 5')
+  const repairs = new WeakMap<object, RepairBudget>()
+  const writing = new WeakSet<object>()
   const origin = resolveCAStudioOrigin(config.url)
   const { stateTimeoutMs, commandTimeoutMs } = validateConfig(config)
 
@@ -628,6 +710,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         }
       }
     }
+    if (session && exec.name === 'ask_user_question') {
+      const scope = cadScopes.get(session)
+      if (scope) delete scope.repairPrompt
+    }
     if (session && cadScopes.has(session) && exec.name === 'read_image') {
       const route = session.requestHeader()?.config ?? exec.agent?.options
       if (!ctx.get('llm') || !route?.provider || !route.model) return { kind: 'deny', reason: 'No active CAD vision route.' }
@@ -638,10 +724,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   ctx.tools.register(defineTool({
     name: 'cad_part',
-    description: 'Operate only on the selected CAD target. Check files. Build with complete candidate and exact saved expectedSource. For a new root Python entry supply source and omit expectedSource. Ask before choosing among multiple entries. Poll status, inspect the candidate STEP, then publish with run and primaryModel for multiple STEPs. Never confirm overwrites. Poll inspection with run. Reuse sourceHash for checks. Face numbers belong only to that STEP digest. See castudio skill for editor, simulation and assembly actions.',
+    description: 'Without a target use create with name to ask the user to create and bind a new independent part. Never use create to edit an existing part. Otherwise operate only on the selected CAD target. Check files. Build with complete candidate and exact saved expectedSource. For a new root Python entry supply source and omit expectedSource. Ask before choosing among multiple entries. Poll status, inspect the candidate STEP, then publish with run and primaryModel for multiple STEPs. Never confirm overwrites. Poll inspection with run. Reuse sourceHash for checks. Face numbers belong only to that STEP digest. See castudio skill for editor, simulation and assembly actions.',
     parameters: {
       action: { type: 'string', required: true, enum: [
-        'files', 'build', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
+        'create', 'files', 'build', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
         'publish_parametric', 'inspect', 'inspection', 'features', 'reference', 'assembly', 'assembly_history', 'save_assembly', 'restore_assembly', 'relations',
         'thermal_schema', 'thermal_inspect', 'thermal_inspection', 'thermal_surface', 'thermal_resolve', 'thermal_validate',
         'thermal', 'thermal_start', 'thermal_status', 'thermal_cancel', 'thermal_publish',
@@ -659,7 +745,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, register only confirmed independent offsets with explicit tolerance, retaining existing entries: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Use only user-confirmed measurements and datums. Never derive offsets from visual references. Merge evidence for the same offset across views. Never invent tolerance.' },
       stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
       checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and requirement (exact numeric row), omit annotation and toleranceSource. Check bore_candidate, sweep_deg, location and axis before choosing a hole. Ambiguous geometry needs clarification. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
-      expectedSource: { type: 'string' }, candidate: { type: 'string' },
+      expectedSource: { type: 'string' }, candidate: { type: 'string', description: 'For new parametric Python models expose independently adjustable driving dimensions as named numeric literals in a # ---- params: Dimensions ---- block, used directly by geometry. Add inline # ui: slider(min, max, step=..., unit="mm", label="...") with actual safe bounds and appropriate units. Without defensible bounds use a numeric field (plain literal in params). Preserve existing controls. Never expose derived dimensions or invent constraints.' },
       parameterEdit: { type: 'string', description: 'For build instead of candidate: JSON {revision,line,name,from,to} from the selected region. Use the feature line, a verified unshared direct input and exact expectedSource. Changes this parameter for the entire operation, never one instance of an array. Inspect before publishing.' },
       run: { type: 'string', description: 'Run or inspection id. For optimization_start use the baseline thermal run id. For optimization status, cancellation, resume and deliveries use the task id.' },
       cell: { type: 'string', description: 'For edit_cell use the id from cells. Edits and inserts save without executing. Call run_cells once after all edits.' }, engine: { type: 'string', enum: ['cadflow', 'gmsh'] },
@@ -674,6 +760,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (args.action === 'reference') {
         const matches = scope?.references?.filter(r => r.partId === args.reference) ?? []
         const pin = matches[0]
+        if (pin && !pin.revision) throw new Error('Unpublished reference: no geometry to read. Do not retry.' + (scope?.canCreate ? ' Use create with name for independent modeling.' : ''))
         if (!scope || !pin?.revision || matches.some(r => r.revision !== pin.revision || r.part !== pin.part))
           throw new Error('Mention one published revision of this part in the current message.')
         const query = new URLSearchParams({ partId: pin.partId, revision: pin.revision })
@@ -685,7 +772,46 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return { result }
       }
       if (args.reference !== undefined) throw new Error('References are read only. Use action reference.')
-      if (!session || !scope?.target) throw new Error('Select a CAD write target first.')
+      if (args.action === 'create') {
+        if (!session || !exec.agent || !scope?.project || !scope.canCreate || scope.target || (scope.reviewing && !scope.creationAnalysisId))
+          throw new Error('Cannot create here. Keep the current target and respect read-only mode.')
+        const label = args.name?.trim()
+        if (!label || label.length > 60 || /[\p{Cc}\p{Cf}<>]/u.test(label)) throw new Error('Provide a short plain part name.')
+        const questions = ctx.get('userQuestions')
+        if (!questions) throw new Error('No confirmation UI. Ask the user to create a part in the CAD workbench.')
+        // Reserve the prompt synchronously. Parallel calls and retries must not prompt twice.
+        scope.canCreate = false
+        const approve = '创建并继续'
+        const result = await questions.ask({
+          agent: exec.agent, signal: exec.signal,
+          questions: [{ id: 'cad-create', header: '新建零件',
+            question: '新建「' + label + '」作为本次建模目标？已有零件保持不变。',
+            options: [{ label: approve }, { label: '保持只读' }],
+          }],
+        })
+        const answer = result.answers.find(item => item.id === 'cad-create')
+        if (!answer || answer.custom || answer.selected.length !== 1 || answer.selected[0] !== approve)
+          return { result: '未获创建许可。保持只读，本轮不再询问。' }
+        exec.signal.throwIfAborted()
+        if (cadScopes.get(session) !== scope || scope.target) throw new Error('CAD context changed during confirmation.')
+        const sessionId = String(session.id)
+        const path = '/api/projects/' + encodeURIComponent(scope.project) + '/target/new'
+        const response = await caStudioFetch(origin, path, {
+          method: 'POST', body: { sessionId, name: label }, signal: exec.signal, timeoutMs: commandTimeoutMs,
+        })
+        if (!response.ok) throw new Error(await response.text())
+        const created = await response.json() as { partId?: string }
+        const target = await readTarget(origin, scope.project, sessionId, exec.signal, stateTimeoutMs)
+        if (!target || target.partId !== created.partId || target.name !== label || target.revision !== null || target.dirty
+          || cadScopes.get(session) !== scope) throw new Error('CAD target changed. Check the workbench before continuing.')
+        scope.target = target
+        const review = scope.creationAnalysisId ? { sessionId, analysisId: scope.creationAnalysisId } : undefined
+        session.append('cad/created-target', { projectId: scope.project, partId: target.partId, slug: target.slug, name: target.name, ...(review && { review }) })
+        return { result: JSON.stringify({ created: true, target, ...(review && { next: '仅分析，等待用户确认约束' }) }) }
+      }
+      if (!session || !scope?.target) throw new Error(scope?.canCreate
+        ? 'No write target. For new modeling use cad_part create with name to request confirmation.'
+        : 'Select a CAD write target first.')
       const target = scope.target
       const binding = await caStudioFetch(origin, '/api/projects/' + encodeURIComponent(scope.project) + '/target?client=' + encodeURIComponent(String(session.id)), {
         signal: exec.signal, timeoutMs: stateTimeoutMs,
@@ -906,7 +1032,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (scope.reviewing && body && args.action !== 'inspect')
         throw new Error('约束分析阶段仅可读取和检查模型。请等待用户确认数值或参考关系后再修改。')
       const notebook = route === 'parametric/start' || route.startsWith('parametric/agent/cells')
-      const timeoutMs = config.commandTimeoutMs ?? (notebook ? DEFAULT_NOTEBOOK_TIMEOUT_MS
+      const reviewRows = publishMode === 'step' && scope.confirmed?.length ? [...scope.confirmed] : undefined
+      const timeoutMs = config.commandTimeoutMs ?? (notebook || reviewRows ? DEFAULT_NOTEBOOK_TIMEOUT_MS
         : args.action === 'optimization_delivery' || args.action === 'optimization_start'
           ? DEFAULT_OPTIMIZATION_TIMEOUT_MS : commandTimeoutMs)
       const deadline = Date.now() + timeoutMs
@@ -919,18 +1046,81 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         if (!response.ok) throw new Error(text)
         return text
       }
-      const result = await request(route, body)
-      // HTTP readiness precedes kernel readiness. Poll status only, never replay a write.
-      if (args.action === 'start') {
-        for (;;) {
-          const status = JSON.parse(await request('parametric'))
-          if (status.kernel?.state === 'failed') throw new Error(status.kernel.error || 'Notebook kernel failed')
-          if (status.kernel?.state !== 'starting') break
-          if (Date.now() >= deadline) throw new Error('Notebook kernel still starting. Check parametric before retrying.')
-          await delay(Math.min(500, deadline - Date.now()), undefined, { signal: exec.signal })
+      const guarded = !!scope.confirmed?.length && ['build','publish','template','edit_cell','insert_cell','run_cells','publish_parametric'].includes(args.action)
+      const budget = repairs.get(scope)
+      if (guarded) {
+        if (cadScopes.get(session) !== scope || scope.target !== target || writing.has(scope))
+          throw new Error('目标已变化或正在修改，请读取最新状态。')
+        if (budget) {
+          if (args.action === 'template') throw new Error('修复期间不得替换模板。')
+          budget.reserve(args.action, args.run)
+          delete scope.repairPrompt
         }
+        writing.add(scope)
       }
-      return { result }
+      try {
+        const result = await request(route, body)
+        if (budget && args.action === 'build') budget.built(JSON.parse(result).id)
+        if (reviewRows) {
+          // A successful write is never retried because measurement or polling failed.
+          const cycle = budget ?? new RepairBudget(limit, args.action === 'publish_parametric')
+          repairs.set(scope, cycle)
+          cycle.stop = '发布后复核未完成'
+          const publication = JSON.parse(result)
+          let pending = args.action === 'publish_parametric' && publication.state === 'running'
+          let failed = false
+          try {
+            while (pending) {
+              if (Date.now() >= deadline) throw new Error('发布尚未结束')
+              await delay(750, undefined, { signal: exec.signal })
+              const { job } = JSON.parse(await request('parametric'))
+              if (!job || job.id !== publication.id) throw new Error('发布任务已变化')
+              if (job.state === 'running') continue
+              if (job.state !== 'succeeded') {
+                failed = true
+                throw new Error(job.error || '参数化发布未成功')
+              }
+              publication.state = job.state
+              publication.revision = job.revision
+              pending = false
+            }
+            const review = JSON.parse(await request('constraint-review', {
+              requestId: args.action === 'publish' ? args.run : String(exec.callId), partId: target.partId, rows: reviewRows,
+            }))
+            if (!review?.revision || typeof review.accepted !== 'boolean' || !Array.isArray(review.checks)
+              || !Array.isArray(review.references) || review.checks.length + review.references.length !== reviewRows.length
+              || (publication.revision && publication.revision !== review.revision)
+              || (review.accepted && (review.references.length || review.checks.some((c: { status: string }) => c.status !== 'pass'))))
+              throw new Error('复核结果不完整')
+            const refreshed = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
+            if (cadScopes.get(session) !== scope || !refreshed || refreshed.partId !== target.partId ||
+              refreshed.id !== target.id || refreshed.revision !== review.revision || refreshed.dirty)
+              throw new Error('复核后目标已变化')
+            scope.target = refreshed
+            const repair = cycle.review(review)
+            if (repair.next === 'repair') scope.repairPrompt = repair.instruction
+            return { result: JSON.stringify({ repair, constraintReview: review, ...publication }) }
+          } catch (error) {
+            exec.signal.throwIfAborted()
+            if (failed) throw error
+            return { result: JSON.stringify({ constraintReview: { accepted: false, conclusion: pending
+              ? '先查发布状态，复核未完成，勿重复发布' : '已发布，复核未完成，勿重复发布', reason: (error as Error).message }, ...publication }) }
+          }
+        }
+        // HTTP readiness precedes kernel readiness. Poll status only, never replay a write.
+        if (args.action === 'start') {
+          for (;;) {
+            const status = JSON.parse(await request('parametric'))
+            if (status.kernel?.state === 'failed') throw new Error(status.kernel.error || 'Notebook kernel failed')
+            if (status.kernel?.state !== 'starting') break
+            if (Date.now() >= deadline) throw new Error('Notebook kernel still starting. Check parametric before retrying.')
+            await delay(Math.min(500, deadline - Date.now()), undefined, { signal: exec.signal })
+          }
+        }
+        return { result }
+      } finally {
+        if (guarded) writing.delete(scope)
+      }
     },
   }))
   ctx.tools.register(defineTool({

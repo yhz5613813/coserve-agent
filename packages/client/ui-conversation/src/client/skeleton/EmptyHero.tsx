@@ -86,7 +86,6 @@ export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
           {renderSlot('conversation.hero.brand.mark', { size: HERO_MARK_SIZE, className: css.fish })}
           <span className={css.title}>{t('hero.headline')}</span>
         </div>
-        <p className={css.subtitle}>{t('hero.subtitle')}</p>
         <div className={css.body}>
           {/* The composer remains mounted outside this component. */}
         </div>

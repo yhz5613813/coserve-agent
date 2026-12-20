@@ -188,9 +188,55 @@ function roundDimension(title: string) {
     .replace(/^((?:中心|安装|螺栓)(?:通)?孔)(?:径|(?=[ØΦφ⌀]))/, '$1直径');
 }
 
+// Identify a stepped body from geometry alone. Dimensions and requested values
+// never select the bore, shoulder or bolt group. An ambiguous datum stays open.
+function steppedBody(faces: Face[]) {
+  const walls = faces.filter((f): f is Cylinder => f.surface.kind === 'cylinder');
+  const axis = walls[0]?.surface.axis.findIndex(v => Math.abs(v) > .999999) ?? -1;
+  if (axis < 0 || faces.some(f => f.mesh !== faces[0].mesh)
+    || walls.some(f => Math.abs(f.surface.axis[axis]) < .999999)) return;
+  const x = (axis + 1) % 3, y = (axis + 2) % 3;
+  const distance = (a: Cylinder, b: Cylinder) => Math.hypot(
+    a.surface.center[x] - b.surface.center[x], a.surface.center[y] - b.surface.center[y]);
+  const lo = faces.reduce((v,f) => Math.min(v,f.low[axis]), Infinity);
+  const hi = faces.reduce((v,f) => Math.max(v,f.high[axis]), -Infinity);
+  const plane = (z: number, sign: number) => faces.some(f => f.surface.kind === 'plane'
+    && f.surface.normal[axis] * sign > .999999 && same(f.low[axis],z) && same(f.high[axis],z));
+  if (!plane(lo,-1) || !plane(hi,1)) return;
+  const holes = walls.filter(f => f.surface.inward && !f.surface.partial);
+  const through = holes.filter(f => same(f.low[axis],lo) && same(f.high[axis],hi));
+  if (through.length !== 1) return;
+  const bore = through[0];
+  const bosses = walls.filter(f => !f.surface.inward && !f.surface.partial
+    && same(distance(bore,f),0) && f.surface.radius > bore.surface.radius
+    && same(f.high[axis],hi) && f.low[axis] > lo && plane(f.low[axis],1));
+  if (bosses.length !== 1) return;
+  const boss = bosses[0];
+  // Intermediate raised profiles need not reach the mounting face.
+  const base = walls.filter(f => !f.surface.inward && same(f.low[axis],lo) && same(distance(f,bore),0));
+  const top = base[0]?.high[axis] ?? boss.low[axis];
+  const definedBase = base.length > 0 && base.every(f => same(f.high[axis],top) && same(f.surface.radius,base[0].surface.radius))
+    && top <= boss.low[axis] + 1e-5 && plane(top,1);
+  const others = holes.filter(f => f !== bore);
+  // Resolve one evenly spaced pitch circle. A second group or blind bore is ambiguous.
+  const angle = (f: Cylinder) => Math.atan2(f.surface.center[y] - bore.surface.center[y], f.surface.center[x] - bore.surface.center[x]);
+  others.sort((a,b) => angle(a)-angle(b));
+  const ring = others.length >= 2 && others.every((f,i) => same(f.low[axis],lo)
+    && same(distance(f,bore),distance(others[0],bore))
+    && same(angle(f)-angle(others[0]),i*2*Math.PI/others.length)
+    && same(f.high[axis],top) && plane(top,1) && distance(f,bore) > f.surface.radius + boss.surface.radius)
+    && !faces.some(f => f.surface.kind === 'free' && f.low[axis] < top - 1e-5)
+    && !walls.some(f => f.surface.inward && f.surface.partial) ? others : undefined;
+  const ears = ring?.map(h => walls.filter(f => !f.surface.inward && f.surface.partial
+    && same(distance(f,h),0) && same(f.low[axis],lo) && same(f.high[axis],top)
+    && f.surface.radius > h.surface.radius));
+  return { bore, boss, ring, ears, axis, distance, base: definedBase ? base : undefined };
+}
+
 export function verify(rows: string[], current: ReturnType<typeof plate>, prior?: ReturnType<typeof plate>, faces: Face[] = [],
   published?: ReadonlyMap<string, string[]>): Reading[] {
   const shaft = !current && shaftSegments(faces);
+  const stepped = !current && !shaft && rows.length ? steppedBody(faces) : undefined;
   const box = !current && !shaft && planarEnvelope(faces);
   return rows.map(row => {
     const { title, evidence } = requirement(row);
@@ -211,7 +257,13 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
         return result(mm(hi-lo) + ' mm', same(hi-lo,target), [ends[0],ends[1]]);
       }
     }
-    const normalized = current ? roundDimension(title) : title;
+    const compact = title.replace(/[\s·]/g, '').replace(/。$/, '');
+    const named = compact.replace(/^(中心孔|安装孔|螺栓孔)贯通直径/, '$1直径');
+    const normalized = current ? roundDimension(named) : stepped ? named
+      .replace(/^(中心(?:圆形|圆柱)?(?:台阶|凸台))(?:[（(]相对基体上表面[）)])?高度/, '$1轴向长度')
+      .replace(/^(安装孔组|螺栓孔组)(?:孔)?中心距/, '$1间距长度')
+      .replace(/^(安装耳|耳板)[（(](?:外圆|外圆弧)与(?:安装孔中心|安装孔)同心(?:且并合)?[）)]/, '$1')
+      : title;
     const spec = dimension(normalized);
     const meets = (v: number) => !!spec && (spec.tolerance === undefined
       ? same(v, spec.target) : Math.abs(v - spec.target) <= spec.tolerance + 1e-9);
@@ -220,6 +272,46 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
       const unit = spec.property === 'count' ? ' 个' : ' mm';
       return result(values.map(mm).join(' / ') + unit, values.every(meets), selected);
     };
+    if (stepped && stepped.ring?.length === 2) {
+      const { ring, axis, bore } = stepped;
+      const [a,b] = ring.map(f => f.surface.center);
+      const direction = /^(?:安装|螺栓)孔组(?:中心连线|孔中心连线)方向相对\+X正向逆时针角(\d+(?:\.\d+)?)°$/.exec(compact);
+      if (direction && axis === 2) {
+        const angle = (Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI + 180)%180;
+        const delta = Math.abs(angle - Number(direction[1])%180);
+        return result(mm(angle)+'°', same(Math.min(delta,180-delta),0),ring);
+      }
+      const offset = /^(?:安装|螺栓)孔组[（(]基体中心为位置基准[）)]中心连线中点偏移(\d+(?:\.\d+)?)mm$/.exec(compact);
+      if (offset && stepped.base) {
+        const d = Math.hypot(...a.map((v,i) => i === axis ? 0 : (v+b[i])/2-bore.surface.center[i]));
+        return result(mm(d)+' mm',same(d,Number(offset[1])),[bore,...ring,...stepped.base]);
+      }
+    }
+    if (stepped && spec) {
+      const { bore, boss, ring, ears, axis, base, distance } = stepped;
+      const pair = ring?.length === 2 ? ring : undefined;
+      const diameter = spec.property === 'diameter' || spec.property === 'radius';
+      const radial = (group: Cylinder[]) => compare(group.map(f => f.surface.radius * (spec.property === 'radius' ? 1 : 2)), group);
+      if (diameter && /^(中心孔|中心通孔)$/.test(spec.subject)) return radial([bore]);
+      if (/^中心(?:圆形|圆柱)?(?:台阶|凸台)$/.test(spec.subject)) {
+        if (diameter) return radial([boss]);
+        if (spec.property === 'length' && /轴向长度|高度/.test(compact) && base)
+          return compare([boss.high[axis] - (compact.includes('相对基体上表面') ? base[0].high[axis] : boss.low[axis])], [boss,...base]);
+      }
+      if (ring && /^(安装|螺栓)(?:通)?孔组?$/.test(spec.subject)) {
+        if (diameter) return radial(ring);
+        if (spec.property === 'count') return compare([ring.length], ring);
+      }
+      if (pair && /^(安装|螺栓)孔组间距$/.test(spec.subject) && spec.property === 'length')
+        return compare([distance(pair[0],pair[1])], pair);
+      if (ring && /^(?:安装孔组?|螺栓孔组?)?分度圆$/.test(spec.subject) && spec.property === 'diameter')
+        return compare([2*distance(bore,ring[0])], [bore,...ring]);
+      const haveEars = ears && ears.every(group => group.length && group.every(f => same(f.surface.radius,group[0].surface.radius)));
+      if (haveEars && diameter && /^(安装耳|耳板)$/.test(spec.subject)) return radial(ears.flat());
+      if (base && spec.property === 'thickness' && (/^(基体|底板|基板)$/.test(spec.subject)
+        || (haveEars && /^(基体与安装耳|安装耳)$/.test(spec.subject))))
+        return compare([base[0].high[axis]-base[0].low[axis]], [...base,...(ears?.flat() ?? [])]);
+    }
     if (spec?.property === 'count') {
       const features = countedFeatures(spec.subject, faces);
       if (features) return compare([features.count], features.selected);

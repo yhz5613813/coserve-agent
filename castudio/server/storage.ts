@@ -173,6 +173,10 @@ export class Store {
   async projects(): Promise<Project[]> { return (await this.records()).filter(p => !p.parentId); }
   /** Registered parts only. Folder discovery never creates records. */
   parts(rootId: string): Promise<Part[]> { return this.serialParts(rootId, () => this.listParts(rootId)); }
+  /** The target must be a new identity, never a same-name existing part. */
+  createFreshPart(rootId: string, name: string): Promise<Part> {
+    return this.serialParts(rootId, () => this.writePart(rootId, name, undefined, true));
+  }
   createPart(rootId: string, name: string, derivedFrom?: string): Promise<Part> { return this.serialParts(rootId, () => this.writePart(rootId, name, derivedFrom)); }
   /** Changes the display name only; slug, folder, history and agent references stay valid. The default part is the root itself and has no stored name. */
   renamePart(rootId: string, slug: string, name: string): Promise<Part> {
@@ -248,10 +252,11 @@ export class Store {
     await jsonWrite(path.join(this.projectRoot(part.id), 'project.json'), part);
     return part;
   }
-  private async writePart(rootId: string, name: string, derivedFrom?: string): Promise<Part> {
+  private async writePart(rootId: string, name: string, derivedFrom?: string, fresh = false): Promise<Part> {
     const existing = await this.listParts(rootId);
     const label = name.trim().slice(0, 80) || '新零件';
     const same = existing.find(p => p.name.toLowerCase() === label.toLowerCase());
+    if (same && fresh) throw new HttpError(409, '已有同名零件，请换个名称');
     if (same && !derivedFrom) return same;
     if (derivedFrom && (same || !existing.some(p => p.partId === derivedFrom))) throw new HttpError(409, '请选择有效的派生来源和独立名称');
     if (!derivedFrom && /[ _-]+v\d+$/i.test(label)) throw new HttpError(409, '请更新原零件，或明确指定派生来源');

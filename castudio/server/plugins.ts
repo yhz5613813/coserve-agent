@@ -8,7 +8,6 @@ import { HttpError, inside, safePath, jsonRead, jsonWrite } from './storage.js';
 import { CADFLOW_PLUGIN_ID } from './builtin.js';
 
 const exec = promisify(execFile);
-export const CADFLOW_SOURCE = 'https://github.com/zion-zion-zion/CadFlow-Skill';
 export function parseSource(input: string) {
   const match = input.trim().match(/^(?:https:\/\/github\.com\/)?([\w-]+)\/([\w.-]+?)(?:\.git)?(?:#([\w./-]+))?\/?$/);
   if (!match || match[2].includes('..') || match[3]?.startsWith('-')) throw new HttpError(400, '请输入 GitHub 仓库地址，可在末尾用 # 指定分支或提交');

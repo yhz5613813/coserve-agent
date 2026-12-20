@@ -69,7 +69,7 @@
   max-width: var(--dsh-composer-card-max-width);
   padding-top: 8px;
   border: 0;
-  border-radius: 18px;
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major);
   box-shadow: 0 0 0 1px var(--dsw-alias-border-l2), var(--coserve-compose-shadow);
   transition: box-shadow 160ms ease;
@@ -89,7 +89,7 @@
 }
 
 .card:focus-within {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-secondary) 46%, transparent), var(--coserve-compose-shadow);
+  outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 @media (pointer: coarse) {
@@ -173,7 +173,10 @@
   background: var(--dsw-alias-label-secondary);
   opacity: .36;
 }
-.resizeDraft:is(:hover,:focus-visible,:active)::before { opacity: .9; }
+@media (hover: hover) {
+  .resizeDraft:hover::before { opacity: .9; }
+}
+.resizeDraft:is(:focus-visible,:active)::before { opacity: .9; }
 
 .scroll {
   max-height: var(--dsh-composer-text-max-height);

@@ -55,6 +55,9 @@ class FakeCAStudio {
   commandStatus = 200
   commandBody: unknown = { ok: true, state: VIEWPORT_STATE }
   requests: RecordedRequest[] = []
+  reviewChecks = ['unknown']
+  reviewRevision = ''
+  jobState = 'succeeded'
   kernelStates = ['ready']
   files: { path: string }[] = []
   target = { id: 'p--plate', partId: 'part1', slug: 'plate', name: 'Plate', revision: null, dirty: false, draftWindows: [] as string[] }
@@ -80,9 +83,18 @@ class FakeCAStudio {
         }
         // The tool names the CAD instance in the query string; routing only looks at the path.
         const pathname = (req.url ?? '').split('?')[0] ?? ''
+        if (pathname === '/api/projects/p/target/new') return json(201, this.target)
         if (pathname === '/api/projects/p/target') return json(200, this.target)
         if (pathname === '/api/projects/p/parts/hub/reference') return json(200, { formats: ['hub.step'] })
         if (pathname === '/api/optimizations/driver') return json(200, { available: true })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/parametric/publish')
+          return json(202, { id: 'job', state: 'running' })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/parametric')
+          return json(200, { job: { id: 'job', state: this.jobState, revision: this.reviewRevision } })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/constraint-review') {
+          Object.assign(this.target, { revision: this.reviewRevision, primarySource: 'body.py' })
+          return json(200, { revision: this.reviewRevision, accepted: false, checks: this.reviewChecks.map((status,i) => ({status,title:'D'+i,actual:'10 mm'})), references: [] })
+        }
         if (pathname === '/api/projects/p--plate/parametric') return json(200, { kernel: { state: this.kernelStates.shift() } })
         if (pathname === '/api/projects/p--plate/files') return json(200, this.files)
         if (pathname === '/api/projects/p--plate/parameters') return json(200, { hash: 'params' })
@@ -160,9 +172,9 @@ afterEach(async () => {
   await Promise.all(fakes.splice(0).map(fake => fake.close()))
 })
 
-async function scopedPart(initialDirty = false) {
+async function scopedPart(initialDirty = false, repairBudget = 2) {
   const fake = await fakeCAStudio()
-  const { ctx } = await mount({ url: fake.url })
+  const { ctx } = await mount({ url: fake.url, repairBudget })
   const session = { id: 'session1', header: { cwd: '' } }
   cadScopes.set(session, { project: 'p', target: { ...fake.target, dirty: initialDirty } })
   const agent = { session } as NonNullable<Parameters<typeof executeModelToolFixture>[1]['agent']>
@@ -360,6 +372,82 @@ describe('cad_part selected target', () => {
       body: { source: { build: 'r', path: 'out/solid.step' }, expected_source_hash: 'a'.repeat(64), checks } })
   })
 
+  it.each([0,1,2])('enforces a %i attempt repair budget even with incremental progress', async limit => {
+    const { fake, call, session } = await scopedPart(false,limit)
+    const scope = cadScopes.get(session)!
+    scope.confirmed = ['D0','D1','D2']
+    for (let i=0;i<=limit;i++) {
+      fake.reviewRevision = 'rev'+i
+      fake.reviewChecks = scope.confirmed.map((_,j) => j<i?'pass':'fail')
+      if (i) {
+        expect((await call({action:'build',expectedSource:'before',candidate:'after'+i})).isError).toBe(false)
+        expect((await call({action:'publish',run:'other'})).isError).toBe(true)
+      }
+      const result = await call({action:'publish',run:'run1'})
+      expect(result.isError).toBe(false)
+      expect(!!scope.repairPrompt).toBe(i<limit)
+      if (i===limit) expect(JSON.stringify(result.content)).toContain('修复预算已用尽')
+    }
+    expect((await call({action:'build',expectedSource:'old',candidate:'extra'})).isError).toBe(true)
+    expect(fake.requests.filter(r=>r.url.endsWith('/builds'))).toHaveLength(limit)
+  })
+  it.each(['pass','fail','unknown'])('ends repair on resolution, stalled or lost evidence (%s)', async status => {
+    const { fake, call, session } = await scopedPart()
+    const scope = cadScopes.get(session)!
+    scope.confirmed = ['D0']
+    fake.reviewChecks = ['fail']
+    fake.reviewRevision = 'v1'
+    await call({ action:'publish',run:'first' })
+    expect(scope.repairPrompt).toContain('继续自动修复')
+    const build = () => call({action:'build',expectedSource:'old',candidate:'fix'})
+    expect((await build()).isError).toBe(false)
+    fake.reviewRevision = 'v2'
+    fake.reviewChecks = [status]
+    expect((await call({action:'publish',run:'run1'})).isError).toBe(false)
+    expect(scope.repairPrompt).toBeUndefined()
+    expect((await build()).isError).toBe(true)
+  })
+  it('charges one notebook batch and forbids a second execution or switching engines', async () => {
+    const { fake, call, session } = await scopedPart(false,1)
+    cadScopes.get(session)!.confirmed = ['D0']
+    fake.reviewChecks = ['fail']
+    fake.reviewRevision = 'n1'
+    await call({action:'publish_parametric'})
+    expect((await call({action:'build',candidate:'bad',expectedSource:'old'})).isError).toBe(true)
+    const edit = () => call({action:'edit_cell',cell:'x',candidate:'L = 4'})
+    expect((await edit()).isError).toBe(false)
+    expect((await edit()).isError).toBe(false)
+    expect((await call({action:'run_cells'})).isError).toBe(false)
+    expect((await call({action:'run_cells'})).isError).toBe(true)
+    expect((await edit()).isError).toBe(true)
+  })
+  it.each(['publish','publish_parametric'])('reviews %s exactly once with the confirmed list', async action => {
+    const { fake, call, session } = await scopedPart()
+    fake.reviewRevision = 'revision2'
+    const rows = ['孔径 13 mm']
+    cadScopes.get(session)!.confirmed = rows
+    const result = await call({action,run:'build1'})
+    expect(result.isError).toBe(false)
+    expect(JSON.stringify(result.content)).toContain('unknown')
+    expect(cadScopes.get(session)!.target?.revision).toBe('revision2')
+    expect(fake.requests.filter(r=>r.method==='POST')).toHaveLength(2)
+    expect(lastCommand(fake)).toEqual({partId:'part1',requestId:action==='publish'?'build1':'part-call',rows})
+  })
+  it('does not review the previous model if notebook publication fails', async () => {
+    const { fake, call, session } = await scopedPart()
+    fake.reviewRevision = 'revision2'
+    fake.jobState = 'failed'
+    cadScopes.get(session)!.confirmed = ['孔径 12 mm']
+    expect((await call({action:'publish_parametric'})).isError).toBe(true)
+    expect(fake.requests.some(r=>r.url.endsWith('/constraint-review'))).toBe(false)
+  })
+  it('does not repeat publication when no review is returned', async () => {
+    const { fake, call, session } = await scopedPart()
+    cadScopes.get(session)!.confirmed = ['孔径 12 mm']
+    const result = await call({action:'publish',run:'build2'})
+    expect(JSON.stringify(result.content)).toContain('复核未完成')
+    expect(fake.requests.filter(r=>r.url.endsWith('/publish'))).toHaveLength(1)
+  })
   it('publishes a relative STEP without forwarding overwrite confirmation', async () => {
     const { fake, call } = await scopedPart()
     await call({ action: 'publish', run: 'r', primaryModel: 'out/plate.step', inspectionRun: 'review', payload: '{"confirmFiles":"x"}' })
@@ -761,5 +849,41 @@ describe('cad_workbench registration lifecycle', () => {
     const fake = await fakeCAStudio()
     await expect(mount({ url: fake.url, stateTimeoutMs: 0 })).rejects.toThrow(/stateTimeoutMs/)
     await expect(mount({ url: fake.url, commandTimeoutMs: -5 })).rejects.toThrow(/commandTimeoutMs/)
+  })
+})
+
+describe('cad_part create approval', () => {
+  it.each(['创建并继续', '保持只读', 'custom'])('requires an explicit selection (%s)', async answer => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const events: unknown[] = []
+    let prompts = 0
+    ctx.provide('userQuestions', {
+      async ask() {
+        prompts++
+        expect(fake.requests).toHaveLength(0)
+        return { answers: [{ id: 'cad-create', selected: [answer === 'custom' ? '创建并继续' : answer],
+          ...(answer === 'custom' ? { custom: '等等' } : {}) }] }
+      },
+    } as unknown as Context['userQuestions'])
+    const session = { id: 'session1', header: { cwd: '' }, append: (type: string, data: unknown) => events.push({ type, data }) }
+    cadScopes.set(session, { project: 'p', target: null, canCreate: true })
+    const agent = { session } as NonNullable<Parameters<typeof executeModelToolFixture>[1]['agent']>
+    const call = (action: string) => executeModelToolFixture(ctx, {
+      agent, name: 'cad_part', callId: ToolCallId(action), arguments: { action, name: 'Plate' }, signal: SIGNAL,
+    })
+    const first = await call('create')
+    expect(first.isError, JSON.stringify(first.content)).toBe(false)
+    expect((await call('create')).isError).toBe(true)
+    expect(prompts).toBe(1)
+    if (answer === '创建并继续') {
+      expect(events).toEqual([{ type: 'cad/created-target', data: { projectId: 'p', slug: 'plate', name: 'Plate', partId: 'part1' } }])
+      expect(lastCommand(fake)).toEqual({ sessionId: 'session1', name: 'Plate' })
+      expect((await call('files')).isError).toBe(false)
+    } else {
+      expect(events).toHaveLength(0)
+      expect(fake.requests).toHaveLength(0)
+      expect(cadScopes.get(session)?.target).toBeNull()
+    }
   })
 })

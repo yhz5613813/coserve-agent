@@ -173,6 +173,16 @@ describe('desktop welcome presentation', () => {
     await vi.waitFor(() => { expect(view.input.value).toBe('') })
   })
 
+  it('distinguishes a failed chat from a failed write', async () => {
+    const view = mount('zh-CN', 'setup')
+    view.api.saveApiKey.mockResolvedValue({ ok: false, saved: true })
+    view.enterKey('sk-retry')
+    view.submit()
+    await vi.waitFor(() => { expect(view.button('#save-key').disabled).toBe(false) })
+    expect(view.document.querySelector('#key-error')!.textContent).toBe(view.api.messages.welcomeChatFailed)
+    expect(view.input.value).toBe('sk-retry')
+  })
+
   it('dismisses setup without saving', async () => {
     const view = mount('zh-CN', 'setup')
     const skipped = Promise.withResolvers<undefined>()

@@ -27,17 +27,17 @@ export const en: Record<AgentLoopSettingsLocaleKey, string> = {
 /** Simplified Chinese copy. */
 export const zh: Record<AgentLoopSettingsLocaleKey, string> = {
   title: 'Agent 循环',
-  description: '控制 Agent 派发工具调用的方式。',
+  description: '管理工具调用',
   maxParallel: '并行工具调用数',
-  maxParallelHint: '同一步内最多同时运行多少个可并行的调用。',
+  maxParallelHint: '单步并行上限',
   overridden: '已覆盖',
   reset: '恢复默认',
   readOnly: '本部署的设置为只读。',
-  unavailable: '该插件当前未加载，暂时无法配置。',
+  unavailable: '插件未加载',
   save: '保存',
   saving: '保存中…',
-  saveFailed: '本部署没有接受这些值，已保留供你修改。',
-  invalidNumber: '请填数字；留空表示使用默认值。',
+  saveFailed: '未保存，请检查输入',
+  invalidNumber: '填数字，留空用默认值',
 }
 
 /**

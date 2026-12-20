@@ -1,5 +1,4 @@
 import {promises as fs} from 'node:fs';
-import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import type {ThermalPreview} from '../shared/thermal.js';

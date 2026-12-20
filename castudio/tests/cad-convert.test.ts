@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
 import { createApp } from '../server/app.js';
-import { Store, artifactCategory, artifactDetail, scanArtifacts } from '../server/storage.js';
+import { artifactCategory, artifactDetail, scanArtifacts } from '../server/storage.js';
 import { CadConvertError, clearCadProbeCache, exportCad, importCad, isCatiaUpload, probeCadConverter } from '../server/cad-convert.js';
 
 const legacyConverterTest = CATIA_NATIVE_CONVERSION_ENABLED ? test : test.skip;

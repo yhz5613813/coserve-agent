@@ -129,7 +129,7 @@
   }
 }
 
-/* The Turn header has 16px clearance from its input and following content. A
+/* The Turn header has 12px clearance from its input and following content. A
    running Turn's control renders empty until the Turn closes; an echo after it
    is still an opening input of that Turn, so it keeps the input gap. */
 .flowItem[data-chat-flow-kind="turn-process"],

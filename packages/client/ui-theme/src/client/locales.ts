@@ -7,7 +7,7 @@ export const zh = {
   'appearance.dark': '深色',
   'appearance.system': '跟随系统',
   'fontSize.text.title': '字号大小',
-  'fontSize.text.description': '仅影响会话内容的字号',
+  'fontSize.text.description': '仅影响对话正文',
   'fontSize.text.increase': '增大字号',
   'fontSize.text.decrease': '减小字号',
   'fontSize.code.title': '代码字号',

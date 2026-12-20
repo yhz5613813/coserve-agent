@@ -97,3 +97,25 @@ export function createModelsOperations(ctx: ClientContext): ModelsOperations {
     },
   }
 }
+
+export interface ChatCheck {
+  status: 'chatVerified' | 'accessUnknown' | 'noCompatibleModels' | 'chatDenied' | 'chatBalance' | 'chatLimited' | 'chatTimeout'
+  model?: string
+}
+
+/** Only a saved route is passed to the Host. Never retry a billable probe automatically. */
+export async function checkSavedChat(operations: ModelsOperations, ns: string, provider: string): Promise<ChatCheck> {
+  const result = await operations.discoverModels(ns, { provider, chatCheck: true }).catch(() => undefined)
+  if (result?.kind === 'found') {
+    const model = result.models[0]?.id
+    return model ? { status: 'chatVerified', model } : { status: 'noCompatibleModels' }
+  }
+  switch (result?.message) {
+    case 'CHAT_FAILED_401':
+    case 'CHAT_FAILED_403': return { status: 'chatDenied' }
+    case 'CHAT_FAILED_402': return { status: 'chatBalance' }
+    case 'CHAT_FAILED_429': return { status: 'chatLimited' }
+    case 'CHAT_TIMEOUT': return { status: 'chatTimeout' }
+    default: return { status: 'accessUnknown' }
+  }
+}

@@ -18,7 +18,7 @@ export const zh: Record<PluginsSettingsLocaleKey, string> = {
   title: '内置插件',
   intro: '查看内置部署的插件列表',
   tabs: '插件视图',
-  empty: '本部署没有开放任何插件视图。',
+  empty: '暂无插件视图',
 }
 
 /** Japanese copy, checked against the English keys. */

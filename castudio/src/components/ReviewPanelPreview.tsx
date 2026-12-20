@@ -30,6 +30,6 @@ export function ReviewPreview({ project, file, notes, target, choose }: {
         if (view.current?.locateReview(next).meshId) view.current.engine()?.focusFaces([{ mesh: Number(next.meshKey.slice(5)), face: next.faceIndex! }]);
       }}><i style={{ background: priority[kind] }}/>{{ important: '重要', normal: '待处理', resolved: '已解决' }[kind]} {rows.length}</button>;
     })}<button onClick={() => { view.current?.select(null); choose(null); }}>清除选择</button></div>
-    <small>点击状态可定位匹配当前版本的批注，点击模型可切换批注目标。</small>
+    <small>点状态定位，点模型切换</small>
   </>;
 }

@@ -54,7 +54,7 @@ import { DesktopFatalRecovery } from './fatal-recovery.ts'
 import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashReportSource } from './crash-report.ts'
 import { OperationJournal } from './operation-journal.ts'
 import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
-import { openWelcomeWindow, type WelcomeHostOperations } from './welcome-window.ts'
+import { focusSetupWindow, openWelcomeWindow, type WelcomeHostOperations } from './welcome-window.ts'
 import { readWelcomeProgress, writeWelcomeProgress } from './welcome-progress.ts'
 import { defaultProjectsFolder, fullControlGrant, PROJECTS_FOLDER_FILE, saveProjectsFolder } from './projects-folder.ts'
 import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
@@ -1556,6 +1556,7 @@ async function main(): Promise<void> {
   focusPrimaryWindow = () => {
     if (quitting) return
     if (isMandatory()) { mandatoryUI?.focus(); return }
+    if (focusSetupWindow(setupWindow, mainWindow)) return
     const window = welcomeWindow ?? mainWindow
     if (window === undefined || window.isDestroyed()) {
       try { createMainWindow() } catch (error) { reportFatal(error, 'main'); return }
@@ -1576,7 +1577,7 @@ async function main(): Promise<void> {
   })
 
   app.on('activate', (_event, hasVisibleWindows) => {
-    if (!hasVisibleWindows) focusPrimaryWindow()
+    if (!hasVisibleWindows || (setupWindow && !setupWindow.isDestroyed())) focusPrimaryWindow()
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()

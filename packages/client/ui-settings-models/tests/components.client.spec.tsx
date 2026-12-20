@@ -739,6 +739,8 @@ describe('ModelsSection', () => {
     await mountSection()
     expect(screen.queryByLabelText(en.keyInput)).toBeNull()
     const configured = screen.getAllByRole('img', { name: en.credentialConfigured })
+    expect(screen.queryByText(en.intro)).toBeNull()
+    expect(screen.getAllByText(en.credentialConfigured)).toHaveLength(configured.length)
     expect(configured[0]!.getAttribute('title')).toBe(en.credentialConfigured)
     expect(configured[0]!.className).toContain('credentialDotConfigured')
     expect(configured.map(dot => dot.closest('li')?.textContent)).toEqual([
@@ -835,6 +837,38 @@ describe('ModelsSection', () => {
     expect(pathOps([], { a: 1 }, { a: 1 })).toEqual([])
   })
 
+  it('moves the masked hint into the editor without submitting it as a credential', async () => {
+    const scripted = scriptedFace()
+    const maskedKey = 'sk-as••••••••12nt'
+    scripted.face.credentials.describe.mockResolvedValue(remoteOk({
+      DEEPSEEK_API_KEY: { configured: true, writable: true, source: 'file', maskedKey },
+    }))
+    const { set } = await mountFace(scripted)
+    expect(screen.getByText(maskedKey)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: deepSeekCopy(en.editProvider) }))
+    const input = screen.getByLabelText<HTMLInputElement>(en.keyInput)
+    expect(screen.queryByText(maskedKey)).toBeNull()
+    expect(input.placeholder).toBe(maskedKey)
+    expect(input.value).toBe('')
+    fireEvent.change(input, { target: { value: 'sk-replacement' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByText(en.apply))
+    await screen.findByRole('status')
+    expect(set).not.toHaveBeenCalled()
+    expect(screen.getByText(maskedKey)).toBeTruthy()
+  })
+
+  it('preserves the active credential when the official endpoint refuses a replacement', async () => {
+    const { face, set, mutate } = await mountDeepSeekCard()
+    Object.assign(face.llm, { discoverModels: vi.fn(async () => remoteFail('endpoint answered HTTP 401', 'gateway/internal')) })
+    fireEvent.change(screen.getByLabelText(en.keyInput), { target: { value: 'sk-rejected' } })
+    fireEvent.click(screen.getByText(en.apply))
+    await screen.findByText(en.keyRejected)
+    expect(set).not.toHaveBeenCalled()
+    expect(mutate).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('sk-rejected')).toBeTruthy()
+  })
+
   it('stores a typed key for an unkeyed whole-section provider from the add card without touching settings', async () => {
     const { set, mutate, face } = await mountFirstRun()
     fireEvent.click(screen.getByRole('button', { name: en.add }))
@@ -847,7 +881,7 @@ describe('ModelsSection', () => {
     // mirror, so the reload shows as a directory read rather than a describe.
     await waitFor(() => { expect(face.llm.listProviders.mock.calls.length).toBeGreaterThan(1) })
     expect((await screen.findByRole('status')).textContent).toBe(
-      providerCopy(en.savedProvider, { provider: 'deepseek-official', displayName: 'CoServe AI' }),
+      providerCopy(en.savedProvider, { provider: 'deepseek-official', displayName: 'CoServe AI' }) + ' · ' + en.noCompatibleModels,
     )
     fireEvent.click(screen.getByText(en.add))
     expect(screen.queryByText(providerCopy(en.savedProvider, { provider: 'deepseek-official', displayName: 'CoServe AI' }))).toBeNull()
@@ -910,7 +944,7 @@ describe('ModelsSection', () => {
       finishSet?.(remoteOk(undefined))
       await Promise.resolve()
     })
-    expect(onClose).toHaveBeenCalledWith(true)
+    expect(onClose).toHaveBeenCalledWith(true, { status: 'noCompatibleModels' })
   })
 
   it('applies customized deepseek fields as path ops', async () => {
@@ -1458,7 +1492,7 @@ describe('ModelsSection', () => {
     fireEvent.click(screen.getByRole('button', { name: openaiCopy(en.editProvider) }))
     // The field names the profile's reference; a stored value stays hidden.
     const editorKey = await screen.findByLabelText<HTMLInputElement>(en.keyInput)
-    expect(editorKey.placeholder).toBe(en.keyPlaceholderSaved)
+    expect(editorKey.placeholder).toBe('••••••••')
     // pi-ai carries Base URL too: the stored override shows as the value and
     // the effective profile endpoint, ahead of the catalog's, as its placeholder.
     fireEvent.click(screen.getByText(en.customized))
@@ -1646,7 +1680,7 @@ describe('ModelsSection', () => {
     face.credentials.describe.mockImplementation(() => Promise.resolve(remoteFail('down', 'gateway/internal')))
     fireEvent.click(screen.getByRole('button', { name: openaiCopy(en.editProvider) }))
     const editorKey = await screen.findByLabelText<HTMLInputElement>(en.keyInput)
-    expect(editorKey.placeholder).toBe(en.keyPlaceholderSaved)
+    expect(editorKey.placeholder).toBe('••••••••')
     fireEvent.change(editorKey, { target: { value: 'sk-live' } })
     fireEvent.click(screen.getByText(en.apply))
     await waitFor(() => { expect(set).toHaveBeenCalledTimes(1) })
@@ -2197,7 +2231,7 @@ it.each(['file', 'env', 'project-env', 'user-env'] as const)('shows only the bla
   else expect(screen.getAllByText(hint)).toHaveLength(1)
   expect(input.value).toBe('')
   expect(input.placeholder)
-    .toBe(source === 'file' ? en.keyPlaceholderSaved : en.keyPlaceholderFallback.replace('{hint}', 'OPENAI_API_KEY'))
+    .toBe(source === 'file' ? '••••••••' : en.keyPlaceholderFallback.replace('{hint}', 'OPENAI_API_KEY'))
   fireEvent.change(input, { target: { value: 'new-key' } })
   expect(screen.queryByText(hint)).toBeNull()
   expect(screen.queryByText(/^API key source:/)).toBeNull()
@@ -2221,7 +2255,7 @@ it('refreshes a blank editor from saved credentials to environment detection wit
   const { face, controller } = await mountSection()
   const reads = face.credentials.describe.mock.calls.length
   fireEvent.click(screen.getByRole('button', { name: openaiCopy(en.editProvider) }))
-  expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).placeholder).toBe(en.keyPlaceholderSaved)
+  expect(screen.getByLabelText<HTMLInputElement>(en.keyInput).placeholder).toBe('••••••••')
   expect(screen.queryByText(/^API key source:/)).toBeNull()
   expect(screen.queryByText(/Env var detected/)).toBeNull()
   expect(face.credentials.describe).toHaveBeenCalledTimes(reads)

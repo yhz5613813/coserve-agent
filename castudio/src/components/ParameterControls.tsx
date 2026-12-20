@@ -34,18 +34,25 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
 }) {
   const morph = useMorph();
   const [text, setText] = useState<string>(), [state, setState] = useState<ParameterState | null>(null);
+  const [base, setBase] = useState<{ text: string; hash?: string | null }>();
   const [draft, setDraft] = useState<Record<string, string>>({}), [error, setError] = useState(''), [working, setWorking] = useState(false);
   useEffect(() => {
     let live = true; setError('');
+    if (!source) return;
     void Promise.all([api.source(projectId, source), /\.py$/i.test(source) ? api.parameters(projectId, source) : null])
       .then(([next, parameters]) => { if (live) { setText(next); setState(parameters); } }, e => { if (live) setError((e as Error).message); });
     return () => { live = false; };
   }, [projectId, source, version]);
-  const controls = text === undefined ? [] : controlsOf(text, state);
-  const changed = controls.filter(p => draft[p.name] !== undefined && Number(draft[p.name]) !== p.value), dirty = changed.length > 0;
+  // New dimensions arrive with the build event, before the first source file exists.
+  const saved = text === undefined ? [] : controlsOf(text, state);
+  const pending = edits.filter(e => !saved.some(p => p.name === e.name));
+  const controls: Control[] = [...saved, ...pending.map(e => ({ ...e, value: e.to }))];
+  const stale = base && (base.text !== text || base.hash !== state?.hash) && Object.keys(draft).length > 0;
+  const disabled = stale || locked || working || !source || edits.length > 0;
+  const changed = controls.filter(p => draft[p.name] !== undefined && (!draft[p.name].trim() || Number(draft[p.name]) !== p.value)), dirty = changed.length > 0;
   useEffect(() => { onEdit({ dirty, working }); return () => onEdit({ dirty: false, working: false }); }, [dirty, working, onEdit]);
 
-  const count = text === undefined ? undefined : controls.length;
+  const count = text === undefined ? undefined : saved.length;
   useEffect(() => { if (count !== undefined) onCount(count); }, [count, onCount]);
 
   const wrong = Object.fromEntries(changed.map(p => [p.name, invalid(p, draft[p.name])]));
@@ -56,12 +63,16 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
     else request = { source, text: text!, candidate: withSourceValues(text!, values), hash: state?.hash ?? null };
   } catch (e) { problem = (e as Error).message; }
   const apply = async () => {
-    if (!request) return;
+    if (!request || disabled) return;
     setWorking(true);
     try { if (await rebuild(request)) setDraft({}); } finally { setWorking(false); }
   };
-  if (error) return <p className="pi-note" role="alert">{error}</p>;
-  if (text === undefined) return <p>正在读取参数…</p>;
+  if (stale && !working && !edits.length) return <div className="pc">
+    <p role="alert">参数版本已变化</p>
+    <button onClick={() => setDraft({})}>载入最新值</button>
+  </div>;
+  if (error && !edits.length) return <p className="pi-note" role="alert">{error}</p>;
+  if (text === undefined && !edits.length) return <p>正在读取参数…</p>;
   if (!controls.length) return <p>暂无可调参数</p>;
   const moving = (p: Control) => edits.some(e => e.name === p.name);
   return <div className="pc">
@@ -69,20 +80,29 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
       const edit = edits.find(e => e.name === p.name), live = edit && editValue(edit, morph), shown = live?.text ?? draft[p.name] ?? shorten(p.value), number = live?.value ?? Number(shown), error = wrong[p.name], note = `${projectId}-${p.name}-error`;
       const at = (value: number) => `${Math.max(0, Math.min(1, (value - p.min!) / (p.max! - p.min!))) * 100}%`;
       const ranged = p.min !== undefined && p.max !== undefined && p.max > p.min;
-      const set = (value: string) => setDraft(old => ({ ...old, [p.name]: value }));
+      const set = (value: string) => {
+        if (disabled || text === undefined) return;
+        setBase({ text, hash: state?.hash });
+        setDraft(old => {
+          const next = { ...old };
+          if (value.trim() && Number(value) === p.value) delete next[p.name];
+          else next[p.name] = value;
+          return next;
+        });
+      };
       return <div className="pc-row" key={p.name} data-state={edit ? 'busy' : changed.includes(p) ? 'edited' : undefined}>
-        {ranged && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={p.min} max={p.max} step={p.step ?? 'any'} value={number} disabled={locked || working}
+        {ranged && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={p.min} max={p.max} step={p.step ?? 'any'} value={Number.isFinite(number) ? number : p.value} disabled={disabled}
           style={{ ['--fill' as string]: at(number), ...(edit && { ['--target' as string]: at(edit.to) }) }} onChange={e => set(shorten(Number(e.target.value)))}/>}
         <label title={ranged ? `${p.name} · ${p.min} 到 ${p.max}` : p.name}><span>{parameterLabel(p)}</span>
           {edit ? <em>→ {shorten(edit.to)}</em> : changed.includes(p) && <s>{shorten(p.value)}</s>}
-          <input type="number" aria-label={parameterLabel(p)} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={locked || working} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
+          <input type="number" aria-label={parameterLabel(p)} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={disabled} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
             onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void apply(); }}/>
           {p.unit && <small>{p.unit}</small>}</label>
         {error && <p id={note} className="pc-error" role="alert">{error}</p>}
       </div>;
     })}
     {problem && <p className="pi-note" role="alert">{problem}</p>}
-    {dirty && <nav className="pc-bar"><button className="pi-primary" disabled={!request || locked || working} onClick={() => void apply()}>{working ? <><LoaderCircle className="spin"/>正在重建</> : `重建 · ${changed.length} 项修改`}</button>
+    {dirty && <nav className="pc-bar"><button className="pi-primary" disabled={!request || disabled} onClick={() => void apply()}>{working ? <><LoaderCircle className="spin"/>正在重建</> : `重建 · ${changed.length} 项修改`}</button>
       <button disabled={working} onClick={() => setDraft({})}><RotateCcw/>还原</button></nav>}
   </div>;
 }

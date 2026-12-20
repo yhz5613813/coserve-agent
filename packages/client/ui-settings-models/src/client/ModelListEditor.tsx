@@ -18,6 +18,7 @@
  * rows the user can still fill in by hand.
  */
 
+import { advertisedEfforts } from './model-capabilities.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-api-remotes/client'
@@ -138,9 +139,10 @@ function capacitySpelling(value: number | undefined): string {
 /**
  * Copy advertised capacities into editable fields. Missing values inherit the route defaults.
  */
-function adopt(candidate: LlmDiscoveredModel): ModelDraft {
+function adopt(candidate: LlmDiscoveredModel, levels?: readonly string[]): ModelDraft {
   return {
     id: candidate.id,
+    ...advertisedEfforts(candidate.reasoningLevels, levels),
     ...candidate.contextWindow === undefined ? {} : { contextWindow: candidate.contextWindow },
     ...candidate.name === undefined ? {} : { name: candidate.name },
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
@@ -267,7 +269,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const keptIds = new Set(keptRows.map(model => textOf(model, 'id')))
   const addedRows = activeCandidates
     .filter(candidate => isPicked(candidate.id) && !keptIds.has(candidate.id))
-    .map(adopt)
+    .map(candidate => adopt(candidate, props.reasoningLevels))
   // An empty list serves the whole catalog, so emptying a non-empty list
   // would restore every model instead of removing the unchecked ones.
   const emptiesList = models.length > 0 && keptRows.length === 0 && addedRows.length === 0

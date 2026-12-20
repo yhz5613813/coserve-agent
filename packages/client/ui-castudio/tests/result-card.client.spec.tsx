@@ -70,6 +70,7 @@ it('separates references from nominal checks and preserves drawing evidence', as
 
 it('expands a reference-only result without requiring a measurement', () => {
   mount(revision, { drawing: { ...drawing, checks: [], references:[{title:'开口朝外'}] } })
+  expect(screen.getByText('已生成，参考项待核对')).toBeTruthy()
   expect(screen.getByText('开口朝外').closest('details')?.open).toBe(true)
 })
 
@@ -79,7 +80,7 @@ it('opens exceptions first and shows each nominal measurement once', () => {
     { title: '孔距', status: 'unknown', actual: '未测量' },
     { title: '厚度', status: 'fail', actual: '12 mm' },
   ] } })
-  const details = screen.getByText('约束 · 3 项 · 1 不满足 · 1 未验证').closest('details')!
+  const details = screen.getByText('约束 · 3 项 · 1 吻合 · 1 不满足 · 1 未验证').closest('details')!
   expect(details.open).toBe(true)
   expect([...details.querySelectorAll('small')].map(item => item.textContent)).toEqual(['12 mm', '未测量', '165 mm'])
   expect(screen.getByRole('alert').textContent).not.toContain('12 mm')

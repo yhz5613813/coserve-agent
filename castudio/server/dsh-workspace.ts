@@ -81,6 +81,8 @@ This directory is the current CAD project's source of truth. In a scoped CAD ses
 
 ## Scoped cad_part actions
 
+- For a new model with no write target, use cad_part action=create with a short name. The tool asks the user before creating a separate part. Continue only with the returned target. Respect rejection, explicit read-only requests and review-only turns. Never treat an unpublished reference as a write target or a published model.
+
 - For a local change, read selection.regionContext from the quoted selection or cad_workbench state. Check part, file, revision and geometry. Groups are matched by surviving face bounds. Mesh and face indices belong to this preview only. Use centerMm, axis and estimated radiusMm to locate the instance. Never copy preview indices into inspection checks. Missing source means geometry only. Read features and the saved source to resolve ambiguous ownership. Inputs are candidates, not proof of what drives the dimension.
 - For an isolated feature, use cad_part build with exact expectedSource and parameterEdit (JSON string containing revision, feature line, name, from, to) instead of candidate. For notebooks edit the driving cell and run_cells. Distinguish radius from diameter. Check alsoUsedBy, loops and dependencies. For a single instance of an array or a shared input, isolate the instance in a candidate or cell instead of changing the common parameter. Inspect the rebuilt target and unchanged neighbours before publishing. Do not apply a stale, truncated or ambiguous selection blindly.
 

@@ -111,7 +111,7 @@ function harness(options: {
             settingsPath: [],
           }],
       )),
-      discoverModels: () => Promise.resolve(remoteOk([])),
+      discoverModels: () => Promise.resolve(remoteOk([{ id: 'test-chat' }])),
     },
     settings: {
       describe: () => Promise.resolve(remoteOk({

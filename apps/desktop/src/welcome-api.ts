@@ -20,7 +20,7 @@ export const WELCOME_IPC = {
 } as const
 
 /** Credential writes return a safe outcome without exposing Host diagnostics. */
-export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false }
+export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false; readonly saved?: boolean }
 
 /** Outcome of the CAD project folder picker; every status except `changed` keeps the previous folder. */
 export type WelcomeFolderResult =

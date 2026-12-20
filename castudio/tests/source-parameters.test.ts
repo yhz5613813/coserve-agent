@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parameterRule, ruleLimit, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
+import { parameterRule, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 
 test('constraint comparisons need a unique parameter and matching units', () => {
   const p = [{ name: 'margin', label: '孔边距', value: 15, unit: 'mm' }, { name: 'd', label: '孔径', value: 10, unit: 'mm' }];
@@ -40,7 +40,7 @@ test('writes values in place and reports the difference', () => {
   assert.equal(next, source.replaceAll('\n', '\r\n').replace('thickness = 12', 'thickness = 14').replace('length = 120.0', 'length = 130.0').replace('25.0, comment', '26.5, comment'));
   assert.deepEqual(parameterEdits(source, next), [
     { name: 'thickness', label: 'thickness', from: 12, to: 14 }, { name: 'length', label: '板长', from: 120, to: 130 },
-    { name: 'radius', label: 'Radius', from: 25, to: 26.5, unit: 'mm', min: 5, max: 60 },
+    { name: 'radius', label: 'Radius', from: 25, to: 26.5, unit: 'mm', min: 5, max: 60, step: 1 },
   ]);
   assert.equal(withSourceValues(source, { thickness: 12 }), source);
   assert.throws(() => withSourceValues(source, { thickness: NaN }), /请输入数值/);
@@ -48,9 +48,9 @@ test('writes values in place and reports the difference', () => {
 
 test('a written rule gives the limit for the current parameters and never a verdict', () => {
   const parameters = [{ name: 'hole_diameter', label: '孔径', value: 10, unit: 'mm' }];
-  assert.deepEqual(ruleLimit('孔边距不小于 1.5 倍孔径', parameters), { subject: '孔边距', limit: '≥ 15 mm（1.5 × 10）' });
-  assert.deepEqual(ruleLimit('edge_distance >= 1.5 * hole_diameter', parameters), { subject: 'edge_distance', limit: '≥ 15 mm（1.5 × 10）' });
-  assert.deepEqual(ruleLimit('壁厚不超过 4 mm', parameters), { subject: '壁厚', limit: '≤ 4 mm' });
-  assert.equal(ruleLimit('孔边距不小于 1.5 倍板厚', parameters), null);
-  assert.equal(ruleLimit('四孔关于中心对称', parameters), null);
+  assert.deepEqual(parameterRule('孔边距不小于 1.5 倍孔径', parameters), { subject: '孔边距', limit: '≥ 15 mm（1.5 × 10）' });
+  assert.deepEqual(parameterRule('edge_distance >= 1.5 * hole_diameter', parameters), { subject: 'edge_distance', limit: '≥ 15 mm（1.5 × 10）' });
+  assert.deepEqual(parameterRule('壁厚不超过 4 mm', parameters), { subject: '壁厚', limit: '≤ 4 mm' });
+  assert.equal(parameterRule('孔边距不小于 1.5 倍板厚', parameters), null);
+  assert.equal(parameterRule('四孔关于中心对称', parameters), null);
 });

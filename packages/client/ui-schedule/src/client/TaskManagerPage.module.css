@@ -1405,7 +1405,7 @@
   .page .creationActions, .page .createTask,
   .page[data-task-list-empty] .filters, .page[data-task-list-empty] .searchTools { display: none; }
   .page .searchTools { min-width: 0; margin: 0; --task-search-height: 34px; }
-  .page .searchField { border-radius: 9px; padding-inline: 8px; }
+  .page .searchField { border-radius: var(--dsw-radius-sm); padding-inline: 8px; }
   .page .searchField input { font-size: 13px; min-width: 0; }
   .page .filters, .page .list { grid-column: 1 / -1; min-width: 0; }
   .page .filters { margin: 0; }
@@ -1413,14 +1413,14 @@
     flex: 1;
     gap: 2px;
     padding: 3px;
-    border-radius: 10px;
+    border-radius: var(--dsw-radius-md);
     background: var(--dsw-alias-bg-l1);
   }
   .page .filterTab {
     flex: 1 0 auto;
     justify-content: center;
     padding-inline: 5px;
-    border-radius: 7px;
+    border-radius: var(--dsw-radius-sm);
     font-size: 13px;
     color: var(--dsw-alias-label-secondary);
   }

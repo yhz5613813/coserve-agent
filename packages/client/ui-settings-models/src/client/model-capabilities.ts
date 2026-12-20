@@ -2,14 +2,22 @@ import type { ModelsOperations } from './operations.ts'
 import type { ProbeTarget } from './ModelListEditor.tsx'
 import type { DeepSeekModelDraft } from './DeepSeekModelsEditor.tsx'
 
+export function advertisedEfforts(advertised: readonly string[] | undefined, allowed: readonly string[] = []) {
+  const supported = allowed.filter(level => advertised?.includes(level))
+  return supported.some(level => level !== 'off')
+    ? { reasoningEfforts: Object.fromEntries(supported.map(level => [level, level === 'off' ? null : level])) }
+    : {}
+}
+
 /** Fill missing capabilities of newly entered IDs only. The saved user overrides always win. */
 export async function detectCapabilities(operations: ModelsOperations, probe: ProbeTarget,
-  rows: DeepSeekModelDraft[], previous: readonly DeepSeekModelDraft[]) {
+  rows: DeepSeekModelDraft[], previous: readonly DeepSeekModelDraft[], levels: readonly string[] = []) {
   const { settingsNs, ...request } = probe
   const direct = settingsNs === 'llm-deepseek'
   const field = direct ? 'inputModalities' : 'input'
   const existing = new Set(previous.map(row => row['id']))
-  const added = rows.filter(row => !existing.has(row['id']) && (row[field] === undefined || row['contextWindow'] === undefined))
+  const added = rows.filter(row => !existing.has(row['id']) && (row[field] === undefined || row['contextWindow'] === undefined
+    || (levels.length > 0 && row['reasoningEfforts'] === undefined)))
   if (!added.length || !probe.baseURL) return rows
   // The direct adapter uses Messages. Only a newly typed credential may accompany a custom endpoint.
   const target = direct ? { baseURL: probe.baseURL, api: 'anthropic-messages', ...(probe.apiKey ? { apiKey: probe.apiKey } : {}) } : request
@@ -25,6 +33,7 @@ export async function detectCapabilities(operations: ModelsOperations, probe: Pr
     const input = info?.inputModalities ?? images.get(id)
     return {
       ...row,
+      ...row['reasoningEfforts'] === undefined ? advertisedEfforts(info?.reasoningLevels, levels) : {},
       ...(row[field] === undefined && input ? { [field]: [...input] } : {}),
       ...(row['contextWindow'] === undefined && info?.contextWindow ? { contextWindow: info.contextWindow } : {}),
     }

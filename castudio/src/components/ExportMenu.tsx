@@ -87,7 +87,7 @@ export function ExportMenu({ projectId, asset, files, url, viewport, meshes }: P
       {ready?.catia && row({id:'CATPart',label:ready.catiaKind==='geometry' ? 'CATIA · 几何模型（.CATPart）' : 'CATIA · 可编辑特征（.CATPart）',
         reason:ready.catiaKind==='geometry' ? '实体或曲面，不含原始建模历史' : ready.catiaKind==='surface' ? '尝试重建放样或扫掠截面，需 CATIA 曲面设计能力' : ready.catiaKind==='history' ? '按构建记录生成可编辑的草图、拉伸和布尔运算' : '从板件或圆盘重建轮廓、拉伸与通孔，不含原始建模历史',enabled:true,save:true})}
       {ready?.catia && ready.catiaKind!=='geometry' && <div className="export-row">
-        <span><strong>CATIA · 仅几何（.CATPart）</strong><small>不含建模历史，可用于原生特征重建失败时</small></span>
+        <span><strong>CATIA · 仅几何（.CATPart）</strong><small>无建模树，重建失败时用</small></span>
         <button className="text-button" disabled={!!busy} onClick={() => void run('CATPart','download',true)}>下载</button>
       </div>}
       {message && <div className={`export-message ${message.error ? 'error' : ''}`} role="status"><span>{message.text}</span>{message.href && <a href={message.href} download={message.name}>下载</a>}</div>}

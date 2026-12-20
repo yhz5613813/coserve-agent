@@ -20,7 +20,7 @@ export function confirmedCheck(input: Record<string, unknown>, rows: string[], o
     || (axis && (offset || check.kind === 'alignment') && check.axis !== axis))
     throw new Error('范围、近似值或轴向不符，不能作为等值检查。')
   if (!match || !(match[3] || match[5]) || [match[3],match[5]].some(u => u && (u === '°') !== angle)
-      || Number(match[2]) !== value || check.depths != null
+      || Number(match[2]) !== value
       || (check.tolerance != null && Number(match[4]) !== check.tolerance)
       || (/直径|孔径|[Ø⌀Φφ]|diameter/i.test(match[1]!) && check.kind !== 'diameter')
       || ((/半径|radius/i.test(match[1]!) || /(?:^|[^a-zA-Z])R\s*$/.test(match[1]!)) && check.kind !== 'radius')

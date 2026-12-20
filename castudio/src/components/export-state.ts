@@ -8,7 +8,6 @@ export type ExportOption = { id: ExportId; label: string; enabled: boolean; reas
 const stepName = /\.(step|stp)$/i, catiaName = /\.(CATPart|CATProduct)$/i;
 const dirOf = (file: string) => file.slice(0, file.lastIndexOf('/') + 1);
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '');
-export const revisionPattern = /^V5-6R20\d\d$/;
 
 /** The STEP file the shown model can be exported from: the model itself, or the STEP beside it (builds/<id>, parametric/exports/<rid>, imports/<id>/converted). */
 export function findStepSource(asset: Artifact | null, files: Artifact[]): Artifact | undefined {

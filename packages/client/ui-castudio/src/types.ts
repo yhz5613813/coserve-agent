@@ -25,3 +25,10 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     cadPart: CadPartProjection | null
   }
 }
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /** Server-verified new part, following explicit human confirmation. */
+    'cad/created-target': { projectId: string; partId: string; slug: string; name: string; review?: { sessionId: string; analysisId: string } }
+  }
+}

@@ -65,7 +65,7 @@ export function ThermalViewer({projectId,run,pose}:{projectId:string;run:Thermal
     </StageCard>
     {live&&<label className="ui-check"><input type="checkbox" checked={follow} onChange={event=>setFollow(event.target.checked)}/>自动跟随最新温度帧</label>}
     {live&&<p className="ui-hint">色标随温度范围更新</p>}
-    {result.analysis_mode==='steady'?<p className="ui-hint">稳态结果只有初始状态和稳态解两帧，不代表升温过程。</p>:<>
+    {result.analysis_mode==='steady'?<p className="ui-hint">稳态两帧不代表升温过程</p>:<>
       <svg viewBox="0 0 620 155" role="img" aria-label="温度随时间变化曲线" style={{width:'100%',maxHeight:180}}>
         <path d="M30 15V115H590" fill="none" stroke="#596273"/>
         {(['minimum_C','average_C','maximum_C'] as const).map((key,i)=><polyline key={key} points={line(key)} fill="none" stroke={['#6aaaff','#72d6c2','#ffb56a'][i]} strokeWidth={2}/>)}

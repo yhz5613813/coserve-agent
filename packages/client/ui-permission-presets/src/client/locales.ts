@@ -6,7 +6,7 @@ export const PERMISSION_ACCESS_NS = 'permission.access'
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
   'title': '权限',
-  'description': '选择新会话的默认权限模式',
+  'description': '新会话默认权限',
   'loading': '加载中',
   'unavailable': '不可用',
   'preset.readOnly': '仅可查看',

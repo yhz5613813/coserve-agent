@@ -63,7 +63,7 @@ export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRu
  if(error)return <p role="alert" className="form-error">{error}</p>;
  if(!geometry)return <div className="ui-actions" role="status"><LoaderCircle className="spin" size={14}/><span className="ui-hint">正在识别模型表面…</span></div>;
  return <div className="ui-stack">
-  <p className="ui-hint">选中一项，直接在模型上点选它的作用面。</p>
+  <p className="ui-hint">选中条目后点选作用面</p>
   {rows.map((r,i)=><div key={r.key} className="ui-grid load-row" data-active={i===active||undefined} style={{['--role' as string]:i===active?'#f2b632':roleColor[r.role]}} onClick={()=>setActive(i)} onFocus={()=>setActive(i)}>
    <label className="ui-field">类型<select value={r.role} onChange={e=>update(i,{role:e.target.value as SolidRow['role']})}><option value="support">固定约束</option><option value="force">集中力</option><option value="pressure">压力</option></select></label>
    <label className="ui-field">名称<input value={r.name} onChange={e=>update(i,{name:e.target.value})}/></label>

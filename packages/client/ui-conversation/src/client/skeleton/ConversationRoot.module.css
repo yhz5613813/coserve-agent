@@ -233,7 +233,7 @@
   box-sizing: border-box;
   align-items: flex-start;
   flex-wrap: wrap;
-  margin-top: 3px;
+  margin-top: 10px;
   padding-left: 0;
 }
 
@@ -246,7 +246,7 @@
 .viewTabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 32px;
   min-width: 0;
   min-height: 25px;
 }
@@ -255,10 +255,11 @@
 .tab {
   position: relative;
   box-sizing: border-box;
-  min-height: 26px;
-  padding: 5px 11px;
-  margin-bottom: 6px;
-  border-radius: 7px;
+  --dsh-tab-hit-inline: 10px;
+  min-height: 35px;
+  margin: -10px calc(-1 * var(--dsh-tab-hit-inline)) 0;
+  padding: 10px var(--dsh-tab-hit-inline) 9px;
+  border-radius: var(--dsw-radius-sm);
   border: none;
   background: transparent;
   font-size: 13px;
@@ -268,7 +269,9 @@
   cursor: pointer;
 }
 
-.tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
+@media (hover: hover) {
+  .tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 .tabActive {
   color: var(--dsw-alias-label-primary);
   background: color-mix(in srgb, currentColor 6%, transparent);
@@ -600,15 +603,16 @@
   padding: 0 16px 0 20px;
 }
 
-/* Plugin options share the row, pushed to its right edge. */
+/* Keep mode and target controls adjacent to the workspace. */
 .heroOptions {
+  container-type: inline-size;
   display: flex;
-  flex: none;
-  max-width: 48%;
+  flex: 1 0 70%;
+  max-width: 70%;
   align-items: center;
   gap: 2px;
   min-width: 0;
-  margin-left: auto;
+  margin-left: 4px;
 }
 
 .heroOptions:empty {

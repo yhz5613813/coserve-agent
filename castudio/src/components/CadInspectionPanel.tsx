@@ -112,7 +112,7 @@ export function CadInspectionPanel({ projectId, files, currentFile, currentHash,
       </div>
       {!densityValid && <p role="alert" className="form-error">密度需为大于 0、不超过 100000 的数值，或留空。</p>}
       <div className="build-actions"><button className="button primary" disabled={!source || !densityValid || working || jobs.some(running)} onClick={() => void start()}>{working ? '正在处理…' : baseline ? '检查并比较实体' : '检查 CAD 实体'}</button><span>检查尺寸、体积、表面积与质心</span></div>
-      {source && baselineSource && cadSourceKey(sourceRef) === cadSourceKey(baselineSource) && <small>当前选择相同文件，可用于检查几何一致性。</small>}
+      {source && baselineSource && cadSourceKey(sourceRef) === cadSourceKey(baselineSource) && <small>正在对比同一文件</small>}
     </section>
     {error && <p className="form-error" role="alert">{error}</p>}
     <section className="cad-inspection-results"><div className="cad-inspection-heading"><h3>检查记录</h3><select disabled={!jobs.length} aria-label="CAD 检查记录" value={row?.id || ''} onChange={e => setSelected(e.target.value)}><option value="">暂无记录</option>{jobs.map(job => <option key={job.id} value={job.id}>{new Date(job.createdAt).toLocaleString()} · {statusLabel[job.state] || job.state}</option>)}</select></div>

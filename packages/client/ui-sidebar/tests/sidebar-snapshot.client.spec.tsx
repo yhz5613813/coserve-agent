@@ -106,7 +106,10 @@ describe('sidebar shell snapshots', () => {
       const slot = runtime.renderSlot('sidebar', { collapsed: false, width: 300, drawer: false })
       expect(slot.container).toMatchSnapshot('windows expanded')
       slot.update({ collapsed: true, width: 0, drawer: false })
-      expect(slot.view.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
+      // Windows keeps the wide content mounted until the 320ms collapse settles.
+      await waitFor(() => {
+        expect(slot.view.getAllByRole('button', { name: 'New session' })).toHaveLength(1)
+      })
       expect(slot.container).toMatchSnapshot('windows collapsed')
     } finally {
       await runtime.dispose()

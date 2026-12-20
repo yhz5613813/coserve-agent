@@ -62,7 +62,7 @@ export const Viewport = forwardRef<ViewportHandle, React.PropsWithChildren<Props
   return <div className="viewport" aria-busy={loading}><div className="canvas-host" ref={host}/>{label && <span className="viewport-label">{label}</span>}
     {children}
     {!url && <div className="viewport-empty"><Box size={32}/><strong>{memory ? '暂无模型' : '选择参考模型'}</strong>
-      <span>{memory ? '导入模型，或在对话中描述要创建的零件' : '在文件面板中将模型设为参考'}</span></div>}
+      <span>{memory ? '导入模型或描述零件' : '在文件中设置参考模型'}</span></div>}
     {loading && <div className="viewport-notice"><LoaderCircle className="spin" size={17}/>{progress}<button className="text-button" onClick={() => cancel.current?.abort()}>取消预览</button></div>}
     {error && <div className="viewport-error"><AlertCircle size={22}/><strong>预览暂不可用</strong><p>{error}</p><button className="button" onClick={() => setRetry(n => n + 1)}>重试预览</button></div>}
     <div className="axis-widget"><button title="俯视图" onClick={() => engine.current?.fit('top')} className="axis-z">Z</button><button title="右视图" onClick={() => engine.current?.fit('right')} className="axis-x">X</button><button title="前视图" onClick={() => engine.current?.fit('front')} className="axis-y">Y</button><i/></div>

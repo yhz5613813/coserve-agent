@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest'
-import { analysisRequest, confirmedEnd, confirmedHeader, constraintHistory, proposedRows } from '../src/client/constraint-review.ts'
+import { analysisRequest, confirmedEnd, confirmedHeader, constraintHistory, proposalRows } from '../src/client/constraint-review.ts'
+
+const proposedRows = (text: string) => proposalRows(text) ?? []
 
 const request = (partId: string) => `<cad-part>${JSON.stringify({ projectId: 'project', partId, part: 'default', name: '法兰', folder: '' })}</cad-part>分析法兰\n${analysisRequest}`
 const proposal = '先检查安装孔。\n### 待确认约束\n- 中心孔 80 mm\n- 均布 8 孔'
@@ -38,6 +40,14 @@ it('archives attachments only for the same analysis, session, part and revision'
   const read = (rev:string,analysisId='a',session='s') => constraintHistory([
     pin('a','r1'), message('user','a',request('a')), pin('b',rev,analysisId), message('user','b',confirmed),
   ] as unknown as Parameters<typeof constraintHistory>[0],session).confirmed
+  const created = [
+    message('user', 'a', analysisRequest),
+    { type: 'event', event: { type: 'cad/created-target', data: {
+      projectId: 'project', partId: 'new', slug: 'plate', name: '板', review: { sessionId: 's', analysisId: 'a' },
+    } } },
+  ] as unknown as Parameters<typeof constraintHistory>[0]
+  expect(constraintHistory(created, 's').analyzing).toBe(true)
+  expect(constraintHistory(created, 'other').analyzing).toBe(false)
   expect(read('r1')).toHaveLength(1)
   expect(read('r2')).toEqual([])
   expect(read('r1','x')).toEqual([])

@@ -232,7 +232,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
           onSelect={(id) => { setMenu(false); setEditing(null); void props.openProject(id) }}
           anchor={<Button className={css.project} size="sm" disabled={state.pending} aria-label={t('projects')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>{project?.name ?? t('pickProject')}</Button>} />
         <Button size="sm" disabled={state.pending} title={t('newProject')} aria-label={t('newProject')}
-          onClick={() => { setDraft(suggestedName); setEditing('create') }}>+</Button>
+          onClick={() => { setDraft(suggestedName); setEditing('create') }}>{project ? '+' : t('newProject')}</Button>
         <Menu open={actions} onClose={() => setActions(false)} portal compact
           items={[...(project ? [{ id: 'rename', label: t('rename') }] : []), { id: 'refresh', label: t('refresh') }]}
           onSelect={id => {

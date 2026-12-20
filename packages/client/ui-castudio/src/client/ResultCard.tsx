@@ -182,8 +182,8 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       {snapshot?.sourceRevision && <span>{fill(t('sourceRevision'), { id: snapshot.sourceRevision.slice(0, 8) })}</span>}
       {!snapshot?.stale && !snapshot?.staleInputs?.length && <> <span>{t('historical')}</span></>}
     </p>}
-    {failed.length > 0 && <div className={css.warning} role="alert">
-      <strong>模型已生成，仍有约束未满足</strong>
+    {(failed.length > 0 || unknown.length > 0 || references.length > 0) && <div className={css.warning} role={failed.length ? 'alert' : 'status'}>
+      <strong>{failed.length ? '模型已生成，仍有约束未满足' : unknown.length ? '已生成，约束待验证' : '已生成，参考项待核对'}</strong>
     </div>}
     {drawing !== undefined && <p className={css.headline}><strong>{lead}</strong>{rest !== '' && <span>{rest}</span>}</p>}
     <div className={css.card}>
@@ -208,7 +208,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       </details>}
       {drawing?.orientationReview && <p className={css.warning}>{drawing.orientationReview}</p>}
       {total > 0 && <details className={css.verification} open={passed.length !== total}>
-        <summary>约束 · {total} 项{failed.length > 0 && ` · ${failed.length} 不满足`}{unknown.length>0 && ` · ${unknown.length} 未验证`}{references.length>0 && ` · ${references.length} 参考`}{checks.length>0 && passed.length === checks.length && ' · 数值全部吻合'}</summary>
+        <summary>约束 · {total} 项{passed.length > 0 && passed.length < checks.length && ` · ${passed.length} 吻合`}{failed.length > 0 && ` · ${failed.length} 不满足`}{unknown.length>0 && ` · ${unknown.length} 未验证`}{references.length>0 && ` · ${references.length} 参考`}{checks.length>0 && passed.length === checks.length && ' · 数值全部吻合'}</summary>
         <div className={css.checks}>{failed.map(measurement)}{unknown.map(measurement)}
           {references.length > 0 && <ReferenceReview key={key} items={references} load={load} views={drawing?.projections}/>}
           {passed.map(measurement)}

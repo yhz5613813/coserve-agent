@@ -38,7 +38,7 @@ import type { ModelDraft } from './ModelListEditor.tsx'
 import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
 import { deriveKeyRef } from './store.ts'
 import { protocolLabel } from './protocol-label.ts'
-import type { ModelsOperations } from './operations.ts'
+import { checkSavedChat, type ChatCheck, type ModelsOperations } from './operations.ts'
 import type { en } from './locales.ts'
 import styles from './ModelsSection.module.css'
 
@@ -87,7 +87,7 @@ export interface CustomProviderCardProps {
   /** Disable writes (read-only settings provider). */
   readOnly: boolean
   /** Close the card; `changed` reports whether a provider was created. */
-  onClose: (changed: boolean) => void
+  onClose: (changed: boolean, check?: ChatCheck, provider?: string) => void
   /**
    * Called once per change with whether the create or the list's endpoint
    * interrogation is in flight, so the owner can hold its surface still.
@@ -175,7 +175,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         baseURL: normalizedBaseURL,
         models: await detectCapabilities(operations, {
           settingsNs: NS, baseURL: normalizedBaseURL, api: protocol, ...(keyValue ? { apiKey: keyValue } : {}),
-        }, [...models], []),
+        }, [...models], [], reasoningLevels),
       }
       // `taken` is a snapshot too, so the id check alone cannot see a route
       // declared after this card opened; the revision makes that race a
@@ -207,12 +207,19 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
     setBusy(true)
     setFailure(undefined)
     try {
-      const outcome = await createOnce()
+      const outcome = await createOnce().catch(() => t('saveFailed'))
       if (outcome !== undefined) {
         setFailure(outcome)
         return
       }
-      props.onClose(true)
+      if (keyValue) {
+        const check = await checkSavedChat(operations, NS, route)
+        if (props.onboarding && check.status !== 'chatVerified') {
+          setFailure(t('savedProvider').replace('{provider}', route) + ' ' + t(check.status))
+          return
+        }
+        props.onClose(true, check, route)
+      } else props.onClose(true)
     } finally {
       setBusy(false)
     }

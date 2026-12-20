@@ -6,7 +6,7 @@ export type SourceParameter = {
   min?: number; max?: number; step?: number;
 };
 /** `min` and `max` are the range the source declares for the value. */
-export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string; min?: number; max?: number };
+export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string; min?: number; max?: number; step?: number };
 
 const assignment = /^(\s*([A-Za-z_]\w*)\s*=\s*(?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=\s*(?:$|#|,|\)))(.*)$/;
 const option = (text: string, key: string) => new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([-+.\\deE]+))`).exec(text)?.slice(1).find(v => v !== undefined);
@@ -52,7 +52,7 @@ export function withSourceValues(text: string, values: Record<string, number>): 
 export function parameterEdits(before: string, after: string): ParameterEdit[] {
   const old = new Map(sourceParameters(before).map(p => [p.name, p.value]));
   return sourceParameters(after).filter(p => old.get(p.name) !== p.value)
-    .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }), ...(p.min !== undefined && { min: p.min }), ...(p.max !== undefined && { max: p.max }) }));
+    .map(p => ({ name: p.name, label: p.label, to: p.value, ...(old.has(p.name) && { from: old.get(p.name) }), ...(p.unit && { unit: p.unit }), ...(p.min !== undefined && { min: p.min }), ...(p.max !== undefined && { max: p.max }), ...(p.step !== undefined && { step: p.step }) }));
 }
 
 type RuleParameter = Pick<SourceParameter, 'name' | 'label' | 'value' | 'unit'>;
@@ -79,9 +79,4 @@ export function parameterRule(text: string, parameters: RuleParameter[]) {
   const delta = param.value - threshold;
   const satisfied = sign === '≥' ? delta >= -1e-9 : delta <= 1e-9;
   return { subject: subject.trim(), limit, actual: `${param.value} ${expected}`, satisfied };
-}
-
-export function ruleLimit(text: string, parameters: RuleParameter[]) {
-  const rule = parameterRule(text, parameters);
-  return rule && { subject: rule.subject, limit: rule.limit };
 }

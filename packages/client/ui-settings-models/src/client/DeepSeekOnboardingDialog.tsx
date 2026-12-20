@@ -20,6 +20,7 @@ import { ProviderEditor } from './ProviderEditor.tsx'
 import type {} from './slot-contract.ts'
 import type { en } from './locales.ts'
 import { OnboardingModal } from './OnboardingModal.tsx'
+import models from './ModelsSection.module.css'
 import styles from './DeepSeekOnboardingDialog.module.css'
 
 /** Registration-side dependencies of {@link DeepSeekOnboardingDialog}. */
@@ -117,7 +118,7 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
     <OnboardingModal title={t('onboardingTitle')}>
       {choices.length > 0 && <label className={styles.protocol}>
         {t('customApi')}
-        <select value={protocol} disabled={busy} onChange={event => setProtocol(event.target.value)}>
+        <select className={models.selectInput} value={protocol} disabled={busy} onChange={event => setProtocol(event.target.value)}>
           <option value="">DeepSeek</option>
           {choices.map(id => <option key={id} value={id}>{protocolLabel(t, id)}</option>)}
         </select>
@@ -144,7 +145,7 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
           credentialOnly
           onSubmitCredential={() => { props.track?.('api_key_save_click', {}) }}
           credentialRequired
-          autoFocusCredential
+          onboarding autoFocusCredential
           cancelLabelKey="onboardingLater"
           submitLabelKey="onboardingSave"
           submitBusyLabelKey="onboardingSaving"

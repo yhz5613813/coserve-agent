@@ -61,8 +61,8 @@ export function OptimizationPanel({projectId,baselineRunId,disabled,active=true}
   const policyField=(key:keyof OptimizationPolicy,label:string,min:number,max?:number,factor=1,step:number|'any'=1)=><Numeric required label={label} min={min} max={max} step={step} factor={factor} value={policy[key]??defaults[key]} onCommit={value=>{if(value!==undefined)setPolicy(old=>({...old,[key]:Number(value.toPrecision(10))}));}}/>;
   const candidateStates={proposed:'已提案',building:'构建中',inspecting:'检查中',solving:'求解中',valid:'有效',invalid:'未通过',interrupted:'已中断'};
   return <section className="optimization-panel ui-stack" aria-label="仿真驱动 CAD 自动优化">
-    <p className="ui-hint">固定热工况与安装接口，让 DeepSeek 按实际计算结果改进几何；候选只改变几何。</p>
-    {loaded&&!online&&<p className="ui-hint warn" role="status">优化宿主未连接，请保持 CoServe 桌面程序运行。</p>}
+    <p className="ui-hint">固定工况与接口，仅改几何</p>
+    {loaded&&!online&&<p className="ui-hint warn" role="status">请启动 CoServe 桌面端</p>}
     {error&&<p className="form-error" role="alert">{error}</p>}
     <div className="ui-actions">
       <button className="button primary" disabled={!loaded||!online||disabled||working||running} onClick={()=>void act(()=>request<OptimizationTask>(base,send({baselineRunId,policy})))}>{working?'正在处理…':'开始自动优化'}</button>
@@ -98,7 +98,7 @@ export function OptimizationPanel({projectId,baselineRunId,disabled,active=true}
       </div>)}
     </>}
     <details className="ui-disclosure"><summary>高级</summary><div className="ui-stack">
-      <p className="ui-hint">仅支持带 Gmsh Python 源码的单实体散热器、矩形接触热源、可定位平面冷却区和垂直贯穿安装孔；安装外形上限、孔位孔径、热源位置、材料、功率、环境与时间保持固定。</p>
+      <details className="ui-hint"><summary>适用模型与限制</summary><p className="ui-hint">仅支持带 Gmsh Python 源码的单实体散热器、矩形接触热源、可定位平面冷却区和垂直贯穿安装孔；安装外形上限、孔位孔径、热源位置、材料、功率、环境与时间保持固定。</p></details>
       <div className="ui-grid">
         {policyField('maxAttempts','候选尝试预算',1,20)}
         {policyField('timeBudgetMs','时间预算（分钟）',1,120,1/60000)}
@@ -106,11 +106,11 @@ export function OptimizationPanel({projectId,baselineRunId,disabled,active=true}
         {policyField('significantImprovementC','显著降温（°C）',0.001,undefined,1,'any')}
         {policyField('stagnationCandidates','无改善停止轮数',1,10)}
       </div>
-      <p className="ui-hint">每个候选最多修复 1 次并计入预算；总时间含加密网格复核。策略用于新任务。</p>
+      <details className="ui-hint"><summary>修复与预算规则</summary><p className="ui-hint">每个候选最多修复 1 次并计入预算；总时间含加密网格复核。策略用于新任务。</p></details>
       {tasks.length>0&&<label className="ui-field">任务历史<select aria-label="优化任务历史" value={task?.id||''} onChange={e=>{setSelection(e.target.value);setPreview('');}}>{tasks.map(row=><option key={row.id} value={row.id}>{new Date(row.createdAt).toLocaleString()} · {phaseLabels[row.phase]} · {row.id.slice(0,8)}</option>)}</select></label>}
       {task&&<>
         <div className="ui-actions"><a className="button" href={`${base}/${task.id}/report`} download={`optimization-${task.id}.md`}>对比报告</a><a className="button" href={`${base}/${task.id}`} download={`optimization-${task.id}.json`}>任务记录</a></div>
-        <p className="ui-hint">交付包含可编辑源码、STEP、基准与全部候选、原始温度场、各次求解 PDF 和闭环对比报告；未通过复核时保留基准为推荐设计。</p>
+        <details className="ui-hint"><summary>交付与复核规则</summary><p className="ui-hint">交付包含可编辑源码、STEP、基准与全部候选、原始温度场、各次求解 PDF 和闭环对比报告；未通过复核时保留基准为推荐设计。</p></details>
         <pre className="ui-log">{JSON.stringify({taskId:task.id,optimizationProject:task.projectId,sessionId:task.sessionId,baselineRun:task.baseline.runId,baselineHash:task.baseline.sourceHash,policy:task.policy},null,2)}</pre>
       </>}
     </div></details>
