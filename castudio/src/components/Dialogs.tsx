@@ -16,7 +16,7 @@ export function Dialog({ title, subtitle, close, className, children }: { title:
     el?.addEventListener('keydown', keydown);
     return () => { el?.removeEventListener('keydown', keydown); if(previous?.isConnected)previous.focus(); };
   }, []);
-  return <div className="modal-scrim" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section ref={root} tabIndex={-1} className={className ? `modal ${className}` : 'modal'} role="dialog" aria-modal="true" aria-label={title}><header><div><h2>{title}</h2><p>{subtitle}</p></div><button className="icon-button" aria-label="关闭" title="关闭" onClick={close}><X size={15}/></button></header>{children}</section></div>;
+  return <div className="modal-scrim" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section ref={root} tabIndex={-1} className={className ? `modal ${className}` : 'modal'} role="dialog" aria-modal="true" aria-label={title}><header><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><button className="icon-button" aria-label="关闭" title="关闭" onClick={close}><X size={15}/></button></header>{children}</section></div>;
 }
 export function PluginDialog({ plugins, refresh, close }: { plugins: Plugin[]; refresh: () => Promise<void>; close: () => void }) {
   const [source, setSource] = useState(''), [busy, setBusy] = useState(''), [error, setError] = useState('');

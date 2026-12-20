@@ -299,6 +299,8 @@ export interface LlmNativeAuth {
  * route: a provider being added has no route to name.
  */
 export interface LlmModelDiscoveryRequest {
+  /** Check the saved route with one short chat, never with draft endpoint credentials. */
+  chatCheck?: boolean
   /**
    * Route the draft is editing, when it edits an existing one. A route whose
    * adapter already knows its models answers from that knowledge instead of
@@ -315,6 +317,11 @@ export interface LlmModelDiscoveryRequest {
   api?: string
   /** Credential for this interrogation alone; the harness never stores it. */
   apiKey?: string
+  /**
+   * Model ids to check for image input instead of listing the endpoint's models. Each is sent one small image; the
+   * answer lists the ids whose question was settled, with `inputModalities` `['text', 'image']` or `['text']`.
+   */
+  imageCheck?: readonly string[]
 }
 
 /** Provider-side discovery request with operation-local cancellation attached. */
@@ -339,6 +346,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
  * a surface adopting one of these still owes the capacities its adapter needs.
  */
 export interface LlmDiscoveredModel {
+  /** Reasoning levels explicitly advertised by this endpoint. */
+  reasoningLevels?: readonly string[]
   /** Model id the endpoint accepts. */
   id: string
   /** Human-readable name when the endpoint supplies one. */

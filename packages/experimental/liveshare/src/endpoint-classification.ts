@@ -206,6 +206,9 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'goals/pause': 'owner-only', // owner pauses a goal
   'goals/resume': 'owner-only', // owner resumes a goal
   'pluginInventory/list': 'owner-only', // owner plugin inventory
+  'skillManager/installSkill': 'owner-only', // owner skill management writes the user skill folder
+  'skillManager/listSkills': 'owner-only', // owner skill management; the listing names the owner's home path
+  'skillManager/removeSkill': 'owner-only', // owner skill management writes the user skill folder
   'mcpManager/probe': 'owner-only', // owner MCP server management
   'mcpManager/restart': 'owner-only', // owner MCP server management
   'mcpManager/watch': 'owner-only', // owner MCP server management

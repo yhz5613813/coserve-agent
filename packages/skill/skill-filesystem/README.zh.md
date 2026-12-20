@@ -102,7 +102,7 @@ skill 可以是被扫描根目录顶层的目录 bundle `<name>/SKILL.md`，也�
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | 插件入口、提供方、根解析、frontmatter 解析、监视管理器 |
+| [`src/index.ts`](src/index.ts) | 插件入口、提供方、根解析、监视管理器；frontmatter 解析来自 dsh-skill 的 `parseSkillDocument` |
 
 ### 发现流程
 

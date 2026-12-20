@@ -1,11 +1,13 @@
 import * as THREE from 'three';
+import { studioMetal } from './studio-look';
 
 export type StepQuality = 'draft' | 'standard' | 'fine';
 export type StepFace = { first: number; last: number; color?: number[] | null };
 type StepNode = { name: string; meshes: number[]; children: StepNode[] };
 export type StepResult = { success: boolean; root: StepNode; meshes: { name: string; color?: number[]; brep_faces: StepFace[]; attributes: { position: { array: number[] | Float32Array }; normal?: { array: number[] | Float32Array } }; index: { array: number[] | Uint32Array } }[] };
 export type StepEvidence = { sourceHash: string; importer: 'occt-import-js@0.0.23'; meshIndex: number; faces: StepFace[]; units: 'mm'; quality: StepQuality };
-export type CadFaceSelection = { id: string; index: number; meshIndex: number; firstTriangle: number; lastTriangle: number; sourceHash: string; importer: string };
+export type FaceHint = { region: string; source?: string; line?: number; radiusMm?: number; diameterMm?: number; centerMm?: number[]; axis?: number[]; method: 'tessellation' };
+export type CadFaceSelection = { hint?: FaceHint; id: string; index: number; meshIndex: number; firstTriangle: number; lastTriangle: number; sourceHash: string; importer: string };
 export type ImportOptions = { signal?: AbortSignal; progress?: (text: string) => void; quality?: StepQuality };
 
 export function faceForTriangle(evidence: StepEvidence | undefined, triangle: number | undefined): CadFaceSelection | undefined {
@@ -16,13 +18,15 @@ export function faceForTriangle(evidence: StepEvidence | undefined, triangle: nu
   return { id: `step:${evidence.sourceHash}:mesh:${evidence.meshIndex}:face:${index}`, index, meshIndex: evidence.meshIndex, firstTriangle: face.first, lastTriangle: face.last, sourceHash: evidence.sourceHash, importer: evidence.importer };
 }
 
+/** OCCT writes its own version string as the product name of an unnamed shape; it names no part. */
+const ownName = (name: string) => /^Open CASCADE STEP translator\b/.test(name) ? '' : name;
 export function stepScene(result: StepResult, sourceHash: string, quality: StepQuality = 'standard'): THREE.Group {
   if (!result.success || !result.meshes?.length || !result.root || !/^[a-f0-9]{64}$/.test(sourceHash)) throw new Error('STEP 解析结果无效');
   const materials = new Map<string, THREE.MeshStandardMaterial>();
   const material = (color?: number[] | null) => {
-    const rgb = color?.length === 3 && color.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? color : [0.68, 0.73, 0.79];
-    const key = rgb.join(','); let mat = materials.get(key);
-    if (!mat) { mat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), metalness: 0.15, roughness: 0.45, side: THREE.DoubleSide }); materials.set(key, mat); }
+    const rgb = color?.length === 3 && color.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? color : undefined;
+    const key = rgb?.join(',') ?? ''; let mat = materials.get(key);
+    if (!mat) { mat = rgb ? new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), metalness: 0.4, roughness: 0.42, side: THREE.DoubleSide }) : studioMetal(); materials.set(key, mat); }
     return mat;
   };
   const geometries: THREE.BufferGeometry[] = [];
@@ -52,16 +56,14 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
         geometry.addGroup(face.first * 3, (face.last - face.first + 1) * 3, slot); start = (face.last + 1) * 3;
       }
       if (start < indices.length) geometry.addGroup(start, indices.length - start, 0);
-      // OCCT writes its own version string as the product name of an unnamed shape; it names no part.
-      const named = part.name && !/^Open CASCADE STEP translator\b/.test(part.name) ? part.name : '';
-      const mesh = new THREE.Mesh(geometry, mats); mesh.name = named || `STEP 部件 ${meshIndex + 1}`;
+      const mesh = new THREE.Mesh(geometry, mats); mesh.name = ownName(part.name ?? '') || `STEP 部件 ${meshIndex + 1}`;
       mesh.userData.step = { sourceHash, importer: 'occt-import-js@0.0.23', meshIndex, faces, units: 'mm', quality } satisfies StepEvidence;
       meshTemplates.push(mesh);
     }
     const used = new Set<number>();
     const visit = (node: StepNode, parent: THREE.Group, depth: number, groupPath: string) => {
       if (++nodes > 50000 || depth > 100 || !Array.isArray(node.meshes) || !Array.isArray(node.children)) throw new Error('STEP 装配层级无效或过深');
-      const nodeName = decodeStepLabel(node.name || '');
+      const nodeName = ownName(decodeStepLabel(node.name || ''));
       const group = new THREE.Group(); group.name = nodeName || 'STEP'; parent.add(group);
       const label = nodeName ? [groupPath, nodeName].filter(Boolean).join(' / ') : groupPath;
       for (const index of node.meshes) {

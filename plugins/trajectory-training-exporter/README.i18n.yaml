@@ -1,0 +1,10 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write plugins/trajectory-training-exporter/README.md
+/local-trajectory-training-exporter:
+  en: ceb2a3555fea4705
+  zh: 26f28f79109c2519
+/local-trajectory-training-exporter/features:
+  en: cdba8be6c26c8bc4
+  zh: e58e1bd73eb45a52

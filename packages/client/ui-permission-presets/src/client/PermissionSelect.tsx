@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import type { Events } from '@deepseek-ai/cordis'
 import clsx from 'clsx'
 import {
   IconChevronDownOutlineRegular, Menu, PermissionIconAutoReviewRegular, PermissionIconFullAccessRegular,
@@ -60,6 +61,7 @@ function optionDescription(
 
 /** Business face injected by the permission package's slot registration. */
 export interface PermissionSelectInjected {
+  inputModes: () => ReturnType<Events['conversation/input-modes']>
   hooks: {
     /** One process catalog shared with the slash popup. */
     permissionCatalog: HostObservable<PermissionCatalogState>
@@ -75,7 +77,7 @@ export type PermissionSelectProps =
   & PropsLocale<typeof PERMISSION_ACCESS_NS>
 
 export function PermissionSelect({
-  locked, select, usePermissionCatalog, useProjection, t,
+  locked, select, inputModes, usePermissionCatalog, useProjection, t,
 }: PermissionSelectProps) {
   const selection = useProjection('permissions')
   const catalog = usePermissionCatalog(state => state.value)
@@ -120,6 +122,13 @@ export function PermissionSelect({
     }
   })
 
+  const modes = open ? inputModes() : undefined
+  if (modes) items.push(
+    { type: 'separator', id: 'input-mode-divider' },
+    { type: 'label', id: 'input-mode-heading', text: modes.title },
+    ...modes.options,
+  )
+
   const submit = (id: string): void => {
     setPick(id)
     void select(id)
@@ -129,6 +138,10 @@ export function PermissionSelect({
 
   const choose = (id: string): void => {
     setOpen(false)
+    if (modes?.options.some(option => option.id === id)) {
+      modes.select(id)
+      return
+    }
     if (id === selection.currentValue) return
     if (id === FULL_ACCESS || id === AUTO_REVIEW) {
       setAcknowledged(false)
@@ -167,6 +180,7 @@ export function PermissionSelect({
         open={open}
         items={items}
         selectedId={currentValue}
+        selectedIds={modes && [modes.current]}
         onSelect={choose}
         onClose={() => { setOpen(false) }}
         side="top"

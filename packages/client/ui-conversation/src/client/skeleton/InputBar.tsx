@@ -150,6 +150,13 @@ export const InputBar = memo(function InputBar({
   }, [])
   const cardRef = useRef<HTMLDivElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const drag = useRef<{ y: number; height: number } | null>(null)
+  const resizeDraft = (height?: number) => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    scroll.style.height = height === undefined ? '' : Math.max(48, Math.min(innerHeight * .55, height)) + 'px'
+    scroll.style.maxHeight = height === undefined ? '' : '55vh'
+  }
 
   const continuable = subagent?.address.mode === 'continuable'
   const disabled = removed || inert || !live || blocked !== undefined
@@ -453,6 +460,24 @@ export const InputBar = memo(function InputBar({
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
         onMouseDown={onCardMouseDown}
       >
+        {!workspaceTrigger && <button type="button" className={css.resizeDraft} aria-label={t('input.resize')}
+          title={t('input.resize')} onDoubleClick={() => resizeDraft()}
+          onPointerDown={event => {
+            if (event.button !== 0 || !scrollRef.current) return
+            event.preventDefault()
+            event.currentTarget.setPointerCapture(event.pointerId)
+            drag.current = { y: event.clientY, height: scrollRef.current.offsetHeight }
+          }}
+          onPointerMove={event => {
+            if (drag.current) resizeDraft(drag.current.height + drag.current.y - event.clientY)
+          }}
+          onLostPointerCapture={() => { drag.current = null }}
+          onKeyDown={event => {
+            if (event.key === 'Enter' || event.key === ' ') resizeDraft()
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+            event.preventDefault()
+            resizeDraft((scrollRef.current?.offsetHeight ?? 0) + (event.key === 'ArrowUp' ? 24 : -24))
+          }}/>}
         {sessionId !== undefined && (
           <div className={css.overlayAnchor} data-composer-overlay>{renderSlot('conversation.input.overlay', {})}</div>
         )}

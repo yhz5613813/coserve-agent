@@ -1,18 +1,26 @@
 # CAStudio
 
+对话和工作台共用一份约束清单，每行标明类型和当前状态。发布时绑定的实体检查须与当前 STEP、检查编号、确认行和公差来源一致。没有对应检查时，只对能从几何唯一定位的尺寸做标称比较。参考关系可对照原图，轮廓相近不代表尺寸合格。
+
+首版构建可发送 `expectedSource: null`、根目录中的新 `.py` 文件名和 `candidate`，发布成功后才创建源码。多个 STEP 由 `primaryModel` 指定主产物的构建相对路径。当前文件下载读取磁盘内容，历史下载读取修订快照。发布或恢复时，缺失的输出可重建，磁盘改写或已有同名文件会返回 409。界面展示冲突，用户确认后用响应中的 `confirmFiles` 重试，服务端复核文件内容并保存恢复前快照。每个窗口有未保存源码时每 30 秒续期，连续 120 秒无心跳后释放占用。
+
+零件的 `id` 用于路径，`partId` 标识本次登记。同名创建返回原件，显式派生需另取名称并传入来源 `derivedFrom`（原件的 `partId`）。`GET /api/projects/:id/part-suggestions` 只列出待确认的目录、版本后缀零件和文件。
+
+普通构建可在 `expectedSource` 之外传入 `candidate`，成功发布才替换原入口。参数化发布可传入 `requestId` 和 `baseRevision`。两条路径的模型修订按新到旧列在 `GET /api/projects/:id/publications`，普通保存仍记入内部历史。用 `GET .../history/:revision/file?path=...` 读取该版文件。关闭参数化编辑器后向 `POST .../publications/:revision/restore` 提交 `partId`、`baseRevision` 和唯一的 `requestId`，恢复结果会新增一版。
+
 热仿真通过服务数据目录中的 `thermal-runtime.json` 选择 `cpu` 或 `cuda`，默认使用 CPU。GPU 不可用时明确报错，不自动回退。解释器由 `STUDIO_THERMAL_PYTHON` 或运行时设置提供；热求解桥接器、独立引擎路径与 CPU/CUDA 配置见 [ThermoForge bridge](integrations/thermal-bridge/README.md)。几何、网格与矩阵组装在 CPU 执行，CUDA/cuDSS 参与热方程求解。
 
 > 本目录是 CoServe AI 仓库（`coserve-agent`）内的 CAStudio 服务工作树：打包时由 `apps/desktop/scripts/prepare-castudio.ts` 安装并构建，再暂存到应用的 `resources/castudio`。它自带 `package-lock.json` 与工具链，不属于 pnpm workspace；随附第三方组件的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## DSH 桌面集成
 
-桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.agents/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后使用桌面对话。DeepSeek 凭据和会话由 DSH 管理。
+桌面端使用 DSH 原生对话和 harness，CAStudio 提供右侧 CAD、文件、编辑器、构建和仿真界面。`GET /api/dsh/projects` 返回真实项目目录；`POST /api/dsh/projects/:id/prepare` 保留已有 AGENTS.md 并准备 `.coserve/skills`，供 DSH 原生工具使用。嵌入地址加上 `embedded=1&harness=dsh` 后使用桌面对话。DeepSeek 凭据和会话由 DSH 管理。
 
 本地 AI CAD 与结构仿真工作台。通过对话、参数化源码和三维视图构建模型，在同一项目中完成 CAD 发布、结构分析、结果查看。
 
 ## 主要功能
 
-- **统一工作台**：浅色界面，模型、参数化建模、结构分析和热分析独立工作区；文件面板。
+- **统一工作台**：模型居中，检查、参数、仿真、文件和源码是画布上的卡片与抽屉，跟随桌面端的浅色或深色；见[工作台界面](#工作台界面)。
 - **参数化建模**：Python notebook、步骤缓存、参数调整、实体/面/边/顶点选择、源码关联，以及 STEP 和场景包发布。
 - **三维检查**：STEP/STP、STL、OBJ、GLB/GLTF 与结构化场景包；模型树、显隐、剖切、拆分、参考模型对比和截图。STEP 装配树显示实例名，未命名的实例显示产品名。
 - **几何选择**：STEP 来源面整体高亮；同目录同名 STL/STEP 优先预览 STEP。STL 仅含显示网格时提供三角面选择，不自动恢复 CAD 特征。
@@ -69,6 +77,18 @@ DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source
 
 热分析使用独立运行环境，相关操作说明位于 `resources/thermal-sim/`。
 
+## 工作台界面
+
+模型始终在画布中央，其他内容是浮在画布上的卡片：
+
+- 右侧「设计工作室」默认打开，可收起。依次为装配树与约束、参数、特征树、分析、发布历史；结构仿真和热分析在同一张卡片内分步完成，运行后才出现结果小卡。
+- 文件、源码和参数程序是左侧抽屉。画布宽度不足 1180 px 时抽屉临时代替卡片，关闭后卡片回到原来的步骤；参数程序较宽，界限为 1420 px。宽度不足 760 px 时卡片改在模型下方。
+- 两到三个零件并排显示，点一下即切换；更多零件在菜单中选择。切换后沿用当前视角方向，回到原零件时恢复它的视角和卡片位置。
+- 对话或滑块触发重建时，正在变化的参数排到最前并显示当前值、目标值和单位，模型从旧形状连续过渡到新形状，可与上一版对比。模型上同时染色受影响的面，用半透明体积表示它们移动的范围，其余部分淡化；旁边一张临时卡片随形状变化显示数值，超出源码声明的范围时标红，完成数秒后一起消失。染色以新旧几何的实际差异为准，无法从几何确定对应面时只显示数值。
+- 源码中的 `# constraint:` 行会列为约束。能读懂的写法会按当前参数算出要求；没有几何测量时一律标为「未测量」，不判定是否满足。
+- 根零件以已发布的模型文件命名。新建时输入相同名称（忽略大小写）会打开原件，重命名或派生时须另取名称。空零件显示「暂无模型」，装配树不计入示例部件。
+- CAD 服务离线时，首轮工具检查识别项目的 `.coserve/skills/castudio/SKILL.md`，也兼容旧目录 `.agents` 和 `.claude`，继续限制直接写入、命令执行和未确认路由的读图。
+
 ## 视口桥接（AI 代理接口）
 
 打开的 CAD 工作台页面会向服务端上报实时三维视口状态，并执行一组白名单指令，供 AI 代理查看和操作视口。状态在界面变化时上报并每 5 秒心跳一次；`connected` 表示 20 秒内收到过上报。纯鼠标旋转视角不触发界面状态变化，状态里的相机位置最长可能滞后约 5 秒。
@@ -78,13 +98,13 @@ DSH 设计智能体向项目的 `POST /api/projects/:id/thermal` 提交 `{source
 - `GET /api/dsh/viewports` → 当前已连接（20 秒内有上报）的全部工作台，按最近上报时间倒序：`[{ id, name, workspacePath, ageMs, state }]`，`state` 为完整视口状态；未连接的项目不出现，供代理一次获取所有打开的工作台。
 - `snapshot` 指令把当前视口渲染为 PNG，写入项目 `artifacts/viewport/viewport-<UTC 时间戳>.png`，每个项目仅保留最新 10 张；响应返回工作区相对路径 `path`、绝对路径 `absolutePath`、字节数和宽高，可通过 `GET /api/projects/:id/file?path=<path>` 读取。
 
-视口状态与指令结果由打开的页面执行，服务端只负责转发、超时判定和截图落盘；状态只保存在内存中、不落盘，服务重启后需页面重新上报。关闭页面后 `connected` 在 20 秒内变为 false，此时应请用户打开 CAD 工作台标签页。多窗口同时打开时指令结果采用先到先得；接口沿用现有回环地址与来源检查，无额外身份验证。生成到项目 `.agents/skills/castudio/SKILL.md` 的技能文档包含全部指令的请求示例。
+视口状态与指令结果由打开的页面执行，服务端只负责转发、超时判定和截图落盘；状态只保存在内存中、不落盘，服务重启后需页面重新上报。关闭页面后 `connected` 在 20 秒内变为 false，此时应请用户打开 CAD 工作台标签页。多窗口同时打开时指令结果采用先到先得；接口沿用现有回环地址与来源检查，无额外身份验证。生成到项目 `.coserve/skills/castudio/SKILL.md` 的技能文档包含全部指令的请求示例。
 
 ## 散热器自动优化 Skill
 
 内置 [heatsink-optimization](resources/heatsink-optimization/SKILL.md) 指导有 Gmsh Python 源码的散热器依据实测结果调整几何、修复失败候选，并说明制造与网格风险。热仿真结果页点击“自动优化”后，每次设计提案自动携带技能全文与 SHA256；DSH 的原有消息日志保留实际输入，不需要手动调用技能。技能不新增工具权限，任务服务继续独立负责冻结工况、几何约束、预算、求解和复核。
 
-准备 CAD 项目时，同一技能会安装到 `.agents/skills/heatsink-optimization/SKILL.md`，供普通设计对话发现。已有项目在下次打开时补装；用户修改过的项目副本不覆盖。自动优化始终使用随安装分发的版本，项目副本修改不会改变自动任务。当前只使用任务内历史，不提供跨项目学习或模型训练。
+准备 CAD 项目时，同一技能会安装到 `.coserve/skills/heatsink-optimization/SKILL.md`，供普通设计对话发现。已有项目在下次打开时补装；用户修改过的项目副本不覆盖。自动优化始终使用随安装分发的版本，项目副本修改不会改变自动任务。当前只使用任务内历史，不提供跨项目学习或模型训练。
 
 ## 开发与验证
 

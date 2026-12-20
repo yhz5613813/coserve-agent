@@ -1,11 +1,16 @@
+/* The main column and the right panel are two rounded surfaces on the sidebar
+   ground, separated by --dsh-frame-panel-gap instead of a line. The gap is cut
+   from the columns themselves, so the tracks and the column solve keep their
+   widths. ui-sidebar-right insets its docked panel by the same value. */
 .frame {
-  position: relative; /* anchors the drag handles, which straddle column borders */
+  --dsh-frame-panel-gap: 6px;
+  position: relative; /* anchors the drag handles, which straddle column edges */
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   box-sizing: border-box;
   overflow: hidden;
-  background: var(--dsw-alias-bg-base);
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 /* Only discrete collapse/expand and fold changes ease the tracks (the TSX holds
@@ -28,13 +33,11 @@
   --dsh-windows-content-radius: 16px;
   box-sizing: border-box;
   padding-top: var(--dsh-windows-titlebar-height);
-  background: var(--dsw-specific-sidebar-fill);
 }
 
+/* The caption row already separates the surfaces from the window's top edge. */
 :global([data-windows-titlebar]) .centerCol {
-  background: var(--dsw-alias-bg-base);
-  border-radius: var(--dsh-windows-content-radius) 0 0 0;
-  corner-shape: round;
+  margin-top: 0;
 }
 
 :global([data-windows-titlebar]) .frame::before {
@@ -44,10 +47,6 @@
   height: var(--dsh-windows-titlebar-height);
   background: var(--dsw-specific-sidebar-fill);
   -webkit-app-region: drag;
-}
-
-:global([data-windows-titlebar]) .sidebarCol {
-  border-right: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -62,7 +61,6 @@
   min-width: 0;
   overflow: hidden;
   background: var(--dsw-specific-sidebar-fill);
-  border-right: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .centerCol {
@@ -72,6 +70,16 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  margin: var(--dsh-frame-panel-gap) var(--dsh-frame-panel-gap) var(--dsh-frame-panel-gap) 0;
+  background: var(--dsw-alias-bg-base);
+  border-radius: var(--dsw-radius-lg);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+/* Without a rail the main surface would touch the window's left edge. */
+:global([data-platform='darwin']) .frame[data-sidebar-collapsed] .centerCol,
+:global([data-windows-titlebar]) .frame[data-sidebar-collapsed] .centerCol {
+  margin-left: var(--dsh-frame-panel-gap);
 }
 
 .mainPanel {
@@ -82,12 +90,17 @@
   min-height: 0;
 }
 
-/* macOS desktop: the frame goes transparent so window vibrancy reaches the
-   sidebar column, which keeps only a translucent tint; the centre paints the
-   base background itself to stay opaque. The sidebar/centre separator moves
-   to the opaque centre: on the translucent sidebar the alpha border mixes
-   with the wallpaper and reads as a dark seam. */
+/* macOS desktop: window vibrancy reaches the sidebar and the gaps around the
+   surfaces. The frame paints one translucent tint under all of them; the
+   surfaces paint the opaque base background themselves. */
 :global([data-platform='darwin']) .frame {
+  background: transparent;
+}
+
+:global([data-platform='darwin']) .frame:not([data-sidebar-drawer]) .sidebarCol {
+  box-sizing: border-box;
+  /* Keeps the top strip level with the main surface's header and the lights. */
+  padding-top: var(--dsh-frame-panel-gap);
   background: transparent;
 }
 
@@ -120,7 +133,7 @@
   --dsh-frame-chrome-top: 0px;
 }
 
-:global([data-platform='darwin']) .frame:not([data-sidebar-drawer]) .sidebarCol {
+:global([data-platform='darwin']) .frame:not([data-sidebar-drawer]) {
   /* A blue wash over the top of the translucent tint, gone by a third of the
      column; a faint blue-grey-violet rises through the bottom third; and a
      faint blue cast is mixed into the tint itself. Every layer stays
@@ -134,12 +147,11 @@
       rgb(143 137 184 / 0.09)
     ),
     color-mix(in srgb, color-mix(in srgb, var(--dsw-specific-sidebar-fill) 97%, rgb(122 155 240)) 40%, transparent);
-  border-right: none;
 }
 
 /* Dark drops the blue cast (the light-mode wash reads purple over dark fills)
    and thins the fill so more wallpaper shows; the washes stay. */
-:global([data-platform='darwin']) :global([data-ds-dark-theme]) .frame:not([data-sidebar-drawer]) .sidebarCol {
+:global([data-platform='darwin']) :global([data-ds-dark-theme]) .frame:not([data-sidebar-drawer]) {
   background:
     linear-gradient(
       to bottom,
@@ -156,49 +168,29 @@
    them with a 90%-opaque fill of the same token in both themes (the dark
    selector repeats so this outranks its thinner fill). */
 @media (prefers-reduced-transparency: reduce) {
-  :global([data-platform='darwin']) .frame:not([data-sidebar-drawer]) .sidebarCol,
-  :global([data-platform='darwin']) :global([data-ds-dark-theme]) .frame:not([data-sidebar-drawer]) .sidebarCol {
+  :global([data-platform='darwin']) .frame:not([data-sidebar-drawer]),
+  :global([data-platform='darwin']) :global([data-ds-dark-theme]) .frame:not([data-sidebar-drawer]) {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 90%, transparent);
   }
-}
-
-:global([data-platform='darwin']) .centerCol {
-  background: var(--dsw-alias-bg-base);
-  border-left: 0.5px solid var(--dsw-alias-border-l3);
-}
-
-/* The right track paints the base ground on the transparent frame: while the
-   track and the occupant's translateX slide ride the same curve, the grid
-   eases in layout and the transform on the compositor, so frames where they
-   diverge would otherwise show vibrancy glass between the centre's right edge
-   and the incoming panel. The occupant's opaque panel covers this at rest. */
-:global([data-platform='darwin']) .rightbarCol {
-  background: var(--dsw-alias-bg-base);
-}
-
-/* The darwin closed sidebar has no rail: the centre reaches the window edge,
-   where a separator would draw a seam against nothing. */
-:global([data-platform='darwin']) [data-sidebar-collapsed] .centerCol {
-  border-left: none;
 }
 
 /* Published while the shell.leading seat is mounted (same condition as the
    TSX mount: darwin with the sidebar collapsed — the collapse that hides the
    column entirely): the inline band the window chrome occupies, measured from
    the frame's left edge — traffic lights to x 68, controls at x 88
-   (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
+   (28px opener), then 8px of air. Main panels whose content reaches the
    top-left corner pad by this. */
 :global([data-platform='darwin']) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 160px;
+  --dsh-frame-leading-clearance: 124px;
 }
 
 /* Fullscreen hides the traffic lights (preload mirrors the window state onto
    html[data-fullscreen]): the seat takes their band and the clearance keeps
-   only the controls (12 + 28 + 8 + 28 + 8). The 12px start matches the
+   only the controls (12 + 28 + 8). The 12px start matches the
    expanded sidebar strip's inline padding (ui-sidebar .topStrip), so
    collapsing never shifts the toggle. */
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 48px;
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .leadingSeat {
@@ -213,13 +205,13 @@
    caption row above is the other platform's chrome and stays. */
 
 /* The seat itself: the two 28px controls centered on the conversation title
-   row (10px header inset + 30px row → centre y 25) and level with the traffic
-   lights (centre y ≈ 24). Sits above column content, below frame overlays
+   row (surface gap + 10px header inset + 30px row → centre y 31) and level with the traffic
+   lights (centre y ≈ 30). Sits above column content, below frame overlays
    (20) and the fullscreen right panel (40). The box subtracts itself from any
    window drag row beneath (Electron app-regions are geometry, not stacking). */
 .leadingSeat {
   position: absolute;
-  top: 11px;
+  top: calc(11px + var(--dsh-frame-panel-gap));
   left: 88px;
   z-index: 15;
   display: flex;
@@ -228,7 +220,7 @@
 }
 
 /* Drag handles are frame children (columns clip overflow): an 8px hit strip
-   centered on the column border via inline left, above column content. No
+   centered on the column edge via inline left, above column content. No
    handle draws a visible pill: the details column was the only one that did,
    and the right column never had one. The right handle sits above the right
    panel (which states z-index 10) so it stays grabbable when the panel hangs
@@ -243,6 +235,11 @@
   cursor: col-resize;
   z-index: 11;
   touch-action: none;
+}
+
+/* The gap beside the right panel lies on the main column's side of the edge. */
+.handle[data-side='rightbar'] {
+  margin-left: calc(-4px - var(--dsh-frame-panel-gap) / 2);
 }
 
 /* Rides the same curve as the tracks so the pill stays on the moving border
@@ -275,7 +272,7 @@
  * column's right edge (the frame's edge, which never moves) and lets the track
  * decide whether the centre makes room. With no track the panel hangs over the
  * centre from a zero-width column, and while the track animates the panel stays
- * where it is. The occupant draws its own left border.
+ * where it is. The occupant draws its own surface inside the frame gap.
  */
 .rightbarCol {
   grid-column: 3;
@@ -285,14 +282,25 @@
   overflow: visible;
 }
 
+/* Keep the Windows caption toggle fixed while the full-width list slides under the clip. */
+:global([data-windows-titlebar]) .frame:not([data-sidebar-drawer]) .sidebarCol {
+  display: flex;
+  justify-content: flex-end;
+}
+:global([data-windows-titlebar]) .frame:not([data-sidebar-drawer]) .sidebarCol > * {
+  flex-shrink: 0;
+}
+
 .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 48px;
   overflow: clip;
 }
 
-:global(html:not([data-platform])) .frame[data-sidebar-drawer] {
-  /* 12px seat offset + 28px opener + 8px gap; Desktop keeps room for two controls. */
-  --dsh-frame-leading-clearance: 48px;
+/* Too narrow for separate surfaces: the main column fills the frame. */
+.frame[data-sidebar-drawer] .centerCol {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .frame[data-sidebar-drawer] .mainPanel[data-global-panel] {
@@ -305,7 +313,6 @@
   inset: 0 auto 0 0;
   z-index: 71;
   box-sizing: border-box;
-  border-right: none;
   transform: translateX(0);
   visibility: visible;
   transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
@@ -344,16 +351,50 @@
   left: 12px;
 }
 
+.frame[data-cad] .sidebarCol {
+  --ds-transition-duration-slow: 380ms;
+  will-change: transform;
+  inset: calc(var(--dsh-windows-titlebar-height, 0px) + 8px) auto auto 8px;
+  height: min(640px, calc(100% - var(--dsh-windows-titlebar-height, 0px) - 16px));
+  border-radius: var(--dsw-radius-lg);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.frame[data-cad][data-sidebar-collapsed] .sidebarCol {
+  transform: translateX(calc(-100% - 8px));
+}
+
+.frame[data-cad] .drawerMask {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+:global([data-windows-titlebar]) .frame[data-cad] .leadingSeat {
+  top: calc(var(--dsh-windows-titlebar-height) + 11px);
+}
+
+:global([data-windows-titlebar]) .frame[data-cad] {
+  --dsh-frame-leading-clearance: 48px;
+}
+
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 160px;
+  --dsh-frame-leading-clearance: 124px;
 }
 
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] .leadingSeat {
+  top: calc(11px + var(--dsh-frame-panel-gap));
   left: 88px;
 }
 
+/* The traffic lights keep their place, so the headers step down to them. */
+:global([data-platform='darwin']) .frame[data-sidebar-drawer] .sidebarCol,
+:global([data-platform='darwin']) .frame[data-sidebar-drawer] .centerCol {
+  box-sizing: border-box;
+  padding-top: var(--dsh-frame-panel-gap);
+}
+
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 48px;
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] .leadingSeat {

@@ -633,7 +633,16 @@ export class LocalCredentialProvider extends CredentialProvider {
 
   override describe(ref: CredentialRef): Promise<CredentialInfo> {
     const stored = this.values.get(ref)
-    if (stored !== undefined) return Promise.resolve({ configured: true, source: 'file', writable: true })
+    if (stored !== undefined) {
+      // Keep at least 12 characters hidden. Never preview arbitrary short secrets.
+      const keyLike = ref.endsWith('_API_KEY') || stored.startsWith('sk-')
+      const tail = stored.length >= 24 ? 4 : 2
+      const showHint = keyLike && /^[\x21-\x7e]{19,}$/.test(stored)
+      return Promise.resolve({
+        configured: true, source: 'file', writable: true,
+        ...showHint ? { maskedKey: stored.slice(0, 5) + '••••••••' + stored.slice(-tail) } : {},
+      })
+    }
     // Every reference is writable: a set writes the managed file, which
     // outranks every fallback, and an unset exposes the fallback again.
     if (this.inherited(ref) !== undefined) return Promise.resolve({ configured: true, source: 'env', writable: true })
@@ -765,7 +774,12 @@ export class LocalCredentialProvider extends CredentialProvider {
         const nextText = renderRef(this.text, ref, value)
         // 0600: a document holding secrets is never world-readable.
         await writeFileAtomic(this.spec.filename, nextText, { mode: 0o600, dirMode: 0o700 })
-        this.text = nextText
+        // Verify the committed document under the same lock, before publishing to readers.
+        const committed = await readFile(this.spec.filename, 'utf8')
+        if (committed !== nextText || parseCredentialsDocument(committed, this.spec.filename).refs.get(ref) !== value) {
+          throw new Error('Credential write could not be confirmed on disk')
+        }
+        this.text = committed
         if (value === undefined) this.values.delete(ref)
         else this.values.set(ref, value)
         // After the commit: a broken observer must never make the durable

@@ -1,8 +1,14 @@
 import { createServer, type Server } from 'node:http'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { cadScopes } from '@deepseek-ai/dsh-castudio-context'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
@@ -49,6 +55,12 @@ class FakeCAStudio {
   commandStatus = 200
   commandBody: unknown = { ok: true, state: VIEWPORT_STATE }
   requests: RecordedRequest[] = []
+  reviewChecks = ['unknown']
+  reviewRevision = ''
+  jobState = 'succeeded'
+  kernelStates = ['ready']
+  files: { path: string }[] = []
+  target = { id: 'p--plate', partId: 'part1', slug: 'plate', name: 'Plate', revision: null, dirty: false, draftWindows: [] as string[] }
 
   private constructor() {
     this.server = createServer((req, res) => {
@@ -71,6 +83,22 @@ class FakeCAStudio {
         }
         // The tool names the CAD instance in the query string; routing only looks at the path.
         const pathname = (req.url ?? '').split('?')[0] ?? ''
+        if (pathname === '/api/projects/p/target/new') return json(201, this.target)
+        if (pathname === '/api/projects/p/target') return json(200, this.target)
+        if (pathname === '/api/projects/p/parts/hub/reference') return json(200, { formats: ['hub.step'] })
+        if (pathname === '/api/optimizations/driver') return json(200, { available: true })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/parametric/publish')
+          return json(202, { id: 'job', state: 'running' })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/parametric')
+          return json(200, { job: { id: 'job', state: this.jobState, revision: this.reviewRevision } })
+        if (this.reviewRevision && pathname === '/api/projects/p--plate/constraint-review') {
+          Object.assign(this.target, { revision: this.reviewRevision, primarySource: 'body.py' })
+          return json(200, { revision: this.reviewRevision, accepted: false, checks: this.reviewChecks.map((status,i) => ({status,title:'D'+i,actual:'10 mm'})), references: [] })
+        }
+        if (pathname === '/api/projects/p--plate/parametric') return json(200, { kernel: { state: this.kernelStates.shift() } })
+        if (pathname === '/api/projects/p--plate/files') return json(200, this.files)
+        if (pathname === '/api/projects/p--plate/parameters') return json(200, { hash: 'params' })
+        if (pathname.startsWith('/api/projects/p--plate/')) return json(200, { id: 'run1' })
         if (req.method === 'GET' && /^\/api\/projects\/[^/]+\/viewport\/state$/.test(pathname)) {
           json(200, this.stateBody)
           return
@@ -144,6 +172,312 @@ afterEach(async () => {
   await Promise.all(fakes.splice(0).map(fake => fake.close()))
 })
 
+async function scopedPart(initialDirty = false, repairBudget = 2) {
+  const fake = await fakeCAStudio()
+  const { ctx } = await mount({ url: fake.url, repairBudget })
+  const session = { id: 'session1', header: { cwd: '' } }
+  cadScopes.set(session, { project: 'p', target: { ...fake.target, dirty: initialDirty } })
+  const agent = { session } as NonNullable<Parameters<typeof executeModelToolFixture>[1]['agent']>
+  const call = (args: Record<string, unknown>) => executeModelToolFixture(ctx, {
+    agent, name: 'cad_part', callId: ToolCallId('part-call'), arguments: args, signal: SIGNAL,
+  })
+  return { fake, call, session }
+}
+
+describe('cad_part selected target', () => {
+  it('keeps the analysis turn read-only until either kind of constraint is confirmed', async () => {
+    const { fake, call, session } = await scopedPart()
+    cadScopes.get(session)!.reviewing = true
+    for (const args of [{action:'publish',run:'r'}, {action:'insert_cell',candidate:'x=1'}, {action:'save_assembly',payload:'{}'}]) {
+      expect((await call(args)).isError).toBe(true)
+    }
+    expect(fake.requests.every(r=>r.method==='GET')).toBe(true)
+    await call({ action:'inspect', stepPath:'part.step' })
+    expect(fake.requests.at(-1)?.url).toMatch(/cad-inspections$/)
+  })
+  it('inspects only mentioned publications and keeps writes on the selected target', async () => {
+    const { fake, call, session } = await scopedPart()
+    const references = [{ part: 'hub', partId: 'h', revision: 'v1' }, { part: 'shaft', partId: 's', revision: null }]
+    cadScopes.set(session, { project: 'p', target: fake.target, references })
+    expect((await call({ action: 'reference', reference: 'h', stepPath: 'hub.step' })).isError).toBe(false)
+    expect(fake.requests.at(-1)?.url).toBe('/api/projects/p/parts/hub/reference?partId=h&revision=v1&path=hub.step')
+    for (const reference of ['s', 'unknown']) expect((await call({ action: 'reference', reference })).isError).toBe(true)
+    expect((await call({ action: 'publish', reference: 'h', run: 'r' })).isError).toBe(true)
+    expect(fake.requests).toHaveLength(1)
+    await call({ action: 'save_assembly', etag: 'e', payload: '{"version":1,"components":[]}' })
+    expect(fake.requests.at(-1)?.body).toMatchObject({ references, partId: 'part1', baseRevision: null })
+    await call({ action: 'restore_assembly', etag: 'e', restoreRevision: 'saved' })
+    expect(fake.requests.at(-1)).toMatchObject({ method: 'PUT', url: '/api/projects/p--plate/assembly', body: { restoreRevision: 'saved', etag: 'e' } })
+  })
+  it('only clears withdrawn offsets and blocks publishing stale measurements', async () => {
+    const {fake,call,session}=await scopedPart()
+    const row='顶部 · Y 偏移 12 mm ±0.1 mm'
+    const scope=cadScopes.get(session)!
+    scope.confirmed=[]
+    Object.assign(fake.target,{relationVersion:1,relations:{step:{anchors:[],offsets:[{toleranceSource:row}]}}})
+    const clear={action:'relations',payload:JSON.stringify({mode:'step',version:1,anchors:[],offsets:[]})}
+    expect((await call(clear)).isError).toBe(true)
+    scope.withdrawn=[row]
+    expect((await call({action:'publish_parametric'})).isError).toBe(true)
+    expect((await call(clear)).isError).toBe(false)
+    expect(fake.requests.at(-1)?.body).toMatchObject({mode:'step',version:1,relations:{offsets:[]}})
+  })
+
+  it('pins the live relation set on both publication paths and assembly edits', async () => {
+    const { fake, call } = await scopedPart()
+    Object.assign(fake.target, { relationVersion: 3, relations: { step: { offsets: [] } } })
+    expect((await call({ action: 'relations' })).isError).toBe(false)
+    expect((await call({ action: 'relations', payload: '{"version":2}' })).isError).toBe(true)
+    const relationPin = { sessionId: 'session1', version: 3 }
+    for (const args of [{ action: 'publish', run: 'r' }, { action: 'publish_parametric' }, { action: 'save_assembly', etag: 'a', payload: '{}' }]) {
+      expect((await call(args)).isError).toBe(false)
+      expect(fake.requests.at(-1)?.body).toMatchObject({ relationPin })
+    }
+  })
+
+  it.each(['prepared', '.agents', '.claude'])('restricts %s CAD workspaces on the first offline turn', async (folder) => {
+    const { ctx } = await mount()
+    const root = await mkdtemp(join(tmpdir(), 'offline-cad-'))
+    try {
+      let cwd = root
+      if (folder === 'prepared') {
+        // CAStudio has its own TypeScript project. Load the real fixture at runtime.
+        const server = new URL('../../../../castudio/server/', import.meta.url)
+        const { Store } = await import(new URL('storage.ts', server).href)
+        const { prepareDshWorkspace } = await import(new URL('dsh-workspace.ts', server).href)
+        const store = new Store(root)
+        await store.init()
+        const project = await store.createProject('offline')
+        await prepareDshWorkspace(store, project.id)
+        cwd = store.workspace(project.id)
+      } else {
+        const dir = join(cwd, folder, 'skills', 'castudio')
+        await mkdir(dir, { recursive: true })
+        await writeFile(join(dir, 'SKILL.md'), 'CAD')
+      }
+      const check = (name: string) => ctx.waterfall('tools/pre-execute', {
+        agent: { session: { header: { cwd }, requestHeader: () => undefined } }, name,
+      } as never, () => Promise.resolve(undefined as never))
+      for (const command of ['shell', 'write', 'bash', 'pwsh', 'read_image'])
+        expect(await check(command)).toMatchObject({ kind: 'deny' })
+      expect(await check('skill')).toBeUndefined()
+      expect(await check('todo_write')).toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the fresh draft state after a previously dirty window expires', async () => {
+    const { fake, call } = await scopedPart(true)
+    expect((await call({ action: 'start' })).isError).toBe(false)
+    expect(fake.requests.at(-2)?.url).toBe('/api/projects/p--plate/parametric/start')
+  })
+
+  it('waits for the kernel without replaying start and surfaces terminal failure', async () => {
+    const { fake, call } = await scopedPart()
+    fake.kernelStates = ['starting', 'ready', 'failed']
+    expect((await call({ action: 'start' })).isError).toBe(false)
+    expect(fake.requests.filter(r => r.method === 'POST')).toHaveLength(1)
+    expect((await call({ action: 'start' })).isError).toBe(true)
+    expect(fake.kernelStates).toEqual([])
+  })
+
+  it('never supplies a fabricated editor confirmation or overwrite token', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'publish_parametric', payload: '{"editor":{},"confirmFiles":"x"}' })
+    expect(fake.requests.at(-1)?.body).toEqual({ partId: 'part1', baseRevision: null, requestId: 'part-call' })
+  })
+
+  it('checks the driver read-only and scopes optimization tasks and deliveries to the selected part', async () => {
+    const { fake, call } = await scopedPart()
+    expect((await call({ action: 'optimization_delivery', run: '../other' })).isError).toBe(true)
+    await call({ action: 'optimization_driver' })
+    await call({ action: 'optimization_list' })
+    await call({ action: 'optimization_start', run: 'baseline', payload: '{"maxAttempts":3}' })
+    for (const action of ['optimization_status', 'optimization_cancel', 'optimization_resume', 'optimization_deliveries', 'optimization_delivery']) {
+      expect((await call({ action, run: 'task1' })).isError).toBe(false)
+    }
+    const base = '/api/projects/p--plate/optimizations'
+    expect(fake.requests.filter(r => !r.url.includes('/target?')).map(r => [r.method, r.url, r.body])).toEqual([
+      ['GET', '/api/optimizations/driver', undefined],
+      ['GET', base, undefined],
+      ['POST', base, { baselineRunId: 'baseline', policy: { maxAttempts: 3 } }],
+      ['GET', base + '/task1', undefined],
+      ['POST', base + '/task1/cancel', {}],
+      ['POST', base + '/task1/resume', {}],
+      ['GET', base + '/task1/deliveries', undefined],
+      ['POST', base + '/task1/deliveries', {}],
+    ])
+  })
+
+  it('identifies blocking draft windows before sending any command', async () => {
+    const { fake, call } = await scopedPart()
+    fake.target.dirty = true
+    fake.target.draftWindows = ['client / window1', 'client / window2']
+    const result = await call({ action: 'start' })
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('client / window1, client / window2')
+    expect(fake.requests.map(r => r.method)).toEqual(['GET'])
+  })
+
+  it('passes a local parameter edit to the pinned build without a full replacement candidate', async () => {
+    const { fake, call, session } = await scopedPart()
+    const target = Object.assign(fake.target, { revision: 'rev', primarySource: 'plate.py' })
+    cadScopes.set(session, { project: 'p', target })
+    const parameterEdit = { revision: 'rev', line: 8, name: 'R', from: 5, to: 6 }
+    const result = await call({ action: 'build', expectedSource: 'old', parameterEdit: JSON.stringify(parameterEdit) })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    expect(fake.requests.at(-1)).toMatchObject({ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'plate.py', expectedSource: 'old', parameterEdit, baseRevision: 'rev' } })
+  })
+
+  it('builds the only existing entry before first publication with saved source and parameters', async () => {
+    const { fake, call } = await scopedPart()
+    fake.files = [{ path: 'PLATE.py' }, { path: 'builds/old/other.py' }]
+    const result = await call({ action: 'build', expectedSource: 'old', candidate: 'new' })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'PLATE.py', expectedSource: 'old', expectedParameters: 'params', candidate: 'new', partId: 'part1', baseRevision: null } })
+  })
+
+  it('requires an explicit root filename on empty and sends null without reading parameters', async () => {
+    const { fake, call } = await scopedPart()
+    for (const source of ['', '../plate.py', 'parts/other/model.py']) {
+      expect((await call({ action: 'build', source, candidate: 'new' })).isError).toBe(true)
+    }
+    expect((await call({ action: 'build', source: 'PLATE.py', candidate: 'new' })).isError).toBe(false)
+    expect(fake.requests.filter(r => r.method === 'POST')).toEqual([{ method: 'POST', url: '/api/projects/p--plate/builds',
+      body: { source: 'PLATE.py', expectedSource: null, expectedParameters: null, candidate: 'new', partId: 'part1', baseRevision: null } }])
+    expect(fake.requests.some(r => r.url.includes('/parameters'))).toBe(false)
+  })
+
+  it('asks about ambiguous sources and refuses cross-part paths', async () => {
+    const { fake, call } = await scopedPart()
+    fake.files = [{ path: 'a.py' }, { path: 'b.py' }]
+    expect(JSON.stringify((await call({ action: 'build', expectedSource: 'old', candidate: 'new' })).content)).toContain('Ask the user')
+    expect((await call({ action: 'structural_inspect', source: 'parts/other/a.step' })).isError).toBe(true)
+    expect((await call({ action: 'publish', run: 'r', primaryModel: '../a.step' })).isError).toBe(true)
+    expect(fake.requests.every(r => r.method === 'GET')).toBe(true)
+  })
+
+  it('keeps section stations, surface normals and callout evidence tied to the inspected candidate', async () => {
+    const { fake, call } = await scopedPart()
+    const checks = [
+      { kind: 'section', origin: [-1, 0, 3], direction: [1, 0, 0], depths: [1, 3, 6, 9], evidence: 'view A-A' },
+      { kind: 'normal_angle', a: 8, origin: [1, 1, 0], direction: [0, 0, 1], normal: [1, 0, 1], target: 0 },
+      { kind: 'plane_distance', a: 2, b: 4, annotation: '5 +0.1/0', evidence: 'sheet 2 B4', toleranceSource: 'callout' },
+    ]
+    await call({ action: 'inspect', run: 'r', stepPath: 'out/solid.step', sourceHash: 'a'.repeat(64), checks: JSON.stringify(checks) })
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/cad-inspections',
+      body: { source: { build: 'r', path: 'out/solid.step' }, expected_source_hash: 'a'.repeat(64), checks } })
+  })
+
+  it.each([0,1,2])('enforces a %i attempt repair budget even with incremental progress', async limit => {
+    const { fake, call, session } = await scopedPart(false,limit)
+    const scope = cadScopes.get(session)!
+    scope.confirmed = ['D0','D1','D2']
+    for (let i=0;i<=limit;i++) {
+      fake.reviewRevision = 'rev'+i
+      fake.reviewChecks = scope.confirmed.map((_,j) => j<i?'pass':'fail')
+      if (i) {
+        expect((await call({action:'build',expectedSource:'before',candidate:'after'+i})).isError).toBe(false)
+        expect((await call({action:'publish',run:'other'})).isError).toBe(true)
+      }
+      const result = await call({action:'publish',run:'run1'})
+      expect(result.isError).toBe(false)
+      expect(!!scope.repairPrompt).toBe(i<limit)
+      if (i===limit) expect(JSON.stringify(result.content)).toContain('修复预算已用尽')
+    }
+    expect((await call({action:'build',expectedSource:'old',candidate:'extra'})).isError).toBe(true)
+    expect(fake.requests.filter(r=>r.url.endsWith('/builds'))).toHaveLength(limit)
+  })
+  it.each(['pass','fail','unknown'])('ends repair on resolution, stalled or lost evidence (%s)', async status => {
+    const { fake, call, session } = await scopedPart()
+    const scope = cadScopes.get(session)!
+    scope.confirmed = ['D0']
+    fake.reviewChecks = ['fail']
+    fake.reviewRevision = 'v1'
+    await call({ action:'publish',run:'first' })
+    expect(scope.repairPrompt).toContain('继续自动修复')
+    const build = () => call({action:'build',expectedSource:'old',candidate:'fix'})
+    expect((await build()).isError).toBe(false)
+    fake.reviewRevision = 'v2'
+    fake.reviewChecks = [status]
+    expect((await call({action:'publish',run:'run1'})).isError).toBe(false)
+    expect(scope.repairPrompt).toBeUndefined()
+    expect((await build()).isError).toBe(true)
+  })
+  it('charges one notebook batch and forbids a second execution or switching engines', async () => {
+    const { fake, call, session } = await scopedPart(false,1)
+    cadScopes.get(session)!.confirmed = ['D0']
+    fake.reviewChecks = ['fail']
+    fake.reviewRevision = 'n1'
+    await call({action:'publish_parametric'})
+    expect((await call({action:'build',candidate:'bad',expectedSource:'old'})).isError).toBe(true)
+    const edit = () => call({action:'edit_cell',cell:'x',candidate:'L = 4'})
+    expect((await edit()).isError).toBe(false)
+    expect((await edit()).isError).toBe(false)
+    expect((await call({action:'run_cells'})).isError).toBe(false)
+    expect((await call({action:'run_cells'})).isError).toBe(true)
+    expect((await edit()).isError).toBe(true)
+  })
+  it.each(['publish','publish_parametric'])('reviews %s exactly once with the confirmed list', async action => {
+    const { fake, call, session } = await scopedPart()
+    fake.reviewRevision = 'revision2'
+    const rows = ['孔径 13 mm']
+    cadScopes.get(session)!.confirmed = rows
+    const result = await call({action,run:'build1'})
+    expect(result.isError).toBe(false)
+    expect(JSON.stringify(result.content)).toContain('unknown')
+    expect(cadScopes.get(session)!.target?.revision).toBe('revision2')
+    expect(fake.requests.filter(r=>r.method==='POST')).toHaveLength(2)
+    expect(lastCommand(fake)).toEqual({partId:'part1',requestId:action==='publish'?'build1':'part-call',rows})
+  })
+  it('does not review the previous model if notebook publication fails', async () => {
+    const { fake, call, session } = await scopedPart()
+    fake.reviewRevision = 'revision2'
+    fake.jobState = 'failed'
+    cadScopes.get(session)!.confirmed = ['孔径 12 mm']
+    expect((await call({action:'publish_parametric'})).isError).toBe(true)
+    expect(fake.requests.some(r=>r.url.endsWith('/constraint-review'))).toBe(false)
+  })
+  it('does not repeat publication when no review is returned', async () => {
+    const { fake, call, session } = await scopedPart()
+    cadScopes.get(session)!.confirmed = ['孔径 12 mm']
+    const result = await call({action:'publish',run:'build2'})
+    expect(JSON.stringify(result.content)).toContain('复核未完成')
+    expect(fake.requests.filter(r=>r.url.endsWith('/publish'))).toHaveLength(1)
+  })
+  it('publishes a relative STEP without forwarding overwrite confirmation', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'publish', run: 'r', primaryModel: 'out/plate.step', inspectionRun: 'review', payload: '{"confirmFiles":"x"}' })
+    expect(fake.requests.at(-1)).toEqual({ method: 'POST', url: '/api/projects/p--plate/builds/r/publish',
+      body: { partId: 'part1', baseRevision: null, primaryModel: 'out/plate.step', inspectionRun: 'review' } })
+  })
+
+  it('routes editor, simulation and assembly commands to the selected part', async () => {
+    const { fake, call } = await scopedPart()
+    await call({ action: 'template', template: 'plate' })
+    await call({ action: 'start' })
+    await call({ action: 'insert_cell', candidate: 'x=1' })
+    await call({ action: 'edit_cell', cell: 'Ax7k', candidate: 'x=2' })
+    await call({ action: 'run_cells' })
+    await call({ action: 'thermal_inspect', source: 'a.step', payload: '{"units":"mm"}' })
+    await call({ action: 'structural_start', source: 'a.step', payload: '{"case":{}}' })
+    await call({ action: 'save_assembly', etag: 'old', payload: '{"version":1,"components":[]}' })
+    expect(fake.requests.filter(r => r.method !== 'GET').map(r => [r.method, r.url, r.body])).toEqual([
+      ['POST', '/api/projects/p--plate/parametric/template', { template: 'plate' }],
+      ['POST', '/api/projects/p--plate/parametric/start', {}],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/insert', { after: 'end', code: 'x=1', run: false }],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/edit', { cell: 'Ax7k', code: 'x=2', run: false }],
+      ['POST', '/api/projects/p--plate/parametric/agent/cells/run', {}],
+      ['POST', '/api/projects/p--plate/thermal/inspections', { source: 'a.step', units: 'mm' }],
+      ['POST', '/api/projects/p--plate/structural', { source: 'a.step', analysis: 'solid_static', case: {} }],
+      ['PUT', '/api/projects/p--plate/assembly', { partId: 'part1', baseRevision: null, references: [], etag: 'old', assembly: { version: 1, components: [] } }],
+    ])
+  })
+})
+
 describe('cad_workbench state and project selection', () => {
   it('reads the live viewport state for the only connected workbench', async () => {
     const fake = await fakeCAStudio()
@@ -155,7 +489,7 @@ describe('cad_workbench state and project selection', () => {
     expect(result.text).toContain('CAD workbench "Enclosure" (id project-a), part "default" (default)')
     expect(result.text).toContain('tab: model preview')
     expect(result.text).toContain('Model: demonstration geometry — loaded')
-    expect(result.text).toContain('Meshes: 3 total, 1 hidden')
+    expect(result.text).toContain('Meshes: 3 total, 1 hidden\n  - "底座" (id mesh-a)\n  - "螺栓 01" (id mesh-b) [hidden]\n  - "螺栓 01" (id mesh-c)\nSelection:')
     expect(result.text).toContain('Selection: "底座" (mesh-a)')
     expect(result.text).toContain('Options: ortho off, section 100%, explode 0, mode component')
     expect(result.text).toContain('Camera: position [1, 2, 3]')
@@ -163,6 +497,79 @@ describe('cad_workbench state and project selection', () => {
       'GET /api/dsh/viewports',
       'GET /api/projects/project-a/viewport/state?client=main',
     ])
+  })
+
+  it('shows selected STEP face measurements and candidate source in the workbench', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cadFace = { index: 0, hint: { region: '缺口', radiusMm: 4.5, source: 'part.py', line: 22, axis: [0, 0, 1] } }
+    const selection = { ...VIEWPORT_STATE.selection, cadFace }
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, selection } }
+    const result = await run(ctx, { action: 'state' })
+    expect(result.text).toContain('STEP face 0, "缺口", candidate "part.py":22, estimated radius 4.5 mm (verify in source), axis=[0,0,1]')
+  })
+
+  it('reads local parameters without relying on a single selected face', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const regionContext = { revision: 'rev', groups: [{ region: 'notch', line: 8, parameters: [{ name: 'R', value: 5, alsoUsedBy: ['base'] }] }] }
+    const selection = { ...VIEWPORT_STATE.selection, regionContext }
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, selection } }
+    const result = await run(ctx, { action: 'state' })
+    expect(result.text).toContain('"name":"R","value":5,"alsoUsedBy":["base"]')
+  })
+
+  it('lists at most 200 parts and counts the rest', async () => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const meshes = Array.from({ length: 205 }, (_, index) => ({ id: `m${index}`, name: `零件 ${index}`, visible: true, triangles: 1 }))
+    fake.stateBody = { connected: true, ageMs: 5, state: { ...VIEWPORT_STATE, meshes } }
+
+    const result = await run(ctx, { action: 'state' })
+
+    expect(result.text).toContain('Meshes: 205 total, 0 hidden')
+    expect(result.text).toContain('  - "零件 199" (id m199)\n  - …and 5 more\nSelection:')
+    expect(result.text).not.toContain('(id m200)')
+  })
+
+  it('reads the calling session viewport and rejects an explicitly named foreign project', async () => {
+    const fake = await fakeCAStudio()
+    const ctx = new Context()
+    contexts.push(ctx)
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(ToolCastudio, { url: fake.url })
+    const harness = await mountAgentLoopTestHarness(ctx)
+    const agent = await harness.create(SessionId('drawing-a'))
+    fake.viewportsBody = [
+      { ...VIEWPORT, client: 'drawing-b' },
+      { ...VIEWPORT, client: 'drawing-a' },
+      { ...VIEWPORT, client: 'drawing-b', id: 'foreign', name: 'Private assembly' },
+    ]
+    const read = (project: string) => executeModelToolFixture(ctx, {
+      agent, signal: SIGNAL, callId: ToolCallId('read-' + project),
+      name: 'cad_workbench', arguments: { action: 'state', project },
+    })
+
+    const own = await read('project-a')
+    expect(own.isError).toBe(false)
+    const foreign = await read('foreign')
+    expect(foreign.isError).toBe(true)
+    expect(JSON.stringify(foreign.content)).not.toContain('Private assembly')
+    expect(fake.requests.map(({ method, url }) => [method, url])).toEqual([
+      ['GET', '/api/dsh/viewports'],
+      ['GET', '/api/projects/project-a/viewport/state?client=drawing-a'],
+      ['GET', '/api/dsh/viewports'],
+    ])
+  })
+
+  it('reports a lost viewport without returning its stale listed state', async () => {
+    const fake = await fakeCAStudio()
+    fake.stateBody = { connected: false, ageMs: 50, state: null }
+    const { ctx } = await mount({ url: fake.url })
+    const result = await run(ctx, { action: 'state' })
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('project-a')
+    expect(fake.requests.map(({ method }) => method)).toEqual(['GET', 'GET'])
   })
 
   it('fails clearly when no workbench is connected', async () => {
@@ -234,7 +641,7 @@ describe('cad_workbench command mapping', () => {
     expect(lastCommand(fake)).toEqual({ action: 'snapshot' })
     expect(snapshot.text).toContain('viewport-20260101-000000-000.png')
     expect(snapshot.text).toContain('800×600')
-    expect(snapshot.text).toContain('read_image')
+    expect(snapshot.text).toContain('read_image tool')
   })
 
   it('sends partSlug as the command part on every action and echoes the part the viewer shows', async () => {
@@ -299,6 +706,7 @@ describe('cad_workbench command mapping', () => {
 
     const byId = await run(ctx, { action: 'select', part: 'mesh-b' })
     expect(byId.isError).toBe(false)
+    expect(byId.text).toContain('Meshes: 3 total, 1 hidden\nSelection:')
     expect(lastCommand(fake)).toEqual({ action: 'select', meshId: 'mesh-b' })
 
     const byName = await run(ctx, { action: 'select', part: '底座' })
@@ -441,5 +849,41 @@ describe('cad_workbench registration lifecycle', () => {
     const fake = await fakeCAStudio()
     await expect(mount({ url: fake.url, stateTimeoutMs: 0 })).rejects.toThrow(/stateTimeoutMs/)
     await expect(mount({ url: fake.url, commandTimeoutMs: -5 })).rejects.toThrow(/commandTimeoutMs/)
+  })
+})
+
+describe('cad_part create approval', () => {
+  it.each(['创建并继续', '保持只读', 'custom'])('requires an explicit selection (%s)', async answer => {
+    const fake = await fakeCAStudio()
+    const { ctx } = await mount({ url: fake.url })
+    const events: unknown[] = []
+    let prompts = 0
+    ctx.provide('userQuestions', {
+      async ask() {
+        prompts++
+        expect(fake.requests).toHaveLength(0)
+        return { answers: [{ id: 'cad-create', selected: [answer === 'custom' ? '创建并继续' : answer],
+          ...(answer === 'custom' ? { custom: '等等' } : {}) }] }
+      },
+    } as unknown as Context['userQuestions'])
+    const session = { id: 'session1', header: { cwd: '' }, append: (type: string, data: unknown) => events.push({ type, data }) }
+    cadScopes.set(session, { project: 'p', target: null, canCreate: true })
+    const agent = { session } as NonNullable<Parameters<typeof executeModelToolFixture>[1]['agent']>
+    const call = (action: string) => executeModelToolFixture(ctx, {
+      agent, name: 'cad_part', callId: ToolCallId(action), arguments: { action, name: 'Plate' }, signal: SIGNAL,
+    })
+    const first = await call('create')
+    expect(first.isError, JSON.stringify(first.content)).toBe(false)
+    expect((await call('create')).isError).toBe(true)
+    expect(prompts).toBe(1)
+    if (answer === '创建并继续') {
+      expect(events).toEqual([{ type: 'cad/created-target', data: { projectId: 'p', slug: 'plate', name: 'Plate', partId: 'part1' } }])
+      expect(lastCommand(fake)).toEqual({ sessionId: 'session1', name: 'Plate' })
+      expect((await call('files')).isError).toBe(false)
+    } else {
+      expect(events).toHaveLength(0)
+      expect(fake.requests).toHaveLength(0)
+      expect(cadScopes.get(session)?.target).toBeNull()
+    }
   })
 })

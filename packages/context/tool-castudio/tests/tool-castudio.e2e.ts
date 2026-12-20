@@ -88,7 +88,7 @@ describe('cad_workbench through the production headless profile', () => {
     const snapshotText = resultText(String(calls[3]!.data.callId))
     expect(snapshotText).toContain('viewport snapshot saved')
     expect(snapshotText).toContain('artifacts/viewport/viewport-20260101-000000-000.png')
-    expect(snapshotText).toContain('read_image')
+    expect(snapshotText).toContain('Read tool')
 
     // The persisted presentation payload lets a Host card re-narrow the result.
     const snapshotResult = results.find(

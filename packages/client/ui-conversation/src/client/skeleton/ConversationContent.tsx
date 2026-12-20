@@ -83,8 +83,9 @@ export function ConversationContent(props: ConversationContentProps) {
     }
   }, [pendingWorkspaceId, sessionWorkspace?.workspaceId, workspaces.phase, pendingWorkspace])
 
+  const [workspaceActions, setWorkspaceActions] = useState<HTMLDivElement | null>(null)
   const zone: InputZone | undefined =
-    session === undefined || inputState === undefined ? undefined : { session, input: inputState }
+    session === undefined || inputState === undefined ? undefined : { session, input: inputState, workspaceActions: hero ? workspaceActions : null }
 
   // The chip is a selector; label resolution walks the flow top-down:
   //   1. a just-picked workspace (pending) → its title;
@@ -130,7 +131,7 @@ export function ConversationContent(props: ConversationContentProps) {
         onClose: () => { setPickerOpen(false) },
       })}
       {renderSlot('conversation.hero.agentPreset', {})}
-      {sessionId === undefined ? null : <div className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
+      {sessionId === undefined ? null : <div ref={setWorkspaceActions} className={css.heroOptions}>{renderSlot('conversation.hero.options', {})}</div>}
     </div>
   )
 
@@ -167,6 +168,8 @@ export function ConversationContent(props: ConversationContentProps) {
       {hero && heroWorkspaceRow}
       {zone !== undefined && renderSlot('conversation.input.dock', zone)}
       {inputBar}
+      {hero && sessionId !== undefined && <div className={css.heroSuggestions}>{renderSlot('conversation.hero.suggestions', {})}</div>}
+      {hero && <p className={css.heroNote}>{t('hero.note')}</p>}
     </div>
   )
 

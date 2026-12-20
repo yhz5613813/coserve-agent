@@ -10,7 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
 import { resolveCoserveHome } from '@deepseek-ai/dsh-home-paths'
-import * as desktopOffice from './office.ts'
+import * as workspaceDependencies from '@deepseek-ai/dsh-tool-workspace-dependencies'
 import { localDragResource } from './file-drag.ts'
 
 import { installDesktopUpdateTaskControl } from './update-tasks.ts'
@@ -18,6 +18,8 @@ import { installDesktopQuitInspection } from './quit-inspection.ts'
 import { installPlatformSessionPublisher } from './platform-session.ts'
 import { installOfficeEngineResolution } from './office-engine.ts'
 import { installOperationDiagnostics } from './operation-diagnostics.ts'
+import { adoptSystemProxy, trustCertificates } from './network-trust.ts'
+import { adoptEngineProviders, type ProviderSettings } from './engine-providers.ts'
 
 async function main(): Promise<void> {
   const runId = randomUUID() as PluginOperationRunId
@@ -28,6 +30,8 @@ async function main(): Promise<void> {
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)
   reportSkippedBundles('dsh', profile)
+  await trustCertificates(join(resolveCoserveHome(), 'certs'))
+  await adoptSystemProxy()
   const application = runProfile({
     environment: loadLayeredEnv('dsh'),
     profile: 'desktop',
@@ -128,11 +132,16 @@ async function main(): Promise<void> {
   })
   process.once('disconnect', () => { void stop() })
   const { ctx } = await application
+  try {
+    await adoptEngineProviders(profile.patches, ctx.get('settings') as ProviderSettings, join(resolveCoserveHome(), '.engine-providers-adopted'))
+  } catch (error) {
+    // The providers stay in the profile patch; the user can still add them on the Models page.
+    console.error('desktop: could not carry the earlier model providers over', error)
+  }
   installOperationDiagnostics(ctx, record => send({ type: 'plugin-operation', record }), 32, runId)
   control.updateTasks = installDesktopUpdateTaskControl(ctx)
   control.quitInspection = installDesktopQuitInspection(ctx)
-  await ctx.plugin(desktopOffice, {
-    runtimeDir,
+  await ctx.plugin(workspaceDependencies, {
     source: process.argv[4] ?? join(runtimeDir, '..', 'runtime', 'primary-runtime'),
     root: join(resolveCoserveHome(), 'dsh-runtimes', 'dsh-primary-runtime'),
   })

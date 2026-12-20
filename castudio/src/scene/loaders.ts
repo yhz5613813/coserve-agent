@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { studioMetal } from './studio-look';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -31,7 +32,7 @@ async function parseModel(name: string, data: ArrayBuffer, options: ImportOption
   else if (/\.gltf$/i.test(name)) root.add(await glb(data));
   else if (/\.stl$/i.test(name)) {
     const geo = new STLLoader().parse(data); geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#a8b3b0', metalness: 0.55, roughness: 0.34 })); mesh.name = name; root.add(mesh);
+    const mesh = new THREE.Mesh(geo, studioMetal()); mesh.name = name; root.add(mesh);
   } else if (/\.obj$/i.test(name)) root.add(new OBJLoader().parse(new TextDecoder().decode(data)));
   else if (/\.(zip|scadpkg)$/i.test(name)) {
     let structured = false;
@@ -70,6 +71,7 @@ export async function loadAssembly(assembly: AssemblyView, options: ImportOption
     const response = await fetch(component.url, { signal: options.signal });
     if (!response.ok) throw new Error(`组件 ${label} 读取失败`);
     const node = new THREE.Group(); node.name = label; node.userData.assembly_group = label;
+    node.userData.componentId = component.id;
     node.position.fromArray(component.position);
     node.rotation.set(...component.rotation.map(THREE.MathUtils.degToRad) as [number, number, number]);
     node.add(await loadModel(component.path, await response.arrayBuffer(), { ...options, progress: text => options.progress?.(`${label}：${text}`) }));

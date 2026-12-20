@@ -21,6 +21,7 @@ function transport(preference?: string) {
     else if (method === 'llm/listConfigurableProviders') value = [{ settingsNs: 'llm-pi-ai', settingsPath: ['profiles', 'example'] }]
     else if (method === 'productAnalytics/enabled') value = true
     else if (method === 'productAnalytics/report') value = undefined
+    else if (method === 'llm/discoverModels') value = [{ id: 'chat' }]
     else if (method === 'credentials/set') keys.set(payload.args.ref, payload.args.value)
     else value = Object.fromEntries(payload.args.refs.map(ref => [ref, { configured: keys.has(ref), writable: true }]))
     return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })
@@ -44,6 +45,21 @@ describe('desktop welcome Web operations', () => {
       expect(init).toMatchObject({ redirect: 'error', headers: { cookie } })
       expect(init).not.toHaveProperty('credentials')
     }
+  })
+
+  it('keeps native setup open when the saved key cannot complete a chat', async () => {
+    const host = transport()
+    const backend = connectDesktopWelcome(url, cookie, async (input, init) => {
+      const { rpcId, payload } = JSON.parse(String(init?.body))
+      if (payload.args.request?.chatCheck) {
+        expect(payload.args.request).toEqual({ provider: 'deepseek-official', chatCheck: true })
+        expect(host.keys.get('CUSTOM_DEEPSEEK_KEY')).toBe('test')
+        return Response.json({ type: 'server-response', rpcId, result: { ok: false } })
+      }
+      return host.send(input, init)
+    })
+    expect(await backend.save('test')).toEqual({ ok: false, saved: true })
+    expect(host.keys.get('CUSTOM_DEEPSEEK_KEY')).toBe('test')
   })
 
   it('reads the explicit language preference and recognizes another provider key', async () => {

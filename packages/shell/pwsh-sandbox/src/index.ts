@@ -14,7 +14,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellProcess, ShellRunResult } from '@deepseek-ai/dsh-shell'
-import { SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
+import { SandboxUnavailableError, classifyRunnerFailure, isRunnerSpawnFailure, matchesSignature } from '@deepseek-ai/dsh-sandbox'
 import type {
   ConfinedArgv,
   ConfinedSandboxMode,
@@ -27,7 +27,6 @@ import type {
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { PwshLocalExecutor } from '@deepseek-ai/dsh-pwsh-local'
 import type { Config as LocalConfig } from '@deepseek-ai/dsh-pwsh-local'
-import { classifyDenial, classifyRunnerFailure, isRunnerSpawnFailure, matchesSignature } from './helpers.ts'
 
 /**
  * Plugin config: the local executor's knobs, verbatim. The sandbox policy —
@@ -128,7 +127,8 @@ export class SandboxPwshExecutor extends PwshLocalExecutor {
       if (runnerFailure !== undefined) {
         throw new SandboxUnavailableError(mode, runnerFailure.detail)
       }
-      return { ...result, sandbox: { mode, denied: classifyDenial(result, denialSignatures), enforcement } }
+      const denied = matchesSignature(result.exitCode, result.stderr.text, denialSignatures)
+      return { ...result, sandbox: { mode, denied, enforcement } }
     }, (error) => {
       // An upstream abort remains cancellation even when it prevents spawn.
       if (spec.signal?.aborted === true) spec.signal.throwIfAborted()

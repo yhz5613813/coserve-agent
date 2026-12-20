@@ -40,6 +40,7 @@ import type {
 import {
   attributionHeaders,
   contentHasImage,
+  hasCadImages,
   errorChain,
   LlmAdapter,
   LlmError,
@@ -63,6 +64,7 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { checkModelEndpoint, modelFetch, networkFault } from './network.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
 
 /**
@@ -174,7 +176,11 @@ function describableReasoningLevel(
   model: Model<Api>,
   effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
+  if (effort === undefined) {
+    const supported = getSupportedThinkingLevels(model)
+    const preferred: ModelThinkingLevel[] = ['medium', 'high', 'low', 'minimal', 'xhigh', 'max']
+    return preferred.find(level => supported.includes(level))
+  }
   return getSupportedThinkingLevels(model).some(level => level === effort)
     ? effort as ModelThinkingLevel
     : undefined
@@ -185,7 +191,7 @@ function resolveReasoningLevel(
   model: Model<Api>,
   effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
+  if (effort === undefined) return describableReasoningLevel(model, undefined)
   const supported = getSupportedThinkingLevels(model)
   if (supported.some(level => level === effort)) return effort as ModelThinkingLevel
   throw new LlmError(
@@ -410,6 +416,9 @@ export class PiAiAdapter extends LlmAdapter {
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
+    const customTransport = model.api === 'openai-completions' || model.api === 'openai-responses' || model.api === 'anthropic-messages'
+    if (customTransport) checkModelEndpoint(model.baseUrl)
+    const vision = customTransport && hasCadImages(options) ? new URL(model.baseUrl).origin : undefined
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -461,7 +470,9 @@ export class PiAiAdapter extends LlmAdapter {
       let fetchFailure: unknown
       const requestFetch: typeof globalThis.fetch = async (input, init) => {
         try {
-          const response = await globalThis.fetch(input, init)
+          if (vision && new URL(input instanceof Request ? input.url : String(input)).origin !== vision)
+            throw new LlmError('CAD vision endpoint changed.', 'UNSUPPORTED_CONTENT')
+          const response = await modelFetch(input, init)
           fetchFailure = undefined
           return response
         } catch (error) {
@@ -471,7 +482,8 @@ export class PiAiAdapter extends LlmAdapter {
       }
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
-        ...model.api === 'openai-completions' ? { fetch: requestFetch } : {},
+        ...customTransport ? { fetch: requestFetch } : {},
+        ...vision ? { transport: 'sse' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
@@ -491,13 +503,15 @@ export class PiAiAdapter extends LlmAdapter {
           if (chunk.type === 'finish' && chunk.reason.kind === 'error' && fetchFailure !== undefined) {
             // The SDK replaces fetch failures with "Connection error." and pi-ai
             // drops their cause. Keep the original detail in the durable failure.
-            const detail = errorChain(fetchFailure)
+            const fault = networkFault(fetchFailure)
+            const detail = fault?.message ?? errorChain(fetchFailure)
             yield {
               ...chunk,
               reason: {
                 ...chunk.reason,
                 failure: {
                   ...chunk.reason.failure,
+                  ...fault ? { code: fault.code } : {},
                   message: `${chunk.reason.failure.message}: ${detail}`,
                 },
               },

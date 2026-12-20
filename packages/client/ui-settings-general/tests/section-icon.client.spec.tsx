@@ -8,9 +8,7 @@ import { expect, onTestFinished } from 'vitest'
 
 usePinnedBrowserLanguages('en-US')
 
-const it = createClientTest({
-  roster: webApp.without(['@deepseek-ai/dsh-client-ui-settings-models']),
-}, { mount: true })
+const it = createClientTest({ roster: webApp }, { mount: true })
 
 function Section() { return null }
 
@@ -45,10 +43,11 @@ it('renders a contributed section icon and restores the default after its plugin
     else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
   })
   const c = await start()
+  const initialIcons = [...c.ctx.slots.entries('settings.section.icon')]
   const plugin = c.ctx.plugin(contribution)
   await act(async () => { await plugin })
-  fireEvent.click(screen.getByRole('button', { name: 'Account menu' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }))
+  // Without the account row, the sidebar's Settings button opens the panel directly.
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   const row = screen.getByRole('button', { name: 'Custom' })
   const icon = screen.getByTestId('section-icon')
   expect(row.contains(icon)).toBe(true)
@@ -79,5 +78,5 @@ it('renders a contributed section icon and restores the default after its plugin
   expect(general.querySelector('svg')?.getAttribute('data-icon')).toBe(fallback)
   await act(async () => { await plugin.dispose() })
   expect(screen.queryByRole('button', { name: 'Custom' })).toBeNull()
-  expect(c.ctx.slots.entries('settings.section.icon')).toHaveLength(0)
+  expect(c.ctx.slots.entries('settings.section.icon')).toEqual(initialIcons)
 }, 60_000)

@@ -29,6 +29,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { apiKeyFailure } from './apiKey.ts'
+import { detectCapabilities } from './model-capabilities.ts'
 import { ApiKeyInput } from './ApiKeyInput.tsx'
 import { EditorFooter } from './EditorFooter.tsx'
 import { validateDeepSeekModels } from './DeepSeekModelsEditor.tsx'
@@ -37,7 +38,7 @@ import type { ModelDraft } from './ModelListEditor.tsx'
 import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
 import { deriveKeyRef } from './store.ts'
 import { protocolLabel } from './protocol-label.ts'
-import type { ModelsOperations } from './operations.ts'
+import { checkSavedChat, type ChatCheck, type ModelsOperations } from './operations.ts'
 import type { en } from './locales.ts'
 import styles from './ModelsSection.module.css'
 
@@ -65,6 +66,8 @@ function isHttpUrl(value: string): boolean {
 
 /** Props of {@link CustomProviderCard}. */
 export interface CustomProviderCardProps {
+  /** The onboarding dialog supplies the protocol and a default route name. */
+  onboarding?: boolean
   /** Route ids already declared, so the card refuses to shadow one. */
   taken: readonly string[]
   /** Wire protocols the adapter can serve, in the order it reports them. */
@@ -84,7 +87,7 @@ export interface CustomProviderCardProps {
   /** Disable writes (read-only settings provider). */
   readOnly: boolean
   /** Close the card; `changed` reports whether a provider was created. */
-  onClose: (changed: boolean) => void
+  onClose: (changed: boolean, check?: ChatCheck, provider?: string) => void
   /**
    * Called once per change with whether the create or the list's endpoint
    * interrogation is in flight, so the owner can hold its surface still.
@@ -101,7 +104,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   const { taken, protocols, reasoningLevels, operations, t, onBusyChange } = props
   // The write is checked against the revision on which this draft was opened.
   const [openedAt] = useState(() => props.revision)
-  const [route, setRoute] = useState('')
+  const [route, setRoute] = useState(() => props.onboarding ? 'custom-' + protocols[0] : '')
   const [displayName, setDisplayName] = useState('')
   const [baseURL, setBaseURL] = useState('')
   const [protocol, setProtocol] = useState(protocols[0] ?? '')
@@ -170,7 +173,9 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         ...storesKey ? { apiKeyEnv: keyRef } : {},
         api: protocol,
         baseURL: normalizedBaseURL,
-        models: models.map(model => ({ ...model })),
+        models: await detectCapabilities(operations, {
+          settingsNs: NS, baseURL: normalizedBaseURL, api: protocol, ...(keyValue ? { apiKey: keyValue } : {}),
+        }, [...models], [], reasoningLevels),
       }
       // `taken` is a snapshot too, so the id check alone cannot see a route
       // declared after this card opened; the revision makes that race a
@@ -202,12 +207,19 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
     setBusy(true)
     setFailure(undefined)
     try {
-      const outcome = await createOnce()
+      const outcome = await createOnce().catch(() => t('saveFailed'))
       if (outcome !== undefined) {
         setFailure(outcome)
         return
       }
-      props.onClose(true)
+      if (keyValue) {
+        const check = await checkSavedChat(operations, NS, route)
+        if (props.onboarding && check.status !== 'chatVerified') {
+          setFailure(t('savedProvider').replace('{provider}', route) + ' ' + t(check.status))
+          return
+        }
+        props.onClose(true, check, route)
+      } else props.onClose(true)
     } finally {
       setBusy(false)
     }
@@ -215,6 +227,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
 
   return (
     <div className={styles['editor']}>
+      {(!props.onboarding || taken.includes('custom-' + protocols[0])) && <>
       <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('customRoute')}</span>
         <input
@@ -244,6 +257,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
           onChange={(event) => { setDisplayName(event.target.value) }}
         />
       </div>
+      </>}
       <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('baseUrl')}</span>
         <input
@@ -260,7 +274,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         />
       </div>
       {baseUrlInvalid ? <p className={styles['error']}>{t('customBaseUrlInvalid')}</p> : null}
-      <div className={styles['field']}>
+      {!props.onboarding && <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('customApi')}</span>
         <select
           className={`${styles['input']} ${styles['selectInput']}`}
@@ -271,7 +285,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         >
           {protocols.map(choice => <option key={choice} value={choice}>{protocolLabel(t, choice)}</option>)}
         </select>
-      </div>
+      </div>}
       <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('keyInput')}</span>
         <ApiKeyInput
@@ -314,7 +328,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
       <EditorFooter
         t={t}
         busy={busy}
-        submitDisabled={disabled || !ready}
+        submitDisabled={disabled || listBusy || !ready}
         submitLabelKey="create"
         submitBusyLabelKey="creating"
         onCancel={() => { props.onClose(committed) }}

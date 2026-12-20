@@ -179,6 +179,18 @@ describe('bypassesProxy', () => {
     ['*.example.com', 'http://sub.example.com/a', true],
     ['example.com', 'http://example.com./a', true],
     ['*', 'http://anything.example/a', true],
+    ['<LOCAL>', 'http://llm:8080/', true],
+    ['<local>', 'http://llm.example/', false],
+    ['<local>', 'http://[fc00::1]/', false],
+    ['10.*', 'http://10.0.0.8/', true],
+    ['10.*', 'http://10.example.org/', false],
+    ['10.*', 'http://100.1.2.3/', false],
+    ['172.16.0.0/12', 'http://172.31.255.255/', true],
+    ['172.16.0.0/12', 'http://172.32.0.1/', false],
+    ['10.0.0.0/33', 'http://10.0.0.1/', false],
+    ['*corp', 'http://llm-corp/', true],
+    ['192.168.*.*:80', 'http://192.168.2.5/', true],
+    ['192.168.*:80', 'http://192.168.2.5:9000/', false],
     ['example.com:8080', 'http://example.com:8080/a', true],
     ['example.com:8080', 'http://example.com:9090/a', false],
     ['example.com:80', 'http://example.com/a', true],
@@ -204,8 +216,9 @@ describe('bypassesProxy', () => {
     expect(bypassesProxy('[::1]:3000', new URL('http://[::1]:4000/a'))).toBe(false)
   })
 
-  it('does not match CIDR notation, so an OS bypass list must be rewritten as suffixes', () => {
-    expect(bypassesProxy('10.0.0.0/8', new URL('http://10.1.2.3/a'))).toBe(false)
+  it('matches IPv4 ranges only against literal addresses', () => {
+    expect(bypassesProxy('10.0.0.0/8', new URL('http://10.1.2.3/a'))).toBe(true)
+    expect(bypassesProxy('10.0.0.0/8', new URL('http://10.1.2.3.example/a'))).toBe(false)
   })
 
   it('skips blank and bracket-only entries', () => {

@@ -4,10 +4,17 @@ import type { CadInspectionJob, CadInspectionSource, CadInspectionSummary } from
 import { request } from '../api';
 import { cadInspectionMatches, cadMassKg, cadSourceKey } from './cad-inspection-state';
 import './CadInspectionPanel.css';
+import './FaceLegend.css';
+import { InspectionPreview } from './CadInspectionPanelPreview';
 
 const numeric = (n: number | null | undefined) => typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString(undefined, { maximumSignificantDigits: 8 }) : '不可用';
 const vector = (v: number[] | null | undefined) => v?.map(numeric).join(' / ') || '不可用';
 const statusLabel: Record<string, string> = { queued: '排队中', running: '计算中', succeeded: '已完成', failed: '失败', cancelled: '已取消' };
+const measureLabel: Record<string, string> = {
+  section: '剖面交点', profile: '轮廓测距', normal_angle: '法向偏角', tangent: '接缝夹角',
+  plane_distance: '平面间距', radius: '半径', diameter: '直径', gap: '最小间隙',
+  axis_angle: '轴线夹角', axis_distance: '轴距', alignment: '中心偏移',
+};
 const running = (job: CadInspectionJob) => ['queued', 'running'].includes(job.state);
 const json = (value: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) });
 
@@ -94,25 +101,41 @@ export function CadInspectionPanel({ projectId, files, currentFile, currentHash,
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const modelLabel = (file: Artifact) => steps.some(other => other !== file && other.name === file.name)
+    ? file.name + ' · ' + (file.detail || file.path.split('/').at(-2) || '项目根目录') : file.name;
   return <div className="cad-inspection-panel">
-    <section className="cad-inspection-setup"><p>从 STEP 实体计算尺寸、体积、表面积和质心。选择基准模型后，可检查实际增加与减少的材料；沿用文件坐标，不自动对齐模型。</p>
+    <section className="cad-inspection-setup">{baseline && <p>按文件坐标比较材料增减，请确保两个模型已对齐。</p>}
       <div className="cad-inspection-inputs">
-        <label>检查模型<select aria-label="CAD 检查模型" value={source} onChange={e => setSource(e.target.value)}><option value="">选择 STEP 模型</option>{steps.map(f => <option key={f.path} value={f.path}>{f.path}</option>)}</select></label>
-        <label>对比基准<select aria-label="CAD 对比基准" value={baseline} onChange={e => setBaseline(e.target.value)}><option value="">只检查当前模型</option>{referenceAvailable && <option value="__reference__">已加载参考：{reference.label || reference.path}{reference.revision ? '（历史版本）' : ''}</option>}{steps.map(f => <option key={f.path} value={f.path}>{f.path}</option>)}</select></label>
-        <label>统一密度 · kg/m³<input aria-label="质量估算密度" type="number" min="0.001" max="100000" placeholder="可选，例如 2700" value={density} onChange={e => setDensity(e.target.value)}/><small>仅用于质量估算，不修改仿真材料。</small></label>
+        <label>检查模型<select aria-label="CAD 检查模型" value={source} onChange={e => setSource(e.target.value)}><option value="">选择 STEP 模型</option>{steps.map(f => <option key={f.path} value={f.path} title={f.path}>{modelLabel(f)}</option>)}</select></label>
+        <label>对比基准<select aria-label="CAD 对比基准" value={baseline} onChange={e => setBaseline(e.target.value)}><option value="">只检查当前模型</option>{referenceAvailable && <option value="__reference__">已加载参考：{reference.label || reference.path}{reference.revision ? '（历史版本）' : ''}</option>}{steps.map(f => <option key={f.path} value={f.path} title={f.path}>{modelLabel(f)}</option>)}</select></label>
+        <label>密度（kg/m³）<input aria-label="质量估算密度" type="number" min="0.001" max="100000" placeholder="可选，例如 2700" value={density} onChange={e => setDensity(e.target.value)}/><small>仅用于估算质量</small></label>
       </div>
       {!densityValid && <p role="alert" className="form-error">密度需为大于 0、不超过 100000 的数值，或留空。</p>}
-      <div className="build-actions"><button className="button primary" disabled={!source || !densityValid || working || jobs.some(running)} onClick={() => void start()}>{working ? '正在处理…' : baseline ? '检查并比较实体' : '检查 CAD 实体'}</button><span>检查范围：整个 STEP，单位统一为 mm。</span></div>
-      {source && baselineSource && cadSourceKey(sourceRef) === cadSourceKey(baselineSource) && <small>当前选择相同文件，可用于检查几何一致性。</small>}
+      <div className="build-actions"><button className="button primary" disabled={!source || !densityValid || working || jobs.some(running)} onClick={() => void start()}>{working ? '正在处理…' : baseline ? '检查并比较实体' : '检查 CAD 实体'}</button><span>检查尺寸、体积、表面积与质心</span></div>
+      {source && baselineSource && cadSourceKey(sourceRef) === cadSourceKey(baselineSource) && <small>正在对比同一文件</small>}
     </section>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <section className="cad-inspection-results"><div className="cad-inspection-heading"><h3>检查记录</h3><select aria-label="CAD 检查记录" value={row?.id || ''} onChange={e => setSelected(e.target.value)}><option value="">暂无记录</option>{jobs.map(job => <option key={job.id} value={job.id}>{new Date(job.createdAt).toLocaleString()} · {statusLabel[job.state] || job.state}</option>)}</select></div>
+    <section className="cad-inspection-results"><div className="cad-inspection-heading"><h3>检查记录</h3><select disabled={!jobs.length} aria-label="CAD 检查记录" value={row?.id || ''} onChange={e => setSelected(e.target.value)}><option value="">暂无记录</option>{jobs.map(job => <option key={job.id} value={job.id}>{new Date(job.createdAt).toLocaleString()} · {statusLabel[job.state] || job.state}</option>)}</select></div>
       {row && <><div className="cad-inspection-run"><strong>{statusLabel[row.state] || row.state}</strong><span>{row.source.path}{row.source.revision ? '（历史版本）' : ''}</span>{running(row) && <button className="button" disabled={working} onClick={() => void cancel(row)}>取消检查</button>}</div>
         {!matches && <p className="cad-check-warning">{row.stale ? '原模型文件已变化，当前记录来自已冻结的历史几何。' : '当前显示历史检查记录，与上方选择或密度不同。'}执行检查可生成新记录。</p>}
         {row.error && <p className="form-error" role="alert">{row.error}</p>}
         {row.log && <details className="cad-inspection-log"><summary>计算详情</summary><pre>{row.log}</pre></details>}
       </>}
       {row?.state === 'succeeded' && result && summary && <>
+        {!!result.features?.checks.length && <details className="cad-local-checks" open>
+          <summary>局部复核 · {result.features.checks.filter(c => c.status === 'pass').length} / {result.features.checks.length} 通过</summary>
+          <div>{result.features.checks.map((c, i) => <article key={i}>
+            <strong>{measureLabel[String(c.request.kind)]} {String(c.request.annotation ?? '')}</strong>
+            <b className={c.status === 'pass' ? 'cad-check-ok' : c.status === 'fail' ? 'form-error' : 'cad-check-warning'}>
+              {{ pass: '通过', fail: '不满足', unknown: '待复核' }[c.status]}
+            </b>
+            <span>{String(c.request.evidence ?? '')}</span>
+            {c.depths && <span>进出深度 {vector(c.depths)} mm{c.maxDeviation !== undefined && ' · 最大偏差 ' + numeric(c.maxDeviation) + ' mm'}</span>}
+            {c.actual !== undefined && <span>实测 {numeric(c.actual)} {c.unit}{c.deviation !== undefined && ' · 偏差 ' + numeric(c.deviation) + ' ' + c.unit}</span>}
+            {c.reason && <span>{c.reason}</span>}
+          </article>)}</div>
+        </details>}
+        <InspectionPreview key={row.id} project={projectId} path={row.outputPath + '/source.step'} hash={row.source.sha256}/>
         {row.density_kg_m3 !== undefined && <p>本记录质量估算采用统一密度 <strong>{numeric(row.density_kg_m3)} kg/m³</strong>。</p>}
         <div className={'cad-property-columns' + (prior ? ' compared' : '')}>{prior && <Properties title="基准模型" value={prior} density={row.density_kg_m3}/>}<Properties title={prior ? '当前模型' : 'CAD 属性'} value={summary} density={row.density_kg_m3}/></div>
         {difference && <section className="cad-material-difference"><h4>材料变化</h4>{deltaValid ? <>

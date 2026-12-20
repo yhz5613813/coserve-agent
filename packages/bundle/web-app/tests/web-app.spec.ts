@@ -87,7 +87,7 @@ function provideConnection(ctx: Context): void {
 
 /** A fake Loader whose settlement the test controls (the URL line waits on it). */
 function provideLoader(ctx: Context, settle: () => Promise<void> = async () => {}): void {
-  ctx.provide('loader', { await: settle, entries: () => [] } as never)
+  ctx.provide('loader', { await: settle, entries: () => [], store: {} } as never)
 }
 
 interface BashContribution {

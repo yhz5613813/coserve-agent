@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-tool-castudio",
   "description": "Model-facing cad_workbench tool for inspecting and operating the live CAStudio CAD workbench",
-  "version": "0.2.2-rc.2",
+  "version": "0.4.0",
   "publishConfig": {
     "access": "public"
   },
@@ -34,6 +34,7 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",
     "@deepseek-ai/dsh-castudio-context": "workspace:*",
+    "@deepseek-ai/dsh-user-questions": "workspace:*",
     "@deepseek-ai/dsh-tools": "workspace:*"
   },
   "devDependencies": {
@@ -47,6 +48,7 @@
     "@deepseek-ai/dsh-system-prompt": "workspace:*",
     "@deepseek-ai/dsh-tool-executor-native": "workspace:*",
     "@deepseek-ai/dsh-tool-testkit": "workspace:*",
+    "@deepseek-ai/dsh-user-questions": "workspace:*",
     "@deepseek-ai/dsh-tools": "workspace:*"
   }
 }

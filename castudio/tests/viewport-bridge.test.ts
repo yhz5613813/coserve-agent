@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { applyViewportCommand, buildViewportState, type ViewportBridgeDeps, type ViewportReportInput } from '../src/viewport-bridge.js';
 import type { MeshInfo, Selection, ViewOptions } from '../src/scene/renderer.js';
 import type { ViewportHandle } from '../src/components/Viewport.js';
-import type { ViewportState } from '../shared/viewport.js';
+import { validateViewportState } from '../shared/viewport.js';
 
 const options: ViewOptions = { edges: true, grid: true, ortho: false, section: 100, explode: 0, mode: 'component' };
 const camera = { position: [10, -20, 30] as [number, number, number], target: [0, 0, 0] as [number, number, number], projection: 'perspective' as const };
@@ -14,6 +14,13 @@ const meshes: MeshInfo[] = [
 const input = (overrides: Partial<ViewportReportInput> = {}): ViewportReportInput => ({
   workspace: 'model', modelPath: null, demo: true, preview: null, previewCurrent: false,
   meshes, selection: null, options, camera, ...overrides,
+});
+
+test('a region without a single cadFace survives live viewport reporting', () => {
+  const regionContext = { revision: 'rev', faceCount: 2, groupCount: 0, groups: [] };
+  const selection = { meshId: 'mesh-a', name: '选区', triangles: 4, bounds: [1,2,3], regionContext };
+  const state = buildViewportState(input({ selection }));
+  assert.deepEqual(validateViewportState(state).selection?.regionContext, regionContext);
 });
 
 test('buildViewportState caps meshes at 500, strips packageMesh and maps model status', () => {
@@ -51,13 +58,15 @@ function harness(overrides: { selectFaceResult?: boolean; snapshot?: string | nu
     visible: (id, visible) => { calls.push(`visible:${id}:${visible}`); },
     locateReview: () => ({}),
     measure: () => Promise.reject(new Error('unused')),
+    field: () => {},
+    refresh: () => {},
+    engine: () => null,
   };
   const deps: ViewportBridgeDeps = {
     handle, meshes: currentMeshes,
     setOptions: update => { currentOptions = typeof update === 'function' ? update(currentOptions) : update; },
     setMeshes: update => { currentMeshes = typeof update === 'function' ? update(currentMeshes) : update; },
     openWorkspace: mode => { calls.push(`workspace:${mode}`); },
-    revealViewer: () => { calls.push('reveal-viewer'); },
     openModel: async (path, part) => { calls.push(`open:${part ?? '-'}:${path}`); return path === 'missing.step' ? '未找到模型 missing.step' : null; },
     setPanel: (panel, state) => { calls.push(`panel:${panel}:${state}`); },
     buildState: () => buildViewportState(input({ meshes: currentMeshes, options: currentOptions })),
@@ -89,13 +98,15 @@ test('applyViewportCommand executes every action against the handle', async () =
 
 test('open switches part and model through the page, reveals the viewer, and reports a missing file; panel toggles a panel', async () => {
   const h = harness();
-  h.deps.buildState = () => buildViewportState(input({ part: { slug: 'shaft', name: '轴' } }));
+  h.deps.buildState = () => buildViewportState(input({ modelPath: 'shaft.step', part: { slug: 'shaft', name: '轴' } }));
   const opened = await applyViewportCommand({ action: 'open', path: 'shaft.step', part: 'shaft' }, h.deps);
   assert.deepEqual(opened.state?.part, { slug: 'shaft', name: '轴' });
   assert.deepEqual(await applyViewportCommand({ action: 'open', path: 'missing.step' }, h.deps), { ok: false, error: '未找到模型 missing.step' });
   assert.equal((await applyViewportCommand({ action: 'panel', panel: 'editor', state: 'collapse' }, h.deps)).ok, true);
-  assert.deepEqual(h.calls, ['open:shaft:shaft.step', 'reveal-viewer', 'open:-:missing.step', 'panel:editor:collapse']);
+  assert.deepEqual(h.calls, ['open:shaft:shaft.step', 'open:-:missing.step', 'panel:editor:collapse']);
   assert.equal('part' in buildViewportState(input()), false);
+  h.deps.buildState = () => buildViewportState(input({ modelPath: 'wrong.step' }));
+  assert.equal((await applyViewportCommand({ action: 'open', path: 'shaft.step', part: 'shaft' }, h.deps)).ok, false);
 });
 
 test('applyViewportCommand reports failures for unknown meshes, missing faces and missing handle', async () => {
@@ -115,7 +126,7 @@ test('applyViewportCommand snapshot returns the data URL without switching the w
   const result = await applyViewportCommand({ action: 'snapshot' }, h.deps);
   assert.equal(result.ok, true);
   assert.equal(result.snapshot, 'data:image/png;base64,iVBORw0KGgo=');
-  assert.deepEqual(h.calls, ['reveal-viewer']);
+  assert.deepEqual(h.calls, []);
   const empty = harness({ snapshot: null });
   empty.deps.buildState = () => buildViewportState(input());
   assert.deepEqual(await applyViewportCommand({ action: 'snapshot' }, empty.deps), { ok: false, error: '视口截图失败' });

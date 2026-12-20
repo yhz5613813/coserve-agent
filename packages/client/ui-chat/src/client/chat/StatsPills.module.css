@@ -57,6 +57,22 @@ button.pill[aria-expanded='true'] {
   text-overflow: ellipsis;
 }
 
+@container (max-width: 559px) {
+  button.pill {
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .pill .secondary {
+    display: none;
+  }
+}
+
+@container (max-width: 369px) {
+  .pill .label { display: none; }
+}
+
 .sep {
   color: var(--dsw-alias-separator-primary);
   margin: 0 6px;

@@ -265,27 +265,19 @@ describe('product icon set', () => {
 })
 
 describe('CoServe AI artwork', () => {
-  it('keeps each mounted mark linked to its own stable background filter', () => {
-    const view = render(<><primitives.FishLogo /><primitives.FishLogo /><primitives.BrandWordmark /></>)
-    const filters = [...view.container.querySelectorAll('filter')].map(filter => filter.id)
-    expect(new Set(filters).size).toBe(3)
-    expect([...view.container.querySelectorAll('image')].map(image => image.getAttribute('filter')))
-      .toEqual(filters.map(id => `url(#${id})`))
-    view.rerender(<><primitives.FishLogo size={32} /><primitives.FishLogo /><primitives.BrandWordmark /></>)
-    expect([...view.container.querySelectorAll('filter')].map(filter => filter.id)).toEqual(filters)
+  it('uses the same vector mark in the avatar and full wordmark without raster filters', () => {
+    const view = render(<><primitives.FishLogo size={26} /><primitives.BrandWordmark /></>)
+    const [avatar, brand] = view.container.children
+    expect(avatar?.getAttribute('width')).toBe('26')
+    expect(avatar?.getAttribute('height')).toBe('26')
+    expect(avatar?.querySelectorAll('path')).toHaveLength(2)
+    expect(brand?.querySelector('svg')?.innerHTML).toBe(avatar?.innerHTML)
+    expect(view.container.querySelector('image, filter')).toBeNull()
   })
-  it('renders the original company mark at the requested size', () => {
-    const view = render(<primitives.FishLogo size={24} />)
-    const svg = view.container.querySelector('svg')!
-    expect(svg.getAttribute('width')).toBe('24')
-    expect(svg.getAttribute('height')).toBe('24')
-    expect(svg.getAttribute('viewBox')).toBe('70 70 125 140')
-    expect(view.container.querySelector('image')?.getAttribute('href')?.startsWith('data:image/png;base64,')).toBe(true)
-  })
-  it('renders the complete company wordmark for both existing call forms', () => {
-    const view = render(<primitives.BrandWordmark />)
-    expect(view.container.querySelector('svg')?.getAttribute('viewBox')).toBe('60 65 900 150')
-    view.rerender(<primitives.BrandWordmark includeMark={false} />)
-    expect(view.container.querySelector('svg')?.getAttribute('width')).toBe('144')
+
+  it('omits the symbol and its space for a host with a separate mark', () => {
+    const view = render(<primitives.BrandWordmark includeMark={false} />)
+    expect(view.container.querySelectorAll('svg')).toHaveLength(1)
+    expect(view.container.querySelector('svg')?.getAttribute('width')).toBe('114')
   })
 })

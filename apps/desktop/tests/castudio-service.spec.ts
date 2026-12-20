@@ -290,6 +290,10 @@ describe('CAStudio service lifecycle', () => {
       probe: async () => undefined, spawn: fakeSpawn(new FakeChild({ exitAfterSpawn: 75 })).spawn,
     }))
     expect(pending.status()).toEqual({ state: 'starting' })
+    const controller = new AbortController()
+    const cancelled = requireCAStudioReady(pending, controller.signal)
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
     const error = await requireCAStudioReady(pending).catch((failure: unknown) => failure)
     expect(error).toBeInstanceOf(CAStudioUnavailableError)
     expect((error as CAStudioUnavailableError).status).toMatchObject({ state: 'failed', reason: 'data-locked' })

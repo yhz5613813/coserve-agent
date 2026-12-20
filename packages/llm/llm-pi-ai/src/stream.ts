@@ -35,7 +35,9 @@ export function mapUsage(usage: PiUsage): TokenUsage {
 // the original OpenAI-compatible fetch failure in the durable finish message;
 // classification here continues to use the provider's terminal event.
 function classifyPiAiError(message: string): string {
-  if (/\b(?:401|403)\b/.test(message)) return 'AUTH'
+  if (/\b401\b/.test(message)) return 'AUTH'
+  if (/\b407\b/.test(message)) return 'PROXY_AUTH'
+  if (/\b403\b/.test(message)) return 'FORBIDDEN'
   if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
   if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'
   // A rejected request body (gateway or provider size cap): resending the
@@ -117,7 +119,10 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
     }
     case 'error': {
       const text = message.errorMessage ?? 'pi-ai stream error'
-      return { kind: 'error', failure: { message: text, code: classifyPiAiError(text) } }
+      const code = classifyPiAiError(text)
+      const hint = code === 'FORBIDDEN' ? '; check model access and network proxy rules'
+        : code === 'PROXY_AUTH' ? '; proxy authentication required' : ''
+      return { kind: 'error', failure: { message: text + hint, code } }
     }
   }
 }

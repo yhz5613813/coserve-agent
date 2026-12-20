@@ -74,6 +74,29 @@ async function harness(): Promise<Context> {
 }
 
 describe('catalog-route model discovery', () => {
+  it('reads small and multi-million windows and image metadata without any generation', async () => {
+    const server = await listingServer({ body: JSON.stringify({ data: [
+      { id: 'old', max_model_len: 4096, input_modalities: ['text'] },
+      { id: 'large', context_length: 2_000_000, architecture: { input_modalities: ['text', 'image'] } },
+    ] }) })
+    expect(await discoverModels({ baseURL: server.url })).toMatchObject([
+      { id: 'old', contextWindow: 4096, inputModalities: ['text'] },
+      { id: 'large', contextWindow: 2_000_000, inputModalities: ['text', 'image'] },
+    ])
+    expect(server.paths).toEqual(['/models'])
+  })
+
+  it.each([
+    ['openai-completions', '/chat/completions', { choices: [{ message: { content: 'Red.' } }] }],
+    ['anthropic-messages', '/v1/messages', { content: [{ type: 'text', text: '红色' }] }],
+    ['openai-responses', '/responses', { output: [{ type: 'message', content: [{ type: 'output_text', text: 'red' }] }] }],
+  ] as const)('checks an unknown image input over %s', async (api, path, body) => {
+    const server = await listingServer({ body: JSON.stringify(body) })
+    expect(await discoverModels({ api, baseURL: server.url, imageCheck: ['vision'] })).toEqual([
+      { id: 'vision', inputModalities: ['text', 'image'] },
+    ])
+    expect(server.paths).toEqual([path])
+  })
   it('includes the installed model input types for vision models', async () => {
     const ctx = await harness()
     const models = await ctx.llm.discoverModels('llm-pi-ai', { provider: 'openai' })
@@ -331,10 +354,10 @@ describe('draft-provider model discovery', () => {
   it('points at the credential for a rejected one, and only then', async () => {
     const ctx = await harness()
 
-    for (const status of [401, 403]) {
+    for (const [status, hint] of [[401, 'check the API key'], [403, 'check model access and network proxy rules']] as const) {
       const refused = await listingServer({ status, body: '{"error":"nope"}' })
       await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: refused.url, apiKey: 'wrong' }))
-        .rejects.toThrow(new RegExp(`answered ${status}; check the API key`))
+        .rejects.toThrow(new RegExp(`answered ${status}; ${hint}`))
     }
 
     // A server fault is not a credential problem, so it must not send the user
@@ -504,10 +527,10 @@ const RECORDED_LISTINGS = [
     file: 'openrouter-2026-09-02.json',
     api: 'openai-completions',
     models: [
-      { id: 'anthropic/claude-fable-5.1', name: 'Anthropic: Claude Fable 5.1', contextWindow: 1_000_000, maxTokens: 128_000 },
+      { id: 'anthropic/claude-fable-5.1', name: 'Anthropic: Claude Fable 5.1', contextWindow: 1_000_000, maxTokens: 128_000, inputModalities: ['text', 'image'] },
       // The router's own aggregate route reports no completion cap.
-      { id: 'openrouter/auto-beta', name: 'Auto Router (Beta)', contextWindow: 2_000_000 },
-      { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek: DeepSeek V4 Flash 0423', contextWindow: 1_048_576, maxTokens: 384_000 },
+      { id: 'openrouter/auto-beta', name: 'Auto Router (Beta)', contextWindow: 2_000_000, inputModalities: ['text', 'image'] },
+      { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek: DeepSeek V4 Flash 0423', contextWindow: 1_048_576, maxTokens: 384_000, inputModalities: ['text'] },
     ],
   },
   {
@@ -548,4 +571,15 @@ describe('recorded provider listings', () => {
 
     await expect(ctx.llm.discoverModels('llm-pi-ai', { baseURL: server.url, api })).resolves.toEqual(models)
   })
+})
+
+it('accepts only advertised supported reasoning levels alongside image metadata', async () => {
+  const server = await listingServer({ body: JSON.stringify({ data: [
+    { id: 'a', reasoning_efforts: ['high', 'off', 'bogus'], input_modalities: ['image', 'text'] },
+    { id: 'b', reasoning_efforts: ['off'] },
+  ] }) })
+  expect(await discoverModels({ baseURL: server.url })).toEqual([
+    { id: 'a', name: 'a', reasoningLevels: ['off', 'high'], inputModalities: ['text', 'image'] },
+    { id: 'b', name: 'b' },
+  ])
 })

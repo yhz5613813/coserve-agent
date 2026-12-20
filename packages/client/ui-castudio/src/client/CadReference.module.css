@@ -1,5 +1,29 @@
+.pin {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  max-width: min(100%, 320px);
+  padding: 8px 12px;
+  margin-block: 4px;
+  text-align: start;
+  vertical-align: middle;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pin:enabled { cursor: pointer; }
+@media (hover: hover) { .pin:enabled:hover { box-shadow: var(--dsw-elevation-panel); } }
+.pin:focus-visible { outline-style: solid; }
+.caption { grid-column: 1 / -1; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.partName { font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.open { font-size: 12px; }
+
 /* The native editor retains ownership; this source alone gets an attachment-like surface. */
 .reference,
+:global([data-composer-chip="castudio-reference"]),
 :global([data-composer-chip="castudio-selection"]),
 :global([data-composer-chip="castudio-part"]) {
   display: inline-flex;
@@ -7,12 +31,13 @@
   max-width: 240px;
   padding: 1px 4px;
   margin: 0 2px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-module-platform);
   vertical-align: baseline;
 }
 
+:global([data-composer-chip="castudio-reference"]) > span,
 :global([data-composer-chip="castudio-selection"]) > span,
 :global([data-composer-chip="castudio-part"]) > span {
   min-width: 0;

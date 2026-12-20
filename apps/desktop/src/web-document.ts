@@ -1,6 +1,20 @@
 /** Local Web document and authenticated HTTP forwarding for the application window. */
 import { readFile } from 'node:fs/promises'
+import { Agent, Dispatcher1Wrapper } from 'undici'
 import { extname, resolve, sep } from 'node:path'
+
+// Node 24 fetch still supplies v1 handlers. The wrapper also accepts native v2 handlers.
+const loopback = new Dispatcher1Wrapper(new Agent())
+
+/** Use a direct connection only for the desktop's own local services, even under NODE_USE_ENV_PROXY. */
+export function fetchLoopback(target: URL | string, init: RequestInit): Promise<Response> {
+  const url = new URL(target)
+  if (!['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('Desktop service must be on loopback')
+  }
+  const options = { ...init, dispatcher: loopback, redirect: init.redirect === 'manual' ? 'manual' as const : 'error' as const }
+  return fetch(target, options)
+}
 
 const MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -41,7 +55,7 @@ export async function serveWebDocument(request: Request, root: string): Promise<
  * @returns Cookie header for requests forwarded to that Host.
  */
 export async function authenticateWebHost(url: string): Promise<string> {
-  const response = await fetch(url, { redirect: 'manual' })
+  const response = await fetchLoopback(url, { redirect: 'manual' })
   const cookie = response.headers.get('set-cookie')
   await response.body?.cancel()
   if (response.status !== 303 || cookie === null) throw new Error('Desktop Host authentication failed')
@@ -105,9 +119,15 @@ export async function forwardWebRequest(request: Request, host: string, cookie: 
   for (const name of ['host', 'origin', 'cookie', 'sec-fetch-site']) headers.delete(name)
   headers.set('cookie', cookie)
   const init = { method: request.method, headers, body: request.body, signal: request.signal, duplex: 'half', redirect: 'manual' as const }
-  const response = await fetch(target, init)
-  const outgoing = new Headers(response.headers)
-  for (const name of WITHHELD_RESPONSE_HEADERS) outgoing.delete(name)
+  const response = await fetchLoopback(target, init)
+  const outgoing = desktopResponseHeaders(response)
   if (PLUGIN_BUNDLE_PATH.test(source.pathname)) outgoing.set('cache-control', 'no-store')
   return new Response(response.body, { status: response.status, headers: outgoing })
+}
+
+/** Strip per-connection headers and stale body metadata after Node fetch decompresses a protocol response. */
+export function desktopResponseHeaders(response: Response): Headers {
+  const headers = new Headers(response.headers)
+  for (const name of WITHHELD_RESPONSE_HEADERS) headers.delete(name)
+  return headers
 }

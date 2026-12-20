@@ -90,6 +90,9 @@
       "path": "../../host/plugin-inventory"
     },
     {
+      "path": "../../skill/skill-manager"
+    },
+    {
       "path": "../account-controller"
     },
     {

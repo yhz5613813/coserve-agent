@@ -25,7 +25,8 @@
 import { INVALID_CREDENTIAL_CODE, LlmError, normalizeApiKey } from '@deepseek-ai/dsh-llm'
 import type { LlmDiscoveredModel, LlmModelDiscoveryOperation } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders } from '@deepseek-ai/dsh-llm'
-import { catalogModels } from './catalog.ts'
+import { catalogModels, THINKING_LEVELS } from './catalog.ts'
+import { checkModelEndpoint, modelFetch, networkFault } from './network.ts'
 
 /**
  * Protocols whose model listing this module can read. OpenAI protocols use
@@ -65,6 +66,7 @@ interface ListingLimit {
 
 /** Per-route capacities OpenRouter nests under each entry. */
 interface ListingTopProvider {
+  context_length?: unknown
   max_completion_tokens?: unknown
 }
 
@@ -79,6 +81,15 @@ interface ListingEntry {
   context_window?: unknown
   context_length?: unknown
   max_input_tokens?: unknown
+  max_model_len?: unknown
+  input_modalities?: unknown
+  inputModalities?: unknown
+  architecture?: { input_modalities?: unknown } | null
+  reasoning_efforts?: unknown
+  reasoning_levels?: unknown
+  supported_reasoning_efforts?: unknown
+  reasoningEfforts?: unknown
+  capabilities?: { vision?: unknown; reasoning_efforts?: unknown } | null
   maxOutputTokens?: unknown
   max_tokens?: unknown
   max_output_tokens?: unknown
@@ -90,7 +101,7 @@ interface ListingEntry {
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
 function capacity(...candidates: readonly unknown[]): number | undefined {
   for (const candidate of candidates) {
-    if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) return candidate
+    if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0) return candidate
   }
   return undefined
 }
@@ -208,6 +219,8 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       entry?.contextWindow,
       entry?.context_window,
       entry?.context_length,
+      entry?.max_model_len,
+      entry?.top_provider?.context_length,
       entry?.max_input_tokens,
       entry?.limit?.context,
     )
@@ -219,9 +232,17 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       entry?.limit?.output,
       entry?.top_provider?.max_completion_tokens,
     )
+    const inputs = entry?.input_modalities ?? entry?.inputModalities ?? entry?.architecture?.input_modalities
+    const vision = Array.isArray(inputs) && (inputs.includes('text') || inputs.includes('image'))
+      ? inputs.includes('image') : entry?.capabilities?.vision
+    const advertised = entry?.reasoning_efforts ?? entry?.supported_reasoning_efforts
+      ?? entry?.reasoning_levels ?? entry?.reasoningEfforts ?? entry?.capabilities?.reasoning_efforts
+    const levels = THINKING_LEVELS.filter(level => Array.isArray(advertised) && advertised.includes(level))
     models.push({
+      ...levels.some(level => level !== 'off') ? { reasoningLevels: levels } : {},
       id,
       name,
+      ...(typeof vision === 'boolean' ? { inputModalities: vision ? ['text', 'image'] : ['text'] } : {}),
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
     })
@@ -270,6 +291,7 @@ export async function discoverModels(
   request: LlmModelDiscoveryOperation,
   storedProfile?: () => StoredModelDiscoveryProfile | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
+  if (request.imageCheck !== undefined) return await checkImageInput(request, request.imageCheck, storedProfile)
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
   if (request.provider !== undefined) {
@@ -305,6 +327,7 @@ export async function discoverModels(
     )
   }
   const url = listingUrl(request.baseURL, api)
+  checkModelEndpoint(url)
   // A key typed into the form wins: it may replace the stored key that is
   // failing. The stored profile is asked past the catalog and protocol checks,
   // and its credential resolver remains lazy so a typed key cannot fail over a
@@ -324,7 +347,7 @@ export async function discoverModels(
       headers.set('authorization', `Bearer ${apiKey}`)
     }
     for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
-    response = await fetch(url, {
+    response = await modelFetch(url, {
       method: 'GET',
       headers,
       ...request.signal === undefined ? {} : { signal: request.signal },
@@ -333,11 +356,14 @@ export async function discoverModels(
     if (request.signal?.aborted) {
       throw new LlmError('model discovery aborted by caller', 'ABORTED', { cause: error })
     }
-    throw new LlmError(`could not reach ${url}`, 'DISCOVERY_FAILED', { cause: error })
+    const fault = networkFault(error)
+    throw new LlmError(`could not reach ${url}${fault ? ': ' + fault.message : ''}`, 'DISCOVERY_FAILED', { cause: error })
   }
   if (!response.ok) {
     throw new LlmError(
-      `${url} answered ${response.status}${response.status === 401 || response.status === 403 ? '; check the API key' : ''}`,
+      `${url} answered ${response.status}` + (response.status === 401 ? '; check the API key'
+        : response.status === 403 ? '; check model access and network proxy rules'
+          : response.status === 407 ? '; proxy authentication required' : ''),
       'DISCOVERY_FAILED',
     )
   }
@@ -360,4 +386,89 @@ export async function discoverModels(
     throw new LlmError(`${url} did not answer with JSON`, 'DISCOVERY_FAILED', { cause: error })
   }
   return readListing(body)
+}
+
+/** A 64x64 solid red PNG for the image check. */
+const RED_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC'
+
+/** Models checked at once, and the longest one check may take. */
+const IMAGE_CHECK_CONCURRENCY = 3
+const IMAGE_CHECK_TIMEOUT_MS = 60_000
+
+/**
+ * Ask each model to name the colour of a solid red image. A reply naming red means the model reads images; an HTTP
+ * 400, 415 or 422 means it does not; any other outcome leaves the question open and the model out of the answer.
+ */
+async function checkImageInput(
+  request: LlmModelDiscoveryOperation,
+  ids: readonly string[],
+  storedProfile?: () => StoredModelDiscoveryProfile | undefined,
+): Promise<readonly LlmDiscoveredModel[]> {
+  if (request.baseURL === undefined || request.baseURL.length === 0) {
+    throw new LlmError('the image check needs the provider\'s API URL', 'DISCOVERY_FAILED')
+  }
+  const api = request.api ?? 'openai-completions'
+  const anthropic = api === 'anthropic-messages'
+  const responses = api === 'openai-responses'
+  const base = request.baseURL.replace(/\/+$/, '')
+  checkModelEndpoint(base)
+  const url = anthropic ? `${base.endsWith('/v1') ? base.slice(0, -3) : base}/v1/messages` : responses ? `${base}/responses` : `${base}/chat/completions`
+  const stored = storedProfile?.()
+  const supplied = request.apiKey ?? await stored?.resolveApiKey()
+  const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
+  const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+  headers.set('content-type', 'application/json')
+  if (anthropic) {
+    headers.set('anthropic-version', ANTHROPIC_VERSION)
+    if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+  } else if (apiKey !== undefined) {
+    headers.set('authorization', `Bearer ${apiKey}`)
+  }
+  for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
+  const question = 'What colour is this image? Answer with one word.'
+  const check = async (model: string): Promise<LlmDiscoveredModel | undefined> => {
+    const content = anthropic
+      ? [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: RED_PNG } }, { type: 'text', text: question }]
+      : [{ type: 'image_url', image_url: { url: `data:image/png;base64,${RED_PNG}` } }, { type: 'text', text: question }]
+    const signals = [AbortSignal.timeout(IMAGE_CHECK_TIMEOUT_MS), ...request.signal === undefined ? [] : [request.signal]]
+    try {
+      const response = await modelFetch(url, {
+        method: 'POST', headers, signal: AbortSignal.any(signals),
+        body: JSON.stringify(responses ? { model, max_output_tokens: 16, input: [{ role: 'user', content: [
+          { type: 'input_image', image_url: `data:image/png;base64,${RED_PNG}`, detail: 'low' },
+          { type: 'input_text', text: question },
+        ] }] } : { model, max_tokens: 16, messages: [{ role: 'user', content }] }),
+      })
+      if ([400, 415, 422].includes(response.status)) {
+        const reason = await readBounded(response, url)
+        return /image|vision|multimodal|图片|图像/iu.test(reason) ? { id: model, inputModalities: ['text'] } : undefined
+      }
+      if (!response.ok) {
+        await response.body?.cancel()
+        return undefined
+      }
+      const body = JSON.parse(await readBounded(response, url)) as Record<string, unknown>
+      const choice = (Array.isArray(body['choices']) ? body['choices'][0] : undefined) as { message?: { content?: unknown } } | undefined
+      const output = responses && Array.isArray(body['output']) ? body['output'].find(item => item?.type === 'message')?.content : body['content']
+      const reply = anthropic || responses
+        ? Array.isArray(output) && output.find(part => part?.type === 'text' || part?.type === 'output_text')?.text
+        : choice?.message?.content
+      if (typeof reply !== 'string' || !reply.trim()) return undefined
+      return { id: model, inputModalities: /\bred\b|红/iu.test(reply) ? ['text', 'image'] : ['text'] }
+    } catch (_unsettled: unknown) {
+      // A timeout, a dropped connection or an unreadable reply settles nothing; the toggle stays as it was.
+      if (request.signal?.aborted) throw new LlmError('model discovery aborted by caller', 'ABORTED')
+      return undefined
+    }
+  }
+  const settled: LlmDiscoveredModel[] = []
+  const queue = [...new Set(ids)]
+  const worker = async (): Promise<void> => {
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      const answer = await check(id)
+      if (answer !== undefined) settled.push(answer)
+    }
+  }
+  await Promise.all(Array.from({ length: IMAGE_CHECK_CONCURRENCY }, worker))
+  return settled
 }

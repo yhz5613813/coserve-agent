@@ -209,6 +209,14 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.inject('sidebar.settings', () => {
       const shellHandle = createSettingsShellStore()
       const shellInstance = shellHandle.create()
+      const offOpen = ctx.on('settings/open-section', id => shellInstance.actions.openSection(id))
+      let previous: string | undefined
+      const offSection = shellInstance.subscribe(() => {
+        const active = shellInstance.getSnapshot().activeId
+        const left = previous
+        previous = active
+        if (left && left !== active) ctx.emit('settings/leave-section', left)
+      })
       const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
       const disposeCommand = ctx.shortcuts.register({
         id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
@@ -245,7 +253,7 @@ export function apply(ctx: ClientContext): void {
         },
         inject: shellInjected,
       }, SettingsRoot)
-      return () => { disposeCommand(); disposeSlot() }
+      return () => { offOpen(); offSection(); disposeCommand(); disposeSlot() }
     }))
 
   ctx.slots.inject('settings.trigger', () =>

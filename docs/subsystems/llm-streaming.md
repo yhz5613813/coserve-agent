@@ -771,6 +771,11 @@ interface LlmModelDiscoveryRequest {
   api?: string
   /** Credential for this interrogation alone; the harness never stores it. */
   apiKey?: string
+  /**
+   * Model ids to check for image input instead of listing the endpoint's models. Each is sent one small image; the
+   * answer lists the ids whose question was settled, with `inputModalities` `['text', 'image']` or `['text']`.
+   */
+  imageCheck?: readonly string[]
 }
 ```
 

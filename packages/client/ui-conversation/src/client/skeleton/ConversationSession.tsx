@@ -83,7 +83,7 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
     if (summary === undefined) break
     chain.unshift({
       id: summary.id,
-      displayTitle: summary.displayTitle,
+      displayTitle: /^<cad-(part|reference)>\{/.test(summary.displayTitle) ? summary.cwd?.split(/[\\/]/).pop() || 'CAD' : summary.displayTitle,
       subagent: summary.origin === 'subagent',
     })
     if (summary.origin !== 'subagent') break
@@ -106,7 +106,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
  * @returns Session navigation controls, with title and tabs after conversation starts.
  */
 export function ConversationSessionHeader({
-  sessionId, hideChrome, useSessions, useConversationViews, useStore,
+  sessionId, hideChrome, newSession, useSessions, useConversationViews, useStore,
   renderSlot, renderFactorySlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
 }: ConversationSessionHeaderProps) {
   const { getTriggerProps } = useContextMenu()
@@ -208,6 +208,7 @@ export function ConversationSessionHeader({
             </div>
             <div className={css.headerUtilities}>
               {renderSlot('conversation.session.header.utilities', {})}
+              {newSession}
               {renderFactorySlot('contextMenu.button', {
                 target: { kind: 'sessionHeader', value: { sessionId } },
                 label: t('header.more'), className: css.headerMenuButton, size: 'sm',
@@ -215,6 +216,7 @@ export function ConversationSessionHeader({
             </div>
           </>
         )}
+        {hideChrome && newSession}
         <div className={css.headerCorner} data-conversation-header-corner="">
           {renderSlot('conversation.session.header.corner', {})}
         </div>

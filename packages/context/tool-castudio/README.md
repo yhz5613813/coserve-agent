@@ -9,6 +9,12 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+Read `cad_part relations` before registering offsets. Submit the returned `version`, named `anchors` and signed `offsets` (B minus A in mm), including evidence and tolerance sources. Each update replaces the corresponding STEP or assembly set. Supply `changeReason` for changed or omitted offsets. The harness checks registered constraints on candidate publication or assembly save in that session. STEP rays measure the first surface hit. Assembly points are supplied local coordinates, not inferred features.
+
+Use `cad_part files` to identify the Python entry. Build from its exact saved source or supply a new root filename and candidate when no entry exists. For multiple STEPs select the relative `primaryModel` path before publication. The generated castudio skill lists scoped notebook, simulation and assembly actions. External overwrite conflicts require user review.
+
+For a selected part, `cad_part features` reads the published Python annotations. `inspect` reads a workspace STEP or a build artifact selected by `run`. Poll with `inspection` and the inspection id. Use the returned SHA-256 for follow-up face checks. Face numbers apply only to those bytes.
+
 `dsh-tool-castudio` gives the agent a `cad_workbench` tool for the CAD workbench the user has open in CAStudio. The tool reads which workbenches are live, inspects the three.js viewport state (model, parts, selection, display options, camera), frames the model, selects parts and CAD faces by id or exact name, toggles part visibility, changes display options and the workspace tab, and saves a real viewport PNG the agent can then view with `read_image`. It talks only to the loopback CAStudio service and changes view state; the only file produced is the snapshot PNG the service itself writes.
 
 ## Table of Contents
@@ -47,16 +53,18 @@ Every field is optional; the plugin resolves the service origin from `url`, then
 |---|---|---|
 | `url` | env `COSERVE_CASTUDIO_URL`, then `http://127.0.0.1:4317` | CAStudio service origin; only http(s) origins load |
 | `stateTimeoutMs` | `3000` | Timeout for the workbench list and per-project state reads |
-| `commandTimeoutMs` | `12000` | Timeout for one viewport command; above the service's own 10-second answer window |
+| `commandTimeoutMs` | `12000` | Command timeout. When omitted, optimization start and delivery creation allow 330000 ms for geometry checks and archive compression. |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-castudio) is the exhaustive source for the accepted fields.
 
 ### What each call does
 
-One tool, `cad_workbench`, with an `action` discriminator:
+`cad_part` reads each mentioned part with `action: reference` and its `partId` in `reference`. Supply a published `stepPath` to measure the frozen STEP. Use `assembly` to read the selected target and pass its `etag` to `save_assembly` with the complete document. New instances require the mentioned slug, stable ID, revision and a published path. Use `assembly_history` to list target snapshots and `restore_assembly` with `restoreRevision` and the current `etag` to restore only the assembly.
 
-- `state` reads the workbench's live viewport state: workspace tab, model file or demonstration geometry with load status, up to 200 parts with id/name/visibility, selection, display options, and camera.
-- `snapshot` asks the service to render the viewport to a PNG under the project's `artifacts/viewport/` directory (the service keeps the newest 10) and returns its paths, dimensions, and byte count; the rendered result tells the model to open the absolute path with `read_image`.
+`cad_workbench` accepts these actions:
+
+- `state` reads the workbench's live viewport state: workspace tab, model file or demonstration geometry with load status, up to 200 parts with id/name/visibility, selection, display options, and camera. The model-facing text lists each part on its own line (`"name" (id …)`, marked `[hidden]` when hidden, with an `…and N more` line past 200) so the model can name one for `select`, `select_face`, or `visible`; the other actions answer with the part count only.
+- `snapshot` asks the service to render the viewport to a PNG under the project's `artifacts/viewport/` directory (the service keeps the newest 10) and returns its paths, dimensions, and byte count; the rendered result tells the model to open the absolute path with the `Read` tool.
 - `fit` frames the model from `iso`, `top`, `front`, or `right`.
 - `select` picks a part by id or exact name; `select_face` picks one CAD face on a part; `visible` shows or hides a part.
 - `options` merges any subset of `edges`, `grid`, `ortho`, `section` (0–100), `explode` (0–180), and `mode` (`component`/`face`).
@@ -140,7 +148,7 @@ Prefix-stable while the definition and visibility are unchanged. Plugin lifecycl
 
 #### What the model sees
 
-Each call renders one text result headed `CAD workbench "<name>" (id <id>), part "<part name>" (<slug>)`. `state` returns the tab, model subject and load status, mesh totals with a 200-row listing cap, selection, display options, and camera; command actions return `… applied.` plus the same state block when the service reports one; `snapshot` returns the absolute PNG path, dimensions, byte count, and an instruction to open it with `read_image`. Failures render as `Error: cad_workbench: …` with correction guidance (open the workbench tab, pass `project`, use a part id).
+Each call renders one text result headed `CAD workbench "<name>" (id <id>), part "<part name>" (<slug>)`. `state` returns the tab, model subject and load status, mesh totals with a 200-row listing cap, selection, display options, and camera; command actions return `… applied.` plus the same state block when the service reports one; `snapshot` returns the absolute PNG path, dimensions, byte count, and an instruction to open it with the `Read` tool. Failures render as `Error: cad_workbench: …` with correction guidance (open the workbench tab, pass `project`, use a part id).
 
 #### Token effect
 
@@ -161,7 +169,7 @@ These limits define when the tool is a poor fit. They are current package constr
 - **Commands are view-state only** — the whitelist cannot edit geometry, run builds, or touch project files; the per-project HTTP API remains the surface for parametric work.
 - **Part resolution is exact** — ids or exact names only; substring or fuzzy matching is deliberately absent so ambiguous CAD names fail loudly instead of picking wrong.
 - **Single command in flight per call** — each invocation issues its requests sequentially and the tool declares no concurrency safety, so overlapping `cad_workbench` calls are not parallelized by the executor.
-- **No image attachment** — `snapshot` returns a path the model must open through `read_image`; the tool does not inline image content.
+- **No image attachment** — `snapshot` returns a path the model must open through the `Read` tool; the tool does not inline image content.
 
 <a id="dev-note"></a>
 ### Dev Note

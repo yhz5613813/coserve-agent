@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { caStudioApiUrl, caStudioOrigin, caStudioProjectId, consumeCAStudioEvents, requestCAStudio } from '../src/castudio-transport.ts'
+import { gzipSync } from 'node:zlib'
+import { caStudioApiUrl, caStudioOrigin, caStudioProjectId, consumeCAStudioEvents, forwardCAStudioFrame, requestCAStudio } from '../src/castudio-transport.ts'
 import type { CAStudioEvent } from '../src/castudio-protocol.ts'
 
 const servers: Server[] = []
@@ -12,6 +13,71 @@ afterEach(async () => {
 })
 
 describe('CAStudio local transport', () => {
+  it('keeps the frame on the studio authority and rejects foreign origins before forwarding', async () => {
+    for (const request of [
+      new Request('coserve-cad://foreign/api/projects'),
+      new Request('coserve-cad://studio//foreign/api/projects'),
+      new Request('coserve-cad://studio/api/projects', { headers: { origin: 'https://other.example' } }),
+    ]) {
+      expect((await forwardCAStudioFrame('http://127.0.0.1:1', request)).status).toBe(403)
+    }
+  })
+
+  it('passes decoded resources and bodyless responses to Chromium without stale headers', async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/204' || req.url === '/304') return res.writeHead(Number(req.url.slice(1))).end()
+      const data = gzipSync('workbench')
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': data.length, 'set-cookie': 'private=1' })
+      res.end(data)
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test port')
+    const frame = (path: string) => forwardCAStudioFrame(`http://127.0.0.1:${address.port}`, new Request('coserve-cad://studio/' + path))
+    const asset = await frame('app.js')
+    expect(await asset.text()).toBe('workbench')
+    for (const key of ['content-encoding', 'content-length', 'set-cookie']) expect(asset.headers.has(key)).toBe(false)
+    for (const status of [204, 304]) {
+      const response = await frame(String(status))
+      expect(response.status).toBe(status)
+      expect(response.body).toBeNull()
+    }
+  })
+
+  it('forwards frame uploads, preserves event cursors and cancels live streams', async () => {
+    const closed = Promise.withResolvers<void>()
+    const server = createServer(async (req, res) => {
+      if (req.url === '/api/events') {
+        res.on('close', closed.resolve)
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${req.headers['last-event-id']}\n\n`)
+        return
+      }
+      const parts: Buffer[] = []
+      for await (const part of req) parts.push(Buffer.from(part))
+      res.end(JSON.stringify([req.method, req.url, req.headers.origin, req.headers.cookie, Buffer.concat(parts).toString()]))
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Missing test port')
+    const origin = `http://127.0.0.1:${address.port}`
+    const frame = 'coserve-cad://studio'
+    const upload = await forwardCAStudioFrame(origin, new Request(frame + '/api/files?id=42', {
+      method: 'POST', body: '图纸', headers: { origin: frame, cookie: 'private=1' },
+    }))
+    expect(await upload.json()).toEqual(['POST', '/api/files?id=42', origin, null, '图纸'])
+    const controller = new AbortController()
+    const events = await forwardCAStudioFrame(origin, new Request(frame + '/api/events', {
+      signal: controller.signal, headers: { 'last-event-id': '42' },
+    }))
+    const reader = events.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: 42\n\n')
+    controller.abort()
+    await closed.promise
+  })
+
   it('keeps renderer API paths on the configured loopback service', () => {
     const origin = caStudioOrigin('http://127.0.0.1:4317')
     expect(caStudioApiUrl(origin, '/api/projects/p/file?path=model.py').href).toBe(`${origin}/api/projects/p/file?path=model.py`)
@@ -32,6 +98,10 @@ describe('CAStudio local transport', () => {
       for await (const part of request) parts.push(Buffer.from(part))
       requests.push(`${request.method} ${request.url} ${Buffer.concat(parts).toString()}`)
       response.setHeader('content-type', 'application/json')
+      if (request.url === '/api/unavailable') {
+        response.writeHead(503).end('offline')
+        return
+      }
       if (request.url === '/api/projects/p/prompt') {
         response.statusCode = 409
         response.end(JSON.stringify({ error: '项目正在执行' }))
@@ -45,6 +115,7 @@ describe('CAStudio local transport', () => {
     await expect(requestCAStudio(origin, '/api/settings', 'PUT', { model: 'test' })).resolves.toEqual({ ok: true })
     await expect(requestCAStudio(origin, '/api/projects/p/prompt', 'POST', { text: '设计支架' })).rejects.toThrow('409: 项目正在执行')
     expect(requests).toEqual(['PUT /api/settings {"model":"test"}', 'POST /api/projects/p/prompt {"text":"设计支架"}'])
+    await expect(requestCAStudio(origin, '/api/unavailable')).rejects.toThrow('CAStudio HTTP 503')
   })
 
   it('decodes partial UTF-8 SSE frames in order and ignores heartbeats', async () => {

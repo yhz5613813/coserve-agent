@@ -6,8 +6,8 @@ import { runProcess } from './process.js';
 import type { Express } from 'express';
 /** Only `solid_static` runs are produced; records without `analysis` or with the legacy shell type are listed but their results are no longer supported. */
 type Run = { id:string; state:string; createdAt:string; analysis?:string; source:string; sourceHash:string; material?:{E_MPa:number;nu:number}; log:string; output?:string; error?:string; summary?:any; progress?:any };
-/** `finished(id)` runs after a run of project `id` has recorded its final state. */
-export function structuralRoutes(app:Express,store:Store,finished:(id:string)=>void=()=>{}) {
+/** `changed(id)` runs when a run of project `id` starts and after it has recorded its final state. */
+export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>void=()=>{}) {
   const active=new Map<string,{abort:AbortController;done:Promise<void>}>();
   let preparing=false;
   const root=(id:string)=>path.join(store.workspace(id),'structural');
@@ -107,9 +107,9 @@ export function structuralRoutes(app:Express,store:Store,finished:(id:string)=>v
           if(!manifest||manifest.source_sha256!==r.sourceHash)throw Error('结果与源模型不匹配');
           r.summary=manifest.summary;r.state='succeeded';
         }catch(e){r.state=abort.signal.aborted?'cancelled':'failed';r.error=(e as Error).message;}
-        finally{await jsonWrite(path.join(folder,'run.json'),r);active.delete(rid);release();finished(id);}
+        finally{await jsonWrite(path.join(folder,'run.json'),r);active.delete(rid);release();changed(id);}
       });
-      active.set(rid,{abort,done});handedOff=true;res.status(202).json(r);
+      active.set(rid,{abort,done});handedOff=true;changed(id);res.status(202).json(r);
     }finally{if(!handedOff)release();}
     }finally{preparing=false;}
   });

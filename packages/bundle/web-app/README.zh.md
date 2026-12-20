@@ -61,6 +61,8 @@ dsh --profile web --no-open --port 8080
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-web-app)列出了本运行时插件接受的字段及其 JSDoc。随发行版交付的组合插入 `schedule` 服务行与 `ui-schedule` 任务页面行，时钟读数与四个提醒工具则属于 `standard`、`cordis` 与 `ptc` 三个 preset。这三个 preset 的 `tool-subagent` 与 `tool-subagent-fork` 两行都 deny 这四个工具，因此被委派子 agent 的作用域不会列出它们。
 
+回合在 DSH agent 循环中运行，使用设置 > 模型中配置的 DSH 模型提供商。插件与 skill 使用 DSH 的插件页面和技能目录；技能页面（`ui-skill-manager`）及其 `skill-manager` Host 行已停用，设置中的插件列表（`ui-settings-plugins`、`ui-settings-plugin-inventory`）也已停用。该组合还停用了 `entry-customization`，因此侧栏、会话视图标签和右侧栏不再渲染“更多”菜单，并把 `locale` 行设为 `preference: zh`，使 profile 在设置中选择语言之前以中文打开。
+
 <a id="public-deployments"></a>
 ### 监听、信任与公开部署
 

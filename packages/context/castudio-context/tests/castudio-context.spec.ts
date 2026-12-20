@@ -70,6 +70,15 @@ class FakeCastudio {
         res.writeHead(404).end()
         return
       }
+      if (req.url === '/api/projects/project-a/target?client=unbound') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end('null')
+        return
+      }
+      if (req.url === '/api/projects/project-a/target?client=bound') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ id: 'project-a--arm', partId: 'stable', slug: 'arm', name: 'PLATE', revision: 'r7', dirty: false }))
+        return
+      }
       if (req.url === '/api/dsh/projects') {
         this.projectsRequests += 1
         res.writeHead(this.status, { 'content-type': 'application/json' })
@@ -140,10 +149,10 @@ function sessionAgent(session: Session, id = 'agent'): Agent {
   return agent
 }
 
-function openMessageTurn(session: Session, turn: number): void {
+function openMessageTurn(session: Session, turn: number, text = `turn ${turn}`): void {
   session.append('turn/start', { turn })
   session.append('user/message', createUserMessage({
-    content: [{ type: 'text', text: `turn ${turn}` }],
+    content: [{ type: 'text', text }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
 }
@@ -185,6 +194,102 @@ afterEach(async () => {
 })
 
 describe('castudio-context injection', () => {
+  it('steers a stalled repair once, without overriding cancellation', async () => {
+    const { ctx } = await mount()
+    const session = Session.create(SessionId('repair'))
+    const agent = sessionAgent(session)
+    const steer = vi.spyOn(agent,'steer')
+    castudioContext.cadScopes.set(session, { project:'p', target:{id:'p',partId:'part',slug:'a',name:'A',revision:'v',dirty:false},repairPrompt:'修正孔径' })
+    const stop = (signal: AbortSignal) => agentEvents(ctx,agent).serial('agent/turn-stopping',{turn:1,signal})
+    await stop(AbortSignal.abort())
+    expect(steer).not.toHaveBeenCalled()
+    await stop(SIGNAL)
+    await stop(SIGNAL)
+    expect(steer).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(steer.mock.calls)).toContain('修正孔径')
+  })
+  it('checks queued and steered instructions before the agent commits them', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    const agent = sessionAgent(session)
+    session.append('turn/start', {turn:1})
+    const send = async (step:number,text:string) => {
+      const messages = [createUserMessage({content:[{type:'text',text}],source:{kind:'user'}})]
+      const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
+        {modelSelection:{provider:'mock',model:'mock'},messages,turn:1,step,signal:SIGNAL},
+        async () => ({kind:'enter' as const,messages}))
+      if (decision.kind==='enter') for(const message of decision.messages)
+        session.append('user/message',message,{surfaceOp:'append'})
+      return castudioContext.cadScopes.get(session)
+    }
+    const review = '【约束建模 · 先分析】本轮只读。等待用户明确确认。'
+    const confirm = '已确认的建模要求（仅以下条目，附图作为参考）：\n• 孔径 12 mm\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
+    expect((await send(1,review))?.reviewing).toBe(true)
+    expect(await send(2,confirm)).toMatchObject({reviewing:false,confirmed:['孔径 12 mm']})
+    expect((await send(3,review))?.reviewing).toBe(true)
+    expect((await send(4,'可以'))?.reviewing).toBe(true)
+    expect((await send(5,confirm))?.reviewing).toBe(true)
+    await send(6,review)
+    expect(await send(7,'确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'))
+      .toMatchObject({reviewing:false,confirmed:[],withdrawn:['孔径 12 mm']})
+  })
+  it('offers independent creation for unpublished references while respecting review and stale pins', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('unbound')
+    const read = async (text: string) => {
+      const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+      openMessageTurn(session, 1, text)
+      await fire(ctx, sessionAgent(session), 1, 1)
+      return castudioContext.cadScopes.get(session)
+    }
+    const pin = { projectId: 'project-a', sessionId: id, partId: 'id', part: 'ref', revision: null }
+    const request = '<cad-reference>' + JSON.stringify(pin) + '</cad-reference>按图建模'
+    expect(await read(request)).toMatchObject({ target: null, canCreate: true, reviewing: false })
+    expect(await read(request + '【约束建模 · 先分析】只读。等待用户明确确认。'))
+      .toMatchObject({ canCreate: true, reviewing: true, creationAnalysisId: expect.any(String) })
+    expect((await read(request + '<cad-part>{}</cad-part>'))?.canCreate).toBe(false)
+    expect((await read(request + '<cad-reference>'))?.canCreate).toBe(false)
+  })
+  it('keeps multiple references separate from the write target and rejects foreign pins', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const pins = ['hub', 'shaft'].map(part => ({ part, partId: part, revision: 'v1' }))
+    for (const projectId of ['project-a', 'other']) {
+      const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+      openMessageTurn(session, 1, pins.map(pin => '<cad-reference>' + JSON.stringify({ ...pin, sessionId: id, projectId }) + '</cad-reference>').join(' '))
+      await fire(ctx, sessionAgent(session), 1, 1)
+      const scope = castudioContext.cadScopes.get(session)
+      expect(scope?.references).toEqual(projectId === 'project-a' ? pins : [])
+      expect(scope?.target?.partId).toBe(projectId === 'project-a' ? 'stable' : undefined)
+    }
+  })
+  it('limits a CAD session to the workspace and selected revision, excluding other clients', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    openMessageTurn(session, 1, '说明安装方向\n【约束建模 · 先分析】本轮只读。等待用户明确确认。')
+    await fire(ctx, sessionAgent(session), 1, 1)
+    expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(true)
+    expect(contextTexts(session)[0]).toContain('"revision":"r7"')
+    for (const rule of ['每孔移动多少', '剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性', '忽略参考图内所有数字', '缺公差不判通过', '不要主动附加软件格式或原生特征树免责声明',
+      '数值约束和参考约束都须用户明确确认，二者均可选', '不为参考关系索要精确尺寸',
+      '禁止用候选模型反填', 'annotation', '全部进出深度 depths', 'normal_angle', '不外推全曲面'])
+      expect(contextTexts(session)[0]).toContain(rule)
+    expect(contextTexts(session)[0]).not.toContain('Bracket')
+  })
   it('injects the CAStudio project list on the first step of a turn', async () => {
     const fake = await fakeCastudio()
     const { ctx } = await mount({ url: fake.url })
@@ -200,12 +305,12 @@ describe('castudio-context injection', () => {
       + 'A local CAStudio CAD service is running at ' + fake.url + '. '
       + 'It manages these CAD projects:\n'
       + '- "Enclosure" — id project-a, workspace D:\\studio\\projects\\project-a\\workspace; '
-      + 'CAD skill guide: D:\\studio\\projects\\project-a\\workspace\\.agents\\skills\\castudio\\SKILL.md\n'
+      + 'CAD skill guide: D:\\studio\\projects\\project-a\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
       + '- "Bracket" — id project-b, workspace D:\\studio\\projects\\project-b\\workspace; '
-      + 'CAD skill guide: D:\\studio\\projects\\project-b\\workspace\\.agents\\skills\\castudio\\SKILL.md\n'
+      + 'CAD skill guide: D:\\studio\\projects\\project-b\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
       + `Each project exposes a HTTP API at ${fake.url}/api/projects/<id> for parametric editing, builds, `
       + 'measurements, and structural and thermal simulation; project files live in the workspace path. '
-      + 'A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, '
+      + 'A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, '
       + 'structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project '
       + 'before CAD work. '
       + "Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint."
@@ -329,7 +434,7 @@ describe('castudio-context injection', () => {
 
     await fire(ctx, sessionAgent(session), 1, 1)
 
-    expect(contextTexts(session)[0]).toContain('CAD skill guide: /Users/me/.coserve/castudio/projects/project-b/workspace/.agents/skills/castudio/SKILL.md\n')
+    expect(contextTexts(session)[0]).toContain('CAD skill guide: /Users/me/.coserve/castudio/projects/project-b/workspace/.coserve/skills/castudio/SKILL.md\n')
   })
 
   it('reports a reachable service with no projects', async () => {
@@ -366,8 +471,10 @@ describe('castudio-context injection', () => {
     const bracket = text!.indexOf('"Bracket" — id project-b')
     expect(enclosure).toBeGreaterThan(-1)
     expect(bracket).toBeGreaterThan(enclosure)
-    expect(text).toContain('tab: model preview')
+    expect(text).toContain('"Enclosure" — id project-a, tab: model preview')
     expect(text).toContain('tab: parametric modeling')
+    // The reading lists only this session's own workbenches, so the page's instance id tells the model nothing.
+    expect(text).not.toContain('instance')
     expect(text).toContain('Model: demonstration geometry — loaded')
     expect(text).toContain('Meshes: 2 total, 1 hidden')
     expect(text).not.toContain('Parts:')

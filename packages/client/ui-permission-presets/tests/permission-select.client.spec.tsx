@@ -35,6 +35,7 @@ function setup(options: {
   catalog?: PermissionCatalog | null
   locked?: boolean
   select?: (preset: string) => Promise<boolean>
+  inputModes?: PermissionSelectProps['inputModes']
 } = {}) {
   const selection = createSnapshotStore<{ value: PermissionSelection | undefined }>({
     value: 'selection' in options ? options.selection : { currentValue: 'workspace-write' },
@@ -49,6 +50,7 @@ function setup(options: {
     locked: options.locked ?? false,
     useProjection,
     usePermissionCatalog: bindSnapshotSelector(catalog),
+    inputModes: options.inputModes ?? (() => undefined),
     select,
     t,
   } as unknown as PermissionSelectProps
@@ -61,6 +63,19 @@ function trigger(): HTMLButtonElement {
 }
 
 describe('PermissionSelect', () => {
+  it('keeps the mode choice separate from permission changes', () => {
+    const change = vi.fn()
+    const { select } = setup({ inputModes: () => ({
+      title: '模式', current: 'cad:constraints', select: change,
+      options: [{ id: 'cad:normal', label: '普通模式' }, { id: 'cad:constraints', label: '约束建模模式' }],
+    }) })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole('menuitem', { name: '普通模式' }))
+    expect(change).toHaveBeenCalledWith('cad:normal')
+    expect(select).not.toHaveBeenCalled()
+    expect(trigger().textContent).toBe('工作区内修改')
+  })
+
   it('renders only when both the Session selection and process catalog exist', () => {
     const missingSelection = setup({ selection: undefined })
     expect(missingSelection.view.container.innerHTML).toBe('')

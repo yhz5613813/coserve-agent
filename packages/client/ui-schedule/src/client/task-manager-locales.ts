@@ -220,7 +220,7 @@ export const zh: Record<TaskManagerKey, string> = {
   'list.loading': '正在加载任务…',
   'list.error': '无法加载任务',
   'list.retry': '重试',
-  'list.empty': '还没有自动化任务，在会话中创建的任务会显示在这里',
+  'list.empty': '在对话中创建的任务会显示在这里',
   'list.emptyActive': '没有已开启的自动化任务',
   'list.emptyPaused': '没有已暂停的自动化任务',
   'list.emptyInactive': '没有已结束的自动化任务',

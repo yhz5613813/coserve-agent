@@ -501,3 +501,28 @@ describe('real hot reload', () => {
     expect(await ctx.credentials.resolve(KEY)).toEqual({ value: 'self-written', source: 'file' })
   })
 })
+
+it('reads the replaced key on a cold start and only describes a masked hint', async () => {
+  const path = join(await tempDir(), '.credentials.yaml')
+  const ref = credentialRef('TEST_API_KEY')
+  const ctx = await boot({ path, watch: false })
+  await ctx.credentials.set(ref, 'old-test-value')
+  const key = 'sk-test-placeholder-for-restart-1234'
+  await ctx.credentials.set(ref, key)
+  const next = await boot({ path, watch: false })
+  expect((await next.credentials.resolve(ref))?.value).toBe(key)
+  expect(await next.credentials.describe(ref)).toEqual({
+    configured: true, source: 'file', writable: true, maskedKey: 'sk-te••••••••1234',
+  })
+})
+
+it('masks printable keys including shorter and legacy references, and hides short secrets', async () => {
+  const ctx = await boot({ path: join(await tempDir(), '.credentials.yaml'), watch: false })
+  const ref = credentialRef('DEEPSEEK_API_KEY')
+  await ctx.credentials.set(ref, 'sk-as0123456789+/=nt')
+  expect((await ctx.credentials.describe(ref)).maskedKey).toBe('sk-as••••••••nt')
+  await ctx.credentials.set(KEY, 'sk-as0123456789+/=123456zz==')
+  expect((await ctx.credentials.describe(KEY)).maskedKey).toBe('sk-as••••••••zz==')
+  await ctx.credentials.set(ref, 'short')
+  expect((await ctx.credentials.describe(ref)).maskedKey).toBeUndefined()
+})

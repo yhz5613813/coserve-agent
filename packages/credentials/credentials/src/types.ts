@@ -65,6 +65,8 @@ export type CredentialRecord = ApiKeyRecord | GrantRecord
  * lets the whole read half cross the Remote wire.
  */
 export interface CredentialInfo {
+  /** Short display-only hint for sufficiently long file-backed API keys. */
+  maskedKey?: string
   /** Whether resolving the reference would currently return a value. */
   configured: boolean
   /** Source layer currently supplying the value; absent while unconfigured. */

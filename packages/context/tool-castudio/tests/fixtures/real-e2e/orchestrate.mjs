@@ -164,7 +164,7 @@ try {
   check('select-by-name resolved to part', selectText.includes(pick.name), selectText.split('\n').slice(0, 3).join(' | '));
   const snapshotText = resultText(calls[3]?.data.callId);
   const snapRel = /artifacts\/viewport\/[^\s"']+\.png/.exec(snapshotText)?.[0];
-  check('snapshot result has workspace path + read_image hint', !!snapRel && snapshotText.includes('read_image'), snapRel ?? snapshotText.slice(0, 120));
+  check('snapshot result has workspace path + Read tool hint', !!snapRel && snapshotText.includes('Read tool'), snapRel ?? snapshotText.slice(0, 120));
 
   // Injected workbench summaries (model-visible durable context).
   const contexts = events.filter(e => e.type === 'user/message' && e.data?.source?.kind === 'castudio-context');

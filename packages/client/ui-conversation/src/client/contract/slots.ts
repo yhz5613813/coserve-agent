@@ -242,6 +242,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       owner: {
         /** Parent-owned visibility shared with the header container styling. */
         hideChrome: boolean
+        newSession?: ReactNode
       }
     }
     /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
@@ -298,6 +299,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'conversation.hero.agentPreset': { kind: 'single'; scope: 'session-maybe'; owner: HeroAgentPresetOwnerProps }
     /** Compact options right-aligned in the New Session row after the workspace and preset controls; rendered only with a Session. */
     'conversation.hero.options': { kind: 'list'; scope: 'session' }
+    /** Buttons in a centered row under the blank Session's composer, such as openings for a first request; rendered only with a Session. */
+    'conversation.hero.suggestions': { kind: 'list'; scope: 'session' }
     /**
      * Full-width entries above the composer card; fixed overlays must portal to the document body
      * because the docked composer contains them.
@@ -377,6 +380,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         'conversation.hero.workspace': { kind: 'single'; scope: 'root' }
         'conversation.hero.agentPreset': { kind: 'single'; scope: 'session-maybe' }
         'conversation.hero.options': { kind: 'list'; scope: 'session' }
+        'conversation.hero.suggestions': { kind: 'list'; scope: 'session' }
       }
       inject: ConversationInjected
       locale: 'conversation'
@@ -449,6 +453,8 @@ export interface ConversationHeaderLineageOwnerProps {
 export interface InputZone {
   readonly session: SessionSnapshot
   readonly input: InputState
+  /** Compact dock controls can share the workspace row on the new conversation page. */
+  readonly workspaceActions?: HTMLElement | null
 }
 
 /** Conversation View entries obtain their data from registered standard hooks. */
@@ -689,7 +695,7 @@ export type ConversationSessionSlotProps =
 /** Full props of the resident navigation header. */
 export type ConversationHeaderProps =
   PropsRuntime<'conversation.header'>
-  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header'>
+  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header' | 'shell.newSession'>
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps =

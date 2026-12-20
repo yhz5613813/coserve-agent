@@ -1,8 +1,41 @@
 /** HTTP and SSE transport to the separately owned, loopback-only CAStudio process. */
 import { createParser } from 'eventsource-parser'
-import type { CAStudioEvent } from './castudio-protocol.ts'
+import { desktopResponseHeaders, fetchLoopback } from './web-document.ts'
+import { CASTUDIO_SCHEME, type CAStudioEvent } from './castudio-protocol.ts'
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+/**
+ * Forward a workbench resource, upload or event stream to the service without resolving a renderer path as a URL.
+ * @param origin - Validated local service origin.
+ * @param request - Electron custom protocol request.
+ * @param editor - Main-process bridge for the parametric editor's WebSocket.
+ * @returns The streaming service response or a rejection for foreign frames.
+ */
+export async function forwardCAStudioFrame(
+  origin: string, request: Request, editor?: (request: Request, path: string) => Promise<Response>,
+): Promise<Response> {
+  const source = new URL(request.url)
+  const referent = request.headers.get('origin')
+  if (source.protocol !== `${CASTUDIO_SCHEME}:` || source.host !== 'studio' || source.username || source.password
+    || source.pathname.startsWith('//') || source.pathname.includes('\\')
+    || (referent !== null && referent !== `${CASTUDIO_SCHEME}://studio`)) {
+    return new Response(null, { status: 403 })
+  }
+  if (editor && request.headers.has('x-cad-editor')) return editor(request, source.pathname)
+  const target = new URL(origin)
+  target.pathname = source.pathname
+  target.search = source.search
+  const headers = new Headers(request.headers)
+  for (const key of ['host', 'cookie', 'referer', 'proxy-authorization', 'connection', 'transfer-encoding']) headers.delete(key)
+  if (referent !== null) headers.set('origin', origin)
+  const init = {
+    method: request.method, headers, body: request.body, duplex: 'half' as const,
+    signal: request.signal, redirect: 'error' as const,
+  }
+  const response = await fetchLoopback(target, init)
+  return new Response(response.body, { status: response.status, headers: desktopResponseHeaders(response) })
+}
 
 /**
  * Validate the locally configured service address before any request. The desktop and the service manager both use
@@ -54,12 +87,19 @@ export function caStudioProjectId(value: unknown): string {
 export async function requestCAStudio(origin: string, path: unknown, method: unknown = 'GET', body?: unknown): Promise<unknown> {
   const url = caStudioApiUrl(origin, path)
   if (typeof method !== 'string' || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Invalid CAStudio method')
-  const response = await fetch(url, {
+  const response = await fetchLoopback(url, {
     method, redirect: 'error', signal: AbortSignal.timeout(30_000),
     ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   })
   const text = await response.text()
-  const value: unknown = response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : text
+  let value: unknown = text
+  if (text && response.headers.get('content-type')?.includes('application/json')) {
+    try { value = JSON.parse(text) }
+    catch (error) {
+      if (response.ok) throw error
+      throw new Error(`CAStudio HTTP ${response.status}: invalid JSON response`, { cause: error })
+    }
+  }
   if (!response.ok) {
     const detail = typeof value === 'object' && value !== null && 'error' in value && typeof value.error === 'string'
       ? `: ${value.error.slice(0, 500)}` : ''

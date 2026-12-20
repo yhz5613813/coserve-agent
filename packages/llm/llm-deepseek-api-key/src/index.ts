@@ -74,6 +74,19 @@ export function apply(ctx: Context, config: Config): void {
     }
     return { ...connection, models: catalog.resolution, offered: catalog.offered, refusals: catalog.refusals, badges: catalog.badges }
   }
+  // Never send a draft to an inferred third-party host or reuse a cached listing.
+  ctx.llm.registerModelDiscovery(ctx.fiber.entry?.options.id ?? name, async (request, signal) => {
+    const connection = options()
+    const base = request.baseURL ?? connection.baseURL
+    if (request.provider !== PROVIDER || !request.apiKey || new URL(base).origin !== 'https://api.deepseek.com') {
+      throw new LlmError('Official key check unavailable', 'INVALID_DISCOVERY')
+    }
+    const timeout = AbortSignal.timeout(5000)
+    const listing = await requestModelListing('https://api.deepseek.com/models', { 'x-api-key': request.apiKey },
+      signal ? AbortSignal.any([signal, timeout]) : timeout)
+    const { offered } = connectionOf(connection, connection.listing ? { authenticated: true, listing } : undefined)
+    return offered.map(({ id }) => ({ id }))
+  })
   ctx.llm.registerConfigurableProviders([
     { provider: PROVIDER, displayName: 'DeepSeek', settingsNs: ctx.fiber.entry?.options.id ?? name, settingsPath: [] },
   ])

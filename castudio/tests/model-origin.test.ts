@@ -6,6 +6,11 @@ import { currentModel, modelOrigin, simulationInput } from '../src/components/mo
 const file = (path: string, kind: Artifact['kind'] = 'model'): Artifact => ({ path, name: path.split('/').pop()!, kind, category: 'cad', detail: '', size: 1, modified: 1 });
 
 test('model origin follows the layouts the services write', () => {
+  const part = { primarySource: 'parametric/profile.py', formats: ['rotor.step', 'rotor.scadpkg'] };
+  assert.equal(modelOrigin('rotor.scadpkg', [], part), 'notebook');
+  assert.equal(modelOrigin('rotor.step', [], part), 'notebook');
+  assert.equal(modelOrigin('other.step', [], part), 'other');
+  assert.equal(modelOrigin('rotor.step', [], { ...part, primarySource: 'design.py' }), 'other');
   const paths = ['builds/run-1/studio-build-manifest.json', 'builds/run-1/model.step', 'builds/run-2/model.step'];
   assert.equal(modelOrigin('parametric/exports/rid/blank.step', paths), 'notebook');
   assert.equal(modelOrigin('parametric/exports/rid/cylinder.scadpkg', paths), 'notebook');

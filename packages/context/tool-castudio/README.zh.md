@@ -9,6 +9,12 @@ kind: "package-reference"
 
 ## 概述
 
+先用 `cad_part relations` 读取关系，再提交返回的 `version`、具名 `anchors` 和有向 `offsets`（B 减 A，毫米），附依据和公差来源。每次替换对应的 STEP 或装配关系集，修改或省略已有偏移时需提供 `changeReason`。当前会话通过工具发布候选或保存装配时，系统复测已登记关系。STEP 按射线首次命中表面测量，装配使用给定的局部点坐标。
+
+用 `cad_part files` 查找 Python 入口。已有入口需提供保存的完整源码，无入口时指定根目录文件名和候选源码。多个 STEP 产物需通过 `primaryModel` 指定相对路径。工作区的 castudio 技能列出了参数化、仿真和装配操作。外部文件覆盖冲突需用户确认。
+
+选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。
+
 `dsh-tool-castudio` 为 agent 提供 `cad_workbench` 工具，用于操作用户在 CAStudio 中打开的 CAD 工作台。该工具读取哪些工作台在线，查看三维视口状态（模型、零件、选择、显示选项、相机），框选模型视角，按 id 或精确名称选择零件与 CAD 面，切换零件显隐，修改显示选项与工作区标签，并保存一张真实的视口 PNG，供 agent 再用 `read_image` 查看。它只与回环 CAStudio 服务通信并修改视图状态；唯一可能产生的文件是服务自身写入的快照 PNG。
 
 ## 目录
@@ -47,16 +53,18 @@ kind: "package-reference"
 |---|---|---|
 | `url` | 环境变量 `COSERVE_CASTUDIO_URL`，然后 `http://127.0.0.1:4317` | CAStudio 服务来源；仅接受 http(s) 来源 |
 | `stateTimeoutMs` | `3000` | 工作台列表与逐项目状态读取的超时 |
-| `commandTimeoutMs` | `12000` | 单次视口命令的超时；高于服务自身 10 秒的应答窗口 |
+| `commandTimeoutMs` | `12000` | 单次命令的超时。省略时，启动优化和创建交付包允许 330000 毫秒，用于几何检查和压缩归档。 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-castudio)是已接受字段的完整来源。
 
 ### 每次调用做什么
 
-一个工具 `cad_workbench`，带 `action` 判别字段：
+`cad_part` 用 `action: reference` 读取各个提及的零件，`reference` 填其 `partId`。传入已发布的 `stepPath` 可测量固定修订的 STEP。用 `assembly` 读取当前目标，再将返回的 `etag` 和完整文档交给 `save_assembly`。新增实例需要引用中的零件标识、稳定 ID、修订和已发布路径。用 `assembly_history` 列出目标快照，再用 `restore_assembly` 传入 `restoreRevision` 和当前 `etag`，可单独恢复装配。
 
-- `state` 读取工作台的实时视口状态：工作区标签、模型文件或演示几何体及加载状态、最多 200 个零件（含 id/名称/可见性）、选择、显示选项和相机。
-- `snapshot` 让服务把视口渲染为 PNG，写入项目 `artifacts/viewport/` 目录（服务仅保留最新 10 张），返回路径、尺寸与字节数；渲染结果会提示模型用 `read_image` 打开绝对路径。
+`cad_workbench` 支持以下操作：
+
+- `state` 读取工作台的实时视口状态：工作区标签、模型文件或演示几何体及加载状态、最多 200 个零件（含 id/名称/可见性）、选择、显示选项和相机。面向模型的文本逐行列出每个零件（`"名称" (id …)`，隐藏的标 `[hidden]`，超过 200 个时多一行 `…and N more`），使模型能为 `select`、`select_face`、`visible` 指定零件；其他动作只回报零件数量。
+- `snapshot` 让服务把视口渲染为 PNG，写入项目 `artifacts/viewport/` 目录（服务仅保留最新 10 张），返回路径、尺寸与字节数；渲染结果会提示模型用 `Read` 工具打开绝对路径。
 - `fit` 从 `iso`、`top`、`front` 或 `right` 框选模型。
 - `select` 按 id 或精确名称选择零件；`select_face` 选择零件上的一个 CAD 面；`visible` 显示或隐藏零件。
 - `options` 合并任意子集的 `edges`、`grid`、`ortho`、`section`（0–100）、`explode`（0–180）与 `mode`（`component`/`face`）。
@@ -140,7 +148,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每次调用渲染一条以 `CAD workbench "<名称>" (id <id>), part "<零件名称>" (<slug>)` 开头的文本结果。`state` 返回标签、模型主题与加载状态、网格总数（网格列表上限 200 行）、选择、显示选项和相机；命令类 action 在服务上报状态时返回 `… applied.` 加同一状态块；`snapshot` 返回 PNG 绝对路径、尺寸、字节数，并提示用 `read_image` 打开。失败渲染为 `Error: cad_workbench: …`，并附修正指引（打开工作台标签页、传 `project`、改用零件 id）。
+每次调用渲染一条以 `CAD workbench "<名称>" (id <id>), part "<零件名称>" (<slug>)` 开头的文本结果。`state` 返回标签、模型主题与加载状态、网格总数（网格列表上限 200 行）、选择、显示选项和相机；命令类 action 在服务上报状态时返回 `… applied.` 加同一状态块；`snapshot` 返回 PNG 绝对路径、尺寸、字节数，并提示用 `Read` 工具打开。失败渲染为 `Error: cad_workbench: …`，并附修正指引（打开工作台标签页、传 `project`、改用零件 id）。
 
 #### Token 影响
 
@@ -161,7 +169,7 @@ kind: "package-reference"
 - **命令仅限视图状态**——白名单不能编辑几何体、运行构建或触碰项目文件；参数化工作仍应使用各项目 HTTP API。
 - **零件解析仅支持精确匹配**——只接受 id 或精确名称；刻意不做子串或模糊匹配，让歧义的 CAD 名称显式失败而不是选错。
 - **每次调用单命令串行**——每次调用按顺序发起其请求，且工具未声明并发安全，因此执行器不会并行化重叠的 `cad_workbench` 调用。
-- **不内联图像**——`snapshot` 返回路径，模型须通过 `read_image` 打开；工具本身不内嵌图像内容。
+- **不内联图像**——`snapshot` 返回路径，模型须通过 `Read` 工具打开；工具本身不内嵌图像内容。
 
 <a id="dev-note"></a>
 ### 开发备注

@@ -181,6 +181,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
       className={clsx(css.page, (selected !== undefined || manualOpen) && css.hasDetails)}
       aria-label={t('title')}
       data-testid="task-manager-page"
+      data-task-list-empty={status === 'ready' && !records.length && !search && !selected && !manualOpen ? '' : undefined}
       onKeyDown={(event) => {
         // An Escape that closed a dropdown is already consumed by the Menu's
         // document capture listener. A confirmation's own Escape reaches the
@@ -283,8 +284,8 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
               {selected === undefined && <CatalogFeedback status={status} populated={rows.length > 0} onRetry={onRetry} t={t} />}
               {status === 'ready' && rows.length === 0 && <div className={css.empty} role="status">
                 <ScheduleEmptyIllustration className={css.emptyIllustration} />
-                <h2>{t(emptyTitle)}</h2>
-                <Button variant="outline" className={css.emptyAction} onClick={(event) => { createManually(event.currentTarget) }}>
+                <h2>{t(!records.length && !search.trim() ? 'list.empty' : emptyTitle)}</h2>
+                <Button variant="outline" className={clsx(css.emptyAction, css.createTask)} onClick={(event) => { createManually(event.currentTarget) }}>
                   {t('empty.action')}
                 </Button>
               </div>}

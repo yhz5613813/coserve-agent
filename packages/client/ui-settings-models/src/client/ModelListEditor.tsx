@@ -18,7 +18,8 @@
  * rows the user can still fill in by hand.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { advertisedEfforts } from './model-capabilities.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { LlmDiscoveredModel } from '@deepseek-ai/dsh-api-remotes/client'
 import { AnimatedRows, Button, IconPlusOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -135,12 +136,15 @@ function capacitySpelling(value: number | undefined): string {
   return value === undefined ? '' : formatCapacity(value)
 }
 
-/** Adopt a candidate, preserving disclosed capacities and input types. */
-function adopt(candidate: LlmDiscoveredModel): ModelDraft {
+/**
+ * Copy advertised capacities into editable fields. Missing values inherit the route defaults.
+ */
+function adopt(candidate: LlmDiscoveredModel, levels?: readonly string[]): ModelDraft {
   return {
     id: candidate.id,
-    ...candidate.name === undefined ? {} : { name: candidate.name },
+    ...advertisedEfforts(candidate.reasoningLevels, levels),
     ...candidate.contextWindow === undefined ? {} : { contextWindow: candidate.contextWindow },
+    ...candidate.name === undefined ? {} : { name: candidate.name },
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
     ...candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] },
   }
@@ -180,6 +184,9 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set())
   const [candidateQuery, setCandidateQuery] = useState('')
   const rowState = useModelRows(models, onChange, disabled)
+  // The image check answers after the user may have edited the list; its result is applied to the rows as they are then.
+  const latest = useRef(models)
+  latest.current = models
 
   const editCapacity = (index: number, field: CapacityField, text: string): void => {
     rowState.edit(index, field, text)
@@ -262,15 +269,34 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const keptIds = new Set(keptRows.map(model => textOf(model, 'id')))
   const addedRows = activeCandidates
     .filter(candidate => isPicked(candidate.id) && !keptIds.has(candidate.id))
-    .map(adopt)
+    .map(candidate => adopt(candidate, props.reasoningLevels))
   // An empty list serves the whole catalog, so emptying a non-empty list
   // would restore every model instead of removing the unchecked ones.
   const emptiesList = models.length > 0 && keptRows.length === 0 && addedRows.length === 0
 
   const adoptPicked = (): void => {
-    onChange([...keptRows, ...addedRows])
+    const adopted = [...keptRows, ...addedRows]
+    onChange(adopted)
     rowState.forget(removedRows)
     closePicker()
+    // A model whose listing states no input types is sent one image; the answer sets its Image input.
+    const unknown = addedRows.filter(row => row['input'] === undefined).map(row => textOf(row, 'id'))
+    if (unknown.length === 0 || probe.baseURL === undefined || probe.baseURL.length === 0) return
+    setBusy(true)
+    void operations.discoverModels(probe.settingsNs, {
+      ...probe.provider === undefined ? {} : { provider: probe.provider },
+      baseURL: probe.baseURL,
+      ...probe.api === undefined ? {} : { api: probe.api },
+      ...probe.apiKey === undefined ? {} : { apiKey: probe.apiKey },
+      imageCheck: unknown,
+    }).then((answer) => {
+      if (answer.kind !== 'found') return
+      const checked = new Map(answer.models.map(model => [model.id, model.inputModalities]))
+      onChange(latest.current.map((row) => {
+        const input = checked.get(textOf(row, 'id'))
+        return input === undefined || row['input'] !== undefined ? row : { ...row, input: [...input] }
+      }))
+    }).finally(() => { setBusy(false) })
   }
 
   const toggle = (id: string): void => {

@@ -9,3 +9,27 @@
      else()
        file(GLOB OCCT_LIBRARY "${CADFLOW_OCCT_LIB_DIR}/lib${OCCT_NAME}-*.so.7.9.3")
      endif()
+--- a/native/src/analysis/surface_analysis.cpp
++++ b/native/src/analysis/surface_analysis.cpp
+@@ -995,7 +995,7 @@
+             const bool shared = edge_a.IsSame(edge_b);
+             if (!shared) {
+                 const BRepAdaptor_Curve curve_b(edge_b);
+-                int near = 0;
++                int near_count = 0;
+                 constexpr int probes = 9;
+                 for (int probe = 0; probe < probes; ++probe) {
+                     const double t = curve_a.FirstParameter()
+@@ -1004,10 +1004,10 @@
+                     double distance = 0.0;
+                     closest_curve_parameter(curve_b, curve_a.Value(t), distance);
+                     if (distance <= overlap) {
+-                        ++near;
++                        ++near_count;
+                     }
+                 }
+-                if (near < 2) {
++                if (near_count < 2) {
+                     continue;
+                 }
+             }

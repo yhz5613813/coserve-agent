@@ -1,3 +1,8 @@
+/* Automatic startup details remain in the trajectory rather than the conversation. */
+[data-conversation-content] .startupContext {
+  display: none;
+}
+
 /* User messages align their bubble and action row to the right. */
 
 .userRow {
@@ -5,6 +10,39 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+}
+
+.userLine {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Sender mark beside the bubble's last line; a narrow transcript gives its width to the text. */
+.avatar {
+  display: none;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: calc((42px + var(--dsh-content-font-delta, 0px) - 28px) / 2);
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-specific-bubble);
+  color: var(--dsw-alias-label-secondary);
+}
+
+@container (min-width: 620px) {
+  .avatar {
+    display: grid;
+  }
+
+  .userRow > :not(.userLine) {
+    margin-right: 38px;
+  }
 }
 
 .userStack {

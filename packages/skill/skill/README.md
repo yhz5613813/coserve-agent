@@ -88,6 +88,8 @@ The registry is host+per-scope layered, the shape the tools registry established
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry, `SkillRegistry` service, candidate and definition validation, shared model-facing rendering |
+| [`src/document.ts`](src/document.ts) | `parseSkillDocument`: the `SKILL.md` frontmatter parser shared by skill-filesystem and skill-manager |
+| [`src/name.ts`](src/name.ts) | `isSkillName`: the kebab-case skill name rule |
 
 ### Catalog collection
 

@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { openWelcomeWindow, welcomeWindowOptions } = await import('../src/welcome-window.ts')
+const { focusSetupWindow, openWelcomeWindow, welcomeWindowOptions } = await import('../src/welcome-window.ts')
 
 function createWindow() {
   return {
@@ -58,7 +58,7 @@ describe('desktop welcome window', () => {
     const options = welcomeWindowOptions(platform, resolveDesktopLocale('zh-CN'))
     expect(options).toMatchObject({
       width: 600, height: 700, useContentSize: true, center: true, show: false,
-      resizable: false, maximizable: false, fullscreenable: false,
+      resizable: false, minimizable: true, maximizable: false, fullscreenable: false,
       webPreferences: {
         nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
         additionalArguments: ['--dsh-welcome-locale=zh-CN'],
@@ -163,13 +163,24 @@ describe('desktop welcome window', () => {
     expect(electron.showOpenDialog).toHaveBeenLastCalledWith(window, { defaultPath: 'D:\\CoServe AI', properties: ['openDirectory', 'createDirectory'] })
   })
 
+  it('restores the owner before focusing a minimized API setup and ignores closed dialogs', () => {
+    const calls: string[] = []
+    const setup = { ...createWindow(), isMinimized: () => true, restore: () => calls.push('restore'),
+      show: () => calls.push('show'), focus: () => calls.push('focus') }
+    const owner = { ...createWindow(), isMinimized: () => true, restore: () => calls.push('owner') }
+    expect(focusSetupWindow(setup as never, owner as never)).toBe(true)
+    setup.isDestroyed.mockReturnValue(true)
+    expect(focusSetupWindow(setup as never, owner as never)).toBe(false)
+    expect(calls).toEqual(['owner', 'restore', 'show', 'focus'])
+  })
+
   it('opens model API setup as a modal of the workspace window', async () => {
     const window = createWindow()
     electron.create.mockReturnValue(window)
     const parent = createWindow()
     await openWelcomeWindow(resolveDesktopLocale('zh-CN'), operations, parent as never)
     expect(electron.create).toHaveBeenCalledWith(expect.objectContaining({
-      parent, modal: true, title: resolveDesktopLocale('zh-CN').messages.welcomeSetupTitle,
+      parent, modal: true, minimizable: false, title: resolveDesktopLocale('zh-CN').messages.welcomeSetupTitle,
       webPreferences: expect.objectContaining({ additionalArguments: ['--dsh-welcome-locale=zh-CN', '--dsh-welcome-mode=setup'] }),
     }))
     window.once.mock.calls[0]![1]()

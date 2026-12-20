@@ -62,6 +62,8 @@ type Children = PropsRenderSlots<'sidebar.right.pane.tab' | 'sidebar.right.pane.
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
 export interface SidebarRightPresentation {
+  /** A docked CAD workspace is visible in one of the panes. */
+  readonly cad?: boolean
   /** Whether the panel is drawn at all. */
   readonly shown: boolean
   /** Whether the drawn panel wants the conversation to make room for it. */
@@ -324,6 +326,32 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
     played.current = flash.serial
     return panel.active ? flashPane(panelRef.current, flash) : undefined
   }, [flash, panel.active, panelRef])
+  // Closing CAD restores the normal workspace width before the outgoing dock has slid away.
+  const lastOpenWidth = useRef(width)
+  const interruptedWidth = useRef<number>()
+  const previousMode = useRef({ fullscreen, expanded, auto: panel.autoFullscreen })
+  useLayoutEffect(() => {
+    const previous = previousMode.current
+    previousMode.current = { fullscreen, expanded, auto: panel.autoFullscreen }
+    const element = panelRef.current
+    const interrupted = interruptedWidth.current
+    interruptedWidth.current = undefined
+    if (!element?.animate || !expanded || !previous.expanded || previous.fullscreen === fullscreen
+      || previous.auto || panel.autoFullscreen || !panel.active
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // Only explicit fullscreen toggles ease. Dragging and window resizing stay live.
+    const style = getComputedStyle(element)
+    const from = interrupted !== undefined ? `${interrupted}px` : previous.fullscreen ? '100vw' : `calc(${lastOpenWidth.current}px - var(--dsh-frame-panel-gap, 0px))`
+    const animation = element.animate([{ width: from }, { width: element.style.width }], {
+      duration: 320, easing: style.getPropertyValue('--ds-ease-in-out').trim() || 'ease-in-out',
+    })
+    return () => {
+      if (animation.playState === 'running') interruptedWidth.current = element.getBoundingClientRect().width
+      animation.cancel()
+    }
+  }, [fullscreen, expanded, panel.autoFullscreen, panel.active, panelRef])
+  useLayoutEffect(() => { if (expanded) lastOpenWidth.current = width }, [expanded, width])
+  const slideWidth = expanded ? width : lastOpenWidth.current
   // True from the render that opens the on-screen panel until a transition in
   // it ends, the panel closes, or it leaves the screen, which cancels the
   // slide; the stylesheet starts items mounted meanwhile at the closed position.
@@ -339,8 +367,8 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
     <div
       ref={panelRef}
       className={css.panel}
-      style={{ width: fullscreen ? '100vw' : width,
-        '--dsh-sidebar-width': fullscreen ? '100vw' : `${width}px` } as CSSProperties}
+      style={{ width: fullscreen ? '100vw' : `calc(${slideWidth}px - var(--dsh-frame-panel-gap, 0px))`,
+        '--dsh-sidebar-width': fullscreen ? '100vw' : `${slideWidth}px` } as CSSProperties}
       data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
       data-sidebar-right-open={expanded || undefined}
@@ -403,6 +431,9 @@ export function RightbarSeat({
     measureRoom(paneId => fits.get(paneId)?.row !== false)
   }, [measureRoom])
   const track = shown && !autoFullscreen
+  const cad = surface !== undefined && Object.values(surface.layout.nodes).some(node =>
+    node.kind === 'pane' && node.host === 'dock' && node.activeTabId !== undefined
+    && surface.layout.tabs[node.activeTabId]?.kind === 'cad')
 
   useEffect(() => {
     if (active && surface === undefined) actions.open(sessionId)
@@ -433,7 +464,7 @@ export function RightbarSeat({
           && animation.playState !== 'finished' && animation.playState !== 'idle')
         : []
       if (entering.length === 0) {
-        syncPresentation({ shown, track, fullscreen })
+        syncPresentation({ shown, track, fullscreen, cad })
         return
       }
       // Cancellation can replace the transition or remove it for reduced motion.
@@ -441,7 +472,7 @@ export function RightbarSeat({
     }
     reportWhenCovered()
     return () => { disposed = true }
-  }, [sessionId, shown, track, fullscreen, syncPresentation, active])
+  }, [sessionId, shown, track, fullscreen, cad, syncPresentation, active])
   // Leaving is part of that report: a seat that unmounts with its session must
   // hand the track back rather than leave one sized for a surface nobody draws.
   useLayoutEffect(() => active

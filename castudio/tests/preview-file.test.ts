@@ -11,6 +11,11 @@ test('never replaces a new STL with an older CAD export',()=>{
   const stl=file('exports/new/cylinder.stl'), old=file('exports/old/cylinder.step');
   assert.equal(choosePreview([stl,old]),stl);
 });
+test('an assembly-only part opens its components without overriding an editable model', () => {
+  const assembly = file('assembly.json'), model = file('shaft.step');
+  assert.equal(choosePreview([assembly]), assembly);
+  assert.equal(choosePreview([assembly, model]), model);
+});
 test('preserves assembly previews and standalone meshes',()=>{
   const assembly=file('assembly.scadpkg'), step=file('part.step');
   assert.equal(choosePreview([assembly,step]),assembly);
@@ -31,4 +36,16 @@ test('CAD inspection snapshots and material differences do not replace the edita
   const design = file('imports/design.step');
   assert.equal(choosePreview([difference, snapshot, design]), design);
   assert.equal(choosePreview([difference, snapshot]), undefined);
+});
+
+test('saving an export does not replace the editable model on reopen', () => {
+  const copy = file('exports/step/latest/design.step'), live = file('design.scadpkg');
+  assert.equal(choosePreview([copy, live]), live);
+  assert.equal(choosePreview([copy]), copy);
+});
+
+test('a notebook defaults to the matching measurable publication only', () => {
+  const scene = file('fixture.scadpkg'), step = file('fixture.step');
+  assert.equal(choosePreview([scene, step]), step);
+  assert.equal(choosePreview([scene, file('other.step'), file('exports/fixture.step')]), scene);
 });

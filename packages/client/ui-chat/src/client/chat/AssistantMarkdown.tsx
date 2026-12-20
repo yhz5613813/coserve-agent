@@ -81,11 +81,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     if (groupPart === 'reasoning' && block.kind !== 'reasoning') continue
     if (groupPart === 'response' && block.kind === 'reasoning') continue
     switch (block.kind) {
-      case 'text':
+      case 'text': {
+        // Keep the original proposal available without repeating the editable review sheet.
+        const proposal = !streaming && /(?:^|\n)### 待确认约束\s*\n((?:[-*] [^\n]+\n?)+)(?:\n*请确认(?:以上|上述)(?:建模)?约束(?:[；，,。]\s*确认后我?(?:再|将)?(?:按(?:该|以上|上述)约束)?(?:开始)?建模(?:并发布)?)?[。！!]?)?$/.exec(block.text.trimEnd())
+        // While the opening bold lead is still arriving, show its words without raw delimiters.
+        const pendingLead = streaming && i === last && /^\*\*([^*\n]*)\*?$/.exec(block.text)
         rendered.push(
           <MarkdownText
             key={i}
-            text={block.text}
+            text={proposal ? block.text.slice(0, proposal.index) : pendingLead ? pendingLead[1]! : block.text}
             streaming={streaming}
             labels={labels}
             fileMentions={mentions}
@@ -93,7 +97,14 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             textInteractionSource={textInteractionSource}
           />,
         )
+        if (proposal) rendered.push(
+          <details key={'constraints-' + i} className={css.proposal}>
+            <summary>建模建议 · {proposal[1]!.trim().split('\n').length} 项约束</summary>
+            <MarkdownText text={proposal[1]!} labels={labels} streaming={false} />
+          </details>,
+        )
         break
+      }
       case 'reasoning':
         if (block.text.trim() === '') break
         rendered.push(

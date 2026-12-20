@@ -75,7 +75,7 @@ describe('TranscriptViewRow', () => {
   it.each([
     [en, 'Work details', 'When to Collapse Work Details',
       'Choose when to automatically collapse work details', 'On completion', 'On next message'],
-    [zh, '工作步骤展示', '工作步骤收起时机', '选择何时自动收起工作步骤', '回答结束后', '下次有新消息时'],
+    [zh, '工作步骤展示', '工作步骤收起时机', '自动收起时机', '回答结束后', '下次有新消息时'],
   ] as const)('selects either collapse timing independently with localized labels (%s)', (dictionary, detailTitle, title, description, completion, nextInput) => {
     const b = mount('standard', dictionary)
     const titleElement = screen.getByText(title)
@@ -99,7 +99,7 @@ describe('TranscriptViewRow', () => {
 
   it.each([
     [en, 'Replies After Collapse', 'Choose which assistant replies stay visible when work details collapse', 'All replies', 'Final answer only'],
-    [zh, '收起后显示的回复', '工作步骤收起后，保留哪些助手回复', '全部回复', '仅最终回答'],
+    [zh, '收起后显示的回复', '保留哪些回复', '全部回复', '仅最终回答'],
   ] as const)('selects which replies stay visible below collapse timing (%s)', (dictionary, title, description, all, final) => {
     const b = mount('standard', dictionary)
     const timingTitle = dictionary === en ? 'When to Collapse Work Details' : '工作步骤收起时机'
@@ -183,7 +183,7 @@ describe('TranscriptViewRow', () => {
   it('shows all four work-detail values in Chinese', () => {
     const b = mount('compact', zh)
     expect(screen.getByText('工作步骤展示')).toBeDefined()
-    expect(screen.getByText('选择希望看到多少工具调用细节')).toBeDefined()
+    expect(screen.getByText('工具调用详情')).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: '简洁' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '标准' }))
     expect(b.setTranscriptView).toHaveBeenLastCalledWith('standard')

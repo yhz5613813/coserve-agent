@@ -23,7 +23,8 @@ export type ThermalCaseHandle={reuse:(run:ThermalRun)=>void;rerun:()=>Promise<vo
  * `currentModel` is the part's current model resolved to a STEP/STL path when it has one (undefined when the part has no model): it is the case's model, also over a saved case, and a later change is followed; when it is not a thermal input the model stays unselected with a one-line reason.
  */
 type Props={projectId:string;partName:string;files:Artifact[];currentModel?:string;busy:boolean;visible:boolean;step:number;onStep:(step:number)=>void;pose:MutableRefObject<ThermalPose|null>;unsaved?:MutableRefObject<boolean>;
-  changed:()=>Promise<void>;onRun:(run:ThermalRun)=>void;onDraft:(source:string,config:ThermalConfig)=>void};
+  changed:()=>Promise<void>;onRun:(run:ThermalRun)=>void;onDraft:(source:string,config:ThermalConfig)=>void;
+  /** Whether the solver environment failed its check. */ onRuntime:(failed:boolean)=>void};
 
 /** One readable line for a failed runtime check; the raw interpreter output stays behind a disclosure. */
 const runtimeReason=(raw:string)=>/No module named|ModuleNotFoundError/.test(raw)?'所选 Python 解释器里没有安装 thermal-sim 包':/ENOENT|not found|No such file/i.test(raw)?'找不到所填的 Python 解释器':/绝对路径|设备/.test(raw)?raw:'环境检测未通过';
@@ -53,7 +54,7 @@ function legacyPatch(surface:ThermalSurface,faces:number[],row:Row):SurfacePatch
     width_m:dimensions.reduce((sum,value,i)=>sum+Math.abs(group.u_axis[i])*value,0),height_m:dimensions.reduce((sum,value,i)=>sum+Math.abs(group.v_axis[i])*value,0)};
 }
 
-export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function ThermalCaseEditor({projectId,partName,files,currentModel,busy,visible,step,onStep,pose,unsaved,changed,onRun,onDraft},ref){
+export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function ThermalCaseEditor({projectId,partName,files,currentModel,busy,visible,step,onStep,pose,unsaved,changed,onRun,onDraft,onRuntime},ref){
   const models=files.filter(file=>/\.(step|stp|stl)$/i.test(file.path)&&!file.path.startsWith('simulations/'));
   const latest=useRef({currentModel,models}),followed=useRef(currentModel);latest.current={currentModel,models};
   const pick=(saved?:string)=>{const {currentModel,models}=latest.current;return currentModel===undefined?saved||models[0]?.path||'':models.some(file=>file.path===currentModel)?currentModel:'';};
@@ -63,6 +64,8 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
   const [loaded,setLoaded]=useState(false),[saved,setSaved]=useState(''),[error,setError]=useState(''),[working,setWorking]=useState(false);
   const [inspection,setInspection]=useState<ThermalInspection|null>(null),[surface,setSurface]=useState<ThermalSurface|null>(null);
   const [catalog,setCatalog]=useState<ThermalCatalog|null>(null),[executable,setExecutable]=useState(''),[runtimeMessage,setRuntimeMessage]=useState(''),[runtimeError,setRuntimeError]=useState('');
+  const failed=!!runtimeError;
+  useEffect(()=>{onRuntime(failed);},[failed,onRuntime]);
   const [selected,setSelected]=useState(''),[mode,setMode]=useState<ThermalSelection['kind']>('rectangle'),[tool,setTool]=useState<'orbit'|'place'>('orbit');
   const [resolving,setResolving]=useState(false),[selectionError,setSelectionError]=useState(''),[preview,setPreview]=useState<ThermalSelection|null>(null);
   const [raw,setRaw]=useState(JSON.stringify(initial,null,2)),[rawError,setRawError]=useState(''),rawEditing=useRef(false);
@@ -239,12 +242,12 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
       </div>}
       <fieldset className="ui-stack" disabled={locked||!loaded}>
         {models.length?<label className="ui-field">模型<select aria-label="热仿真模型" value={source} onChange={event=>{setSource(event.target.value);setSurface(null);setInspection(null);setTool('orbit');}}><option value="">选择 STEP/STL</option>{models.map(file=><option key={file.path} value={file.path} title={file.path}>{fileLabel(file)}</option>)}</select></label>
-        :<Empty icon={<Box size={20}/>} text="项目里还没有 STEP 或 STL 模型。在「模型」页导入，或在「参数」页发布。"/>}
+        :<Empty icon={<Box size={20}/>} text="请导入 STEP 或 STL 模型"/>}
         {models.length>0&&!source&&currentModel!==undefined&&!models.some(file=>file.path===currentModel)&&<p className="ui-hint warn" role="status">当前模型 {currentModel.split('/').pop()} 不是 STEP 或 STL，热仿真需要其中一种，请选择其他模型。</p>}
         {/\.stl$/i.test(source)&&<label className="ui-field">STL 长度单位<select value={units} onChange={event=>{setUnits(event.target.value);setSurface(null);setInspection(null);}}><option value="mm">毫米</option><option value="cm">厘米</option><option value="m">米</option></select></label>}
       </fieldset>
       {inspection?.state==='running'?<div className="ui-actions" role="status"><progress max={100} value={inspection.progress?.progress||0}/><span className="ui-hint">{inspection.progress?.detail||'正在准备热表面…'}</span><button className="text-button" onClick={()=>void request<ThermalInspection>(`api/projects/${projectId}/thermal/inspections/${inspection.id}/cancel`,send('POST',{})).then(setInspection).catch(reason=>setError((reason as Error).message))}>取消</button></div>
-        :models.length>0&&<p className="ui-hint">把模型转换成可选面的热表面，之后在三维视图里放置热源。</p>}
+        :null}
       {errorLine}
       <div className="ui-actions">{surface?<><button className="button primary" onClick={()=>onStep(2)}>下一步</button><button className="button" disabled={locked||!loaded||!source||!!runtimeError} onClick={()=>void prepare()}>重新准备</button></>
         :<><button className="button primary" disabled={locked||!loaded||!source||!!runtimeError} onClick={()=>void prepare()}>准备热模型</button>{(runtimeError||!source)&&<span className="ui-hint">{runtimeError?'先配置热仿真环境':models.length?'先选择模型':'先导入模型'}</span>}</>}</div>
@@ -280,7 +283,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
           {!!area&&<p className="ui-hint">选区 {(area*1e6).toFixed(3)} mm²{kind==='heat'&&` · 平均热流密度 ${Number(row.power_W)>0?(Number(row.power_W)/area).toPrecision(5):'待填写功率'} W/m²`}</p>}
         </>:<Empty icon={<Thermometer size={20}/>} text="还没有热源或散热区。点击「＋ 热源」新增，再在模型上点击放置。"/>}
       </fieldset>
-      {resolving&&<p className="ui-hint" role="status">正在核对选区与实际面积…</p>}{selectionError&&<p role="alert" className="form-error">{selectionError}</p>}
+      {resolving&&<p className="ui-hint" role="status">正在核对选区面积…</p>}{selectionError&&<p role="alert" className="form-error">{selectionError}</p>}
       {!!unconfirmed&&<p role="alert" className="form-error">模型或热表面已变化，还有 {unconfirmed} 个条件需要重新选区</p>}
       {errorLine}
       <div className="ui-actions"><button className="button primary" disabled={unconfirmed>0} title={unconfirmed?'还有条件需要重新选区':undefined} onClick={()=>onStep(3)}>下一步</button><span className="ui-spacer"/>
@@ -304,7 +307,7 @@ export const ThermalCaseEditor=forwardRef<ThermalCaseHandle,Props>(function Ther
         <div className="ui-grid">{[['k','导热系数 W/(m·K)'],['rho','密度 kg/m³'],['cp','比热 J/(kg·K)']].map(([key,label])=><Numeric key={key} label={label} value={material[key]} onCommit={value=>setConfig({base_material:{...material,[key]:value}})}/>)}</div>
         <div className="ui-grid"><label className="ui-field">分析类型<select value={String(config.analysis_mode||'transient')} onChange={event=>setConfig({analysis_mode:event.target.value})}><option value="transient">瞬态（升温与冷却）</option><option value="steady">稳态</option></select></label>{scalar('duration_s','仿真总时长 s')}</div>
         <div className="ui-grid">{scalar('initial_C','初温 °C')}{scalar('ambient_C','环境 °C')}{scalar('default_h','对流 W/(m²·K)')}</div>
-        <p className="ui-hint">材料预设为示例值，请按实际材料核对；切换预设可用撤销恢复。</p>
+        <p className="ui-hint">请核对实际材料</p>
       </fieldset>
       {errorLine}
       <div className="ui-actions"><button className="button primary" disabled={locked||!loaded||!surface||!!rawError||unconfirmed>0} onClick={()=>void save(true)}>{working?'正在处理…':'运行热仿真'}</button><button className="text-button" disabled={locked||!loaded||!!rawError} onClick={()=>void save()}>保存工况</button><span className="ui-hint">{busy?'计算中，工况已冻结':dirty?'有未保存修改':'已保存'}</span></div>

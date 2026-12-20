@@ -6,7 +6,7 @@ test('claim is exclusive, stale revisions fail, cancellation stops dispatch',asy
 
 test('each claimed design receives the packaged skill and a reproducible content hash',async()=>{
  const f=await fixture();try{
-  const local=path.join(f.store.workspace(f.project.id),'.agents/skills/heatsink-optimization');
+  const local=path.join(f.store.workspace(f.project.id),'.coserve/skills/heatsink-optimization');
   await fs.mkdir(local,{recursive:true});await fs.writeFile(path.join(local,'SKILL.md'),'local design notes');
   const claim=await f.svc.claim(f.source.id,f.task.id,{revision:1,workerId:'w',sessionId:'s'});
   const prompt=JSON.parse(claim.proposal.prompt);

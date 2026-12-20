@@ -21,15 +21,14 @@ async function pythonSources(root:string,relative=''):Promise<string[]>{
   return result.sort();
 }
 type Worker = { port:number; abort:AbortController; done:Promise<unknown>; log:string; ended:boolean; ready:boolean };
-// Every other template is built by bridge.py's generic solid path: the notebook's `body` becomes `<template>.step` with `<template>.build.json`.
-const templates:Record<string,{entry:string;files:string[];record:string;created:string;published:string}>={
-  cylinder:{entry:'cylinder.py',files:['cylinder.py'],record:'cylinder.build.json',created:'创建参数化圆柱',published:'发布参数化 CAD'},
-  plate:{entry:'plate.py',files:['plate.py'],record:'plate.build.json',created:'创建参数化平板',published:'发布参数化 CAD'},
-  blank:{entry:'blank.py',files:['blank.py'],record:'blank.build.json',created:'创建空白参数化程序',published:'发布参数化 CAD'},
+const templates:Record<string,{entry:string;record:string;created:string}>={
+  cylinder:{entry:'cylinder.py',record:'cylinder.build.json',created:'创建参数化圆柱'},
+  plate:{entry:'plate.py',record:'plate.build.json',created:'创建参数化平板'},
+  blank:{entry:'blank.py',record:'blank.build.json',created:'创建空白参数化程序'},
 };
 const sha256=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-/** `finished(id, open)` runs after a publish of project `id` has recorded its final job state; `open` is the published preview on success. */
-export function parametricRoutes(app:Express, store:Store, history:History, finished:(id:string,open?:string)=>void=()=>{}) {
+/** `finished(id, open)` runs after a publish of project `id` has recorded its final job state; `open` is the published preview on success. `progress` runs when a publish starts and before a cell command is forwarded. */
+export function parametricRoutes(app:Express, store:Store, history:History, finished:(id:string,open?:string)=>void=()=>{}, progress:(id:string,operation:string)=>void=()=>{}) {
   const workers=new Map<string,Worker>(), starting=new Map<string,Promise<Worker>>();
   const builds=new Map<string,AbortController>();
   const jobStates=new Map<string,any>();
@@ -91,7 +90,9 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
   app.get('/api/parametric/runtime',async(_q,r)=>r.json({configured:!!await config(),upstream:'cadflow 0.2.0',commit:'0.2.0'}));
   app.get(base,async(q,r)=>{
     await store.project(String(q.params.id));const w=workers.get(String(q.params.id));
-    const published=await jsonRead<any>(path.join(workspace(String(q.params.id)),'published.json'),null);
+    const id=String(q.params.id),current=(await history.publications(id))[0];
+    const published=current ? (current.archive.startsWith('parametric/') ? JSON.parse((await history.file(id,current.id,'parametric/published.json')).toString()) : null)
+      : await jsonRead(path.join(workspace(id),'published.json'),null);
     const job=jobStates.get(String(q.params.id))||await jsonRead<any>(path.join(workspace(String(q.params.id)),'job.json'),null);
     if(job?.state==='running'&&!builds.has(String(q.params.id))){job.state='interrupted';await jsonWrite(path.join(workspace(String(q.params.id)),'job.json'),job);}
     const prog=await program(String(q.params.id));
@@ -113,9 +114,23 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
       if(existing&&builds.has(id))throw new HttpError(409,'正在发布 CAD，请稍候');
       if(existing)await stop(id);
       await history.snapshot(id,existing?'更换参数化模板前':'创建参数化建模工作区前');
-      if(existing)for(const file of templates[existing.template].files)await fs.rm(path.join(root,file),{force:true});
-      for(const file of template.files)await fs.copyFile(path.join(resource,'templates',file),path.join(root,file));
+      const destination=await safePath(root,template.entry,false);
+      const source=path.join(resource,'templates',template.entry);
+      if(existing?.entry===template.entry){
+        const temporary=path.join(root,'.template-'+randomUUID());
+        try{
+          await fs.copyFile(source,temporary);
+          await fs.rename(temporary,destination);
+        }finally{await fs.rm(temporary,{force:true});}
+      }else{
+        await fs.copyFile(source,destination,fs.constants.COPYFILE_EXCL).catch(error=>{
+          if(error.code==='EEXIST')throw new HttpError(409,'目标文件已存在，请保留独立源码并选择其他模板');
+          throw error;
+        });
+      }
       await jsonWrite(path.join(root,'program.json'),{template:name,entry:template.entry});
+      if(existing&&existing.entry===templates[existing.template].entry&&existing.entry!==template.entry)
+        await fs.rm(await safePath(root,existing.entry,false),{force:true});
       await history.snapshot(id,template.created);r.status(201).json({template:name,source:`parametric/${template.entry}`});
     }finally{release();}
   });
@@ -133,6 +148,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
     if(builds.has(String(q.params.id)))throw new HttpError(409,'正在发布 CAD，请稍候');
     const pending=starting.get(String(q.params.id));if(pending)await pending;
     const w=workers.get(String(q.params.id));if(!w||w.ended||!w.ready)throw new HttpError(409,'请先打开参数化建模');
+    if(q.method==='POST')progress(String(q.params.id),operation);
     const response=await fetch(`http://127.0.0.1:${w.port}/api/${operation}`,{method:q.method,headers:{'Content-Type':'application/json'},body:q.method==='POST'?JSON.stringify(q.body):undefined,signal:AbortSignal.timeout(q.method==='POST'?60*60*1000:120000)});
     r.status(response.status).type(response.headers.get('content-type')||'application/json').send(Buffer.from(await response.arrayBuffer()));
   });
@@ -144,22 +160,41 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
     const release=store.acquire(id,'发布参数化模型');const runtime=await config();if(!runtime){release();throw new HttpError(422,'未配置参数化建模环境');}
     const abort=new AbortController();builds.set(id,abort);
     try{
+      await history.recover(id);
+      if(q.body?.partId!==undefined&&q.body.partId!==(await store.project(id)).partId)throw new HttpError(409,'零件已更换');
+      const releases=await history.publications(id);
+      const requestId=q.body?.requestId ?? randomUUID();
+      if(typeof requestId!=='string'||!requestId||requestId.length>128)throw new HttpError(400,'请求编号无效');
+      const prior=releases.find(p=>p.requestId===requestId);
+      if(prior){
+        if(prior.restoredFrom||!prior.archive.startsWith('parametric/'))throw new HttpError(409,'请求编号已用于其他操作');
+        builds.delete(id);release();r.json({id:path.basename(prior.archive),state:'succeeded',revision:prior.id});return;
+      }
+      const baseRevision=releases[0]?.id??null;
+      if(q.body?.baseRevision!==undefined&&q.body.baseRevision!==baseRevision)throw new HttpError(409,'当前修订已变化');
       const w=workers.get(id);
+      const editorSettled=async(worker:Worker)=>{
+        const response=await fetch(`http://127.0.0.1:${worker.port}/api/castudio/settled`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
+        const state=await response.json() as {ready:boolean;error?:string};
+        if(!response.ok)throw new HttpError(response.status,state.error||'无法确认编辑状态');
+        return state.ready;
+      };
       if(w&&!w.ended){
         if(!w.ready)throw new HttpError(409,'参数化编辑器尚未就绪，请稍后发布');
         if(!q.body?.editor)throw new HttpError(409,'请通过建模面板发布，以确认编辑内容已保存');
         let settled=false;
         for(let n=0;n<240;n++){
           if(abort.signal.aborted)throw new HttpError(409,'已取消发布');
-          const response=await fetch(`http://127.0.0.1:${w.port}/api/castudio/settled`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q.body.editor),signal:AbortSignal.timeout(5000)});
-          const ready=await response.json() as any;
-          if(!response.ok)throw new HttpError(response.status,ready.error||'无法确认编辑状态');
-          if(ready.ready){settled=true;break;}await delay(500);
+          if(await editorSettled(w)){settled=true;break;}await delay(500);
         }
         if(!settled)throw new HttpError(409,'编辑保存或建模尚未完成，请等待后重新发布');
       }
       const prog=await program(id);if(!prog)throw new HttpError(422,'请先创建参数化程序');
       const template=templates[prog.template];
+      const part=(await store.parts(rootOf(id))).find(p=>p.id===id)!;
+      const stem=releases[0]?.archive.startsWith('parametric/') ? path.parse(releases[0].formats[0]).name
+        : /^[a-zA-Z0-9_-]+$/.test(part.name) ? part.name : path.parse(prog.entry).name;
+      await history.checkOutputs(id,[stem+'.step',stem+'.scadpkg'],q.body?.confirmFiles);
       await history.snapshot(id,'参数化 CAD 发布前');
       const rid=randomUUID(),root=workspace(id),output=path.join(root,'exports',rid);
       await safePath(root,prog.entry);
@@ -190,22 +225,35 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
           const step=`${prog.template}.step`;
           const stepFile=path.join(output,step),bytes=await fs.readFile(stepFile);
           if(!manifest||manifest.source_sha256!==sha256(bytes))throw Error('CAD 与构建记录不匹配');
-          const part=(await store.parts(rootOf(id))).find(p=>p.id===id)!;
           const named=Buffer.from(namedPartStep(bytes.toString('utf8'),part.name));
           await fs.writeFile(stepFile,named);
           manifest.source_sha256=sha256(named);await jsonWrite(path.join(output,template.record),manifest);
-          // The editor may have saved newer edits while the build ran; the exports still describe the frozen source.
-          const published={template:prog.template,source:`parametric/exports/${rid}/${step}`,preview:`parametric/exports/${rid}/${prog.template}.scadpkg`,manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:!await unchanged(root).catch(()=>false)};
-          await jsonWrite(path.join(root,'published.json'),published);job.published=published;
-          await history.snapshot(id,template.published);
+          const archive='parametric/exports/'+rid;
+          const surface=manifest.geometry_kind==='surface';
+          const published={template:prog.template,source:archive+'/'+step,preview:archive+'/'+(surface?step:prog.template+'.scadpkg'),manifest,createdAt:new Date().toISOString(),sourceChangedDuringBuild:false};
+          const formats=new Map([[stem+'.step',named]]);
+          if(!surface){
+            const preview=await fs.readFile(await safePath(output,prog.template+'.scadpkg'));
+            if(!preview.length)throw Error('缺少预览包');
+            formats.set(stem+'.scadpkg',preview);
+          }
+          const sources=Object.keys(frozen).map(name=>'parametric/'+name.split(path.sep).join('/'));
+          const edits=new Map([['parametric/published.json',Buffer.from(JSON.stringify(published))]]);
+          const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources},formats,baseRevision,edits,async()=>{
+            if(w&&!await editorSettled(w))throw Error('编辑器存在未保存内容');
+            abort.signal.throwIfAborted();
+            if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');
+          },q.body?.confirmFiles,q.body?.relationPin);
+          job.published=published;job.revision=revision.id;
         }catch(e){finalState=abort.signal.aborted?'cancelled':'failed';job.error=(e as Error).message;}
         finally{
-          await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});
-          job.state=finalState;builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);
+          try{await jsonWrite(path.join(root,'job.json'),{...job,state:finalState});}
+          finally{job.state=finalState;jobStates.delete(id);builds.delete(id);release();finished(id,job.state==='succeeded'?job.published?.preview:undefined);}
         }
       };
-      void task();r.status(202).json(job);
-    }catch(e){builds.delete(id);release();throw e;}
+      progress(id,'publish');
+      void task().catch(error=>console.error('参数化发布记录保存失败',error));r.status(202).json(job);
+    }catch(e){jobStates.delete(id);builds.delete(id);release();throw e;}
   });
   app.post(base+'/cancel',async(q,r)=>{await store.project(String(q.params.id));builds.get(String(q.params.id))?.abort();r.json({ok:true});});
   const workerPort=(id:string)=>{const w=workers.get(id);return w&&!w.ended&&w.ready?w.port:null;};

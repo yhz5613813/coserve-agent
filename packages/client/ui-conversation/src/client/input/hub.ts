@@ -102,6 +102,7 @@ export class InputHub implements SessionInputResolver {
     const { session, ctx: actx } = binding
     const shell = new SessionInputShell({
       actx,
+      reviewPrompt: attempt => this.rootCtx.bail(this.rootCtx, 'conversation/review-prompt', binding, attempt),
       submissionState: () => {
         const state = session.getSnapshot()
         const model = session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined

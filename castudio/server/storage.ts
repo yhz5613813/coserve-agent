@@ -31,6 +31,7 @@ export function inside(root: string, candidate: string): boolean {
 /** Rejects (400) an empty, absolute or dot-segment path before any filesystem access. */
 export function checkRelative(relative: string) {
   if (!relative || relative.includes('\0') || /(^|[/\\])\.\.?([/\\]|$)/.test(relative) || path.isAbsolute(relative)) throw new HttpError(400, '无效文件路径');
+  if (relative.split(/[\\/]/).some(segment => /[. ]$/.test(segment))) throw new HttpError(400, '路径段不能以点或空格结尾');
 }
 export async function safePath(root: string, relative: string, mustExist = true): Promise<string> {
   checkRelative(relative);
@@ -53,8 +54,8 @@ export const supportedModels = /\.(glb|gltf|stl|obj|step|stp|scadpkg|zip)$/i;
 export const ASSEMBLY_FILE = 'assembly.json';
 const excluded = new Set(['.git', '.pi', '.studio', '.venv', 'venv', 'node_modules', '__pycache__']);
 // .CATPart/.CATProduct are deliberately absent from supportedModels (kind 'file': no direct preview) but count as CAD for category purposes.
-const cadModels = /\.(step|stp|stl|glb|gltf|obj|scadpkg|CATPart|CATProduct)$/i;
-const bookkeeping = /^(AGENTS\.md|studio-[\w.-]+\.json|workflow-[\w.-]+\.json|geometry-check\.json|[\w.-]*manifest\.json|[\w.-]*\.bindings\.json|(job|published|state|run|program)\.json)$/i;
+const cadModels = /\.(step|stp|stl|glb|gltf|obj|scadpkg|FCStd|CATPart|CATProduct)$/i;
+const bookkeeping = /^(AGENTS\.md|CLAUDE\.md|studio-[\w.-]+\.json|workflow-[\w.-]+\.json|geometry-check\.json|[\w.-]*manifest\.json|[\w.-]*\.bindings\.json|(job|published|state|run|program)\.json)$/i;
 const shortId = (part: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part) ? part.slice(0, 8) : part;
 /** Role of a workspace file, derived from the layouts written by imports, builds, parametric publishes, simulations and studio services. */
 export function artifactCategory(relative: string): ArtifactCategory {
@@ -81,13 +82,14 @@ export const isPartId = (id: string) => id.includes(PART_SEPARATOR);
 export const rootOf = (id: string) => isPartId(id) ? id.slice(0, id.indexOf(PART_SEPARATOR)) : id;
 /** Top-level workspace folders owned by someone else: a root project's `parts/` belongs to its parts. */
 export const foreignTopLevel = (id: string): ReadonlySet<string> => new Set(isPartId(id) ? [] : ['parts']);
-export async function scanArtifacts(root: string, skipTop: ReadonlySet<string> = new Set()): Promise<Artifact[]> {
+export async function scanArtifacts(root: string, skipTop: ReadonlySet<string> = new Set(), currentOnly = false): Promise<Artifact[]> {
   const found: Artifact[] = [];
   async function visit(dir: string, depth: number) {
     if (depth > 6 || found.length > 1000) return;
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       if (entry.isSymbolicLink() || entry.name.startsWith('.') || excluded.has(entry.name) || (depth === 0 && skipTop.has(entry.name))) continue;
       const file = path.join(dir, entry.name);
+      if (currentOnly && ['builds', 'parametric/exports'].includes(path.relative(root, file).split(path.sep).join('/'))) continue;
       if (entry.isDirectory()) { await visit(file, depth + 1); continue; }
       if (!entry.isFile()) continue;
       const stat = await fs.stat(file);
@@ -125,6 +127,9 @@ export class Store {
     // The record folder is bookkeeping, not user files; hiding it is cosmetic, so a failed attrib is ignored.
     if (process.platform === 'win32') execFile('attrib', ['+h', records], () => {});
     await this.migrateLegacyLayout();
+    for (const record of await this.records()) if (!record.partId) {
+      await jsonWrite(path.join(this.projectRoot(record.id), 'project.json'), { ...record, partId: randomUUID() });
+    }
   }
   /**
    * Earlier releases kept `<projects dir>/<id>/{project.json,…,workspace/}` and part records as `<projects dir>/<root>--<slug>/`.
@@ -166,13 +171,13 @@ export class Store {
   }
   /** Root projects only; parts are listed through `parts()`. */
   async projects(): Promise<Project[]> { return (await this.records()).filter(p => !p.parentId); }
-  /**
-   * The root's parts, the implicit `default` part (the root itself) first. A folder under `parts/` with a valid
-   * slug and no record (for example one the Agent created) is registered as a part named after its slug.
-   */
+  /** Registered parts only. Folder discovery never creates records. */
   parts(rootId: string): Promise<Part[]> { return this.serialParts(rootId, () => this.listParts(rootId)); }
-  /** Serialized per root so concurrent requests with the same name get distinct slugs. */
-  createPart(rootId: string, name: string): Promise<Part> { return this.serialParts(rootId, () => this.writePart(rootId, name)); }
+  /** The target must be a new identity, never a same-name existing part. */
+  createFreshPart(rootId: string, name: string): Promise<Part> {
+    return this.serialParts(rootId, () => this.writePart(rootId, name, undefined, true));
+  }
+  createPart(rootId: string, name: string, derivedFrom?: string): Promise<Part> { return this.serialParts(rootId, () => this.writePart(rootId, name, derivedFrom)); }
   /** Changes the display name only; slug, folder, history and agent references stay valid. The default part is the root itself and has no stored name. */
   renamePart(rootId: string, slug: string, name: string): Promise<Part> {
     return this.serialParts(rootId, async () => {
@@ -214,35 +219,57 @@ export class Store {
     this.partWork.set(rootId, next);
     return next;
   }
+  /** Shared by part naming and history readers, newest publication first. */
+  publicationIndex<T extends { formats: string[] }>(id: string) {
+    return jsonRead<T[]>(path.join(this.projectRoot(id), 'history', 'publications.json'), []);
+  }
   private async listParts(rootId: string): Promise<Part[]> {
     const root = await this.project(rootId);
     if (root.parentId) throw new HttpError(400, '零件下不能再列出零件');
     const own = (await this.records()).filter(p => p.parentId === rootId);
-    const folders = await fs.readdir(path.join(this.workspace(rootId), 'parts'), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    for (const entry of folders) {
-      if (!entry.isDirectory() || entry.name === 'default' || entry.name.length > 40 || !partSlugPattern.test(entry.name) || own.some(p => p.slug === entry.name)) continue;
-      own.push(await this.recordPart(rootId, entry.name, entry.name));
-    }
     own.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug!.localeCompare(b.slug!));
-    return [{ id: rootId, slug: 'default', name: '默认零件' }, ...own.map(p => ({ id: p.id, slug: p.slug!, name: p.name }))];
+    const [current] = await this.publicationIndex(rootId);
+    const model = current?.formats.find(file => /\.(step|stp|glb|stl|obj)$/i.test(file));
+    const name = model ? path.parse(model).name : '默认零件';
+    return [{ id: rootId, partId: root.partId, slug: 'default', name }, ...own.map(p => ({ id: p.id, partId: p.partId, derivedFrom: p.derivedFrom, slug: p.slug!, name: p.name }))];
   }
-  private async recordPart(rootId: string, slug: string, name: string): Promise<Project> {
+  async suggestions(rootId: string) {
+    const parts = await this.parts(rootId);
+    const folders = await fs.readdir(await safePath(this.workspace(rootId), 'parts', false), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    const unregistered = folders.filter(e => e.isDirectory() && !parts.some(p => p.slug === e.name)).map(e => e.name);
+    const variants = parts.filter(p => !p.derivedFrom && /[ _-]+v\d+$/i.test(p.name));
+    const files = (await scanArtifacts(this.workspace(rootId), foreignTopLevel(rootId), true))
+      .filter(f => /[ _-]+v\d+\.(py|step|stp|fcstd|scadpkg)$/i.test(f.name)).map(f => f.path);
+    return { unregistered, variants, files };
+  }
+  private async recordPart(rootId: string, slug: string, name: string, derivedFrom?: string): Promise<Project> {
     const now = new Date().toISOString();
     const part: Project = { id: `${rootId}${PART_SEPARATOR}${slug}`, name, createdAt: now, updatedAt: now, parentId: rootId, slug };
-    await fs.mkdir(this.workspace(part.id), { recursive: true });
+    part.partId = randomUUID();
+    part.derivedFrom = derivedFrom;
+    await fs.mkdir(await safePath(this.workspace(rootId), 'parts', false), { recursive: true });
+    await fs.mkdir(this.workspace(part.id));
     await jsonWrite(path.join(this.projectRoot(part.id), 'project.json'), part);
     return part;
   }
-  private async writePart(rootId: string, name: string): Promise<Part> {
+  private async writePart(rootId: string, name: string, derivedFrom?: string, fresh = false): Promise<Part> {
     const existing = await this.listParts(rootId);
     const label = name.trim().slice(0, 80) || '新零件';
+    const same = existing.find(p => p.name.toLowerCase() === label.toLowerCase());
+    if (same && fresh) throw new HttpError(409, '已有同名零件，请换个名称');
+    if (same && !derivedFrom) return same;
+    if (derivedFrom && (same || !existing.some(p => p.partId === derivedFrom))) throw new HttpError(409, '请选择有效的派生来源和独立名称');
+    if (!derivedFrom && /[ _-]+v\d+$/i.test(label)) throw new HttpError(409, '请更新原零件，或明确指定派生来源');
     const base = label.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '') || 'part';
     const taken = new Set(existing.map(p => p.slug));
+    const folders = await fs.readdir(await safePath(this.workspace(rootId), 'parts', false)).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    for (const folder of folders) taken.add(folder.toLowerCase());
+    if (folders.some(f => f.toLowerCase() === base && !existing.some(p => p.slug === f))) throw new HttpError(409, '已有未登记目录，请先确认来源');
     let slug = base === 'default' ? 'part' : base;
     for (let n = 2; taken.has(slug); n++) slug = `${base === 'default' ? 'part' : base}-${n}`;
     if (!partSlugPattern.test(slug) || slug.length > 40) throw new HttpError(400, '无法生成零件标识');
-    const part = await this.recordPart(rootId, slug, label);
-    return { id: part.id, slug, name: label };
+    const part = await this.recordPart(rootId, slug, label, derivedFrom);
+    return { id: part.id, partId: part.partId, derivedFrom, slug, name: label };
   }
   /**
    * The id is an ASCII slug of the name (the Python/gmsh toolchain needs ASCII paths), unique among the folders in the projects directory,
@@ -256,7 +283,7 @@ export class Store {
       const taken = new Set((await fs.readdir(this.projectsDir)).map(n => n.toLowerCase()));
       let id = base;
       for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
-      const now = new Date().toISOString(), project = { id, name: label, createdAt: now, updatedAt: now };
+      const now = new Date().toISOString(), project = { id, partId: randomUUID(), name: label, createdAt: now, updatedAt: now };
       await fs.mkdir(path.join(this.workspace(id), 'artifacts'), { recursive: true });
       await jsonWrite(path.join(this.projectRoot(id), 'project.json'), project);
       return project;
@@ -280,8 +307,9 @@ export class Store {
         if (entry.isSymbolicLink()) continue;
         const target = path.join(dir, entry.name);
         const relative = path.relative(root, target).split(path.sep).join('/');
-        if (entry.isDirectory()) { if (relative !== '.agents' && !excluded.has(entry.name)) await visit(target); continue; }
-        if (entry.isFile() && relative !== 'AGENTS.md') found.push(relative);
+        // `.coserve` and `CLAUDE.md` are the prepared skeleton, and `.claude` may still hold the link to its skills that an earlier build made; `.agents` and `AGENTS.md` are the skeleton older versions prepared.
+        if (entry.isDirectory()) { if (relative !== '.coserve' && relative !== '.claude' && relative !== '.agents' && !excluded.has(entry.name)) await visit(target); continue; }
+        if (entry.isFile() && relative !== 'CLAUDE.md' && relative !== 'AGENTS.md') found.push(relative);
       }
     };
     try { await visit(root); }

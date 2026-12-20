@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { IndexInjection, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { apply, Config } from '../src/index.ts'
-import { CONTACT_CONFIG_GLOBAL } from '../src/contact-config.ts'
+import { CONTACT_CONFIG_GLOBAL, LOCAL_ACCOUNT_GLOBAL } from '../src/contact-config.ts'
 
 /** The Peer an index render speaks for; this listener reads no field of it. */
 const PAGE_PEER = { principal: { kind: 'owner' } } as Parameters<WebServer['renderIndex']>[1]
@@ -18,7 +18,7 @@ it('injects configured contact options and removes the listener on disposal', as
   expect(table).toEqual([{ kind: 'global', name: CONTACT_CONFIG_GLOBAL, value: {
     contactFormUrl: config.contactFormUrl, contactSource: config.contactSource,
     bonusAckRetryDelayMs: 25, bonusAckRetryMaxDelayMs: 100,
-  } }])
+  } }, { kind: 'global', name: LOCAL_ACCOUNT_GLOBAL, value: false }])
   await ctx.fiber.dispose()
   table.length = 0
   ctx.emit('webserver/index-inject', table, PAGE_PEER)

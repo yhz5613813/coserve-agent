@@ -73,7 +73,31 @@ const nonLinuxWebWorkerTests = process.platform === 'linux'
       'packages/experimental/webworker-runtime/tests/node/sandbox-stack.spec.ts',
     ]
 
+// This fork replaced the upstream release, preview and CI workflows with one local gate
+// (`.github/workflows/ci.yml`), so the specs that read those workflows have nothing to check.
+const removedWorkflowTests = [
+  'scripts/ci-workflow.spec.ts',
+  'scripts/ci-compatible-selfhosted.spec.ts',
+  'scripts/desktop-package-forms.spec.ts',
+  'scripts/desktop-package-source.spec.ts',
+  'scripts/desktop-publish-workflow.spec.ts',
+  'scripts/macos-package-workflow.spec.ts',
+  'scripts/preview-workflow.spec.ts',
+  'scripts/windows-package-workflow.spec.ts',
+  'scripts/tests/ci-master-platforms.spec.ts',
+  'scripts/tests/ci-release-selfhosted.spec.ts',
+  'apps/desktop/tests/desktop-publish-local-preflight.spec.ts',
+]
+
+// The Web composition leaves `ui-settings-account` disabled (`packages/bundle/web-app/cordis.patch.yml`), so these
+// specs, which provide that row inside the assembled client roster, have no row to exercise.
+const unmountedPackageTests = [
+  'packages/client/ui-settings-account/tests/apply.client.spec.ts',
+  'packages/client/ui-settings-account/tests/local-account.client.spec.ts',
+]
+
 const platformUnsupportedTests = [...windowsUnsupportedTests, ...nonLinuxWebWorkerTests]
+const unavailableTests = [...platformUnsupportedTests, ...removedWorkflowTests, ...unmountedPackageTests]
 
 const windowsUnsupportedCoveragePackages = process.platform === 'win32'
   ? [...windowsUnsupportedPackages, 'packages/subprocess/*']
@@ -206,7 +230,7 @@ export default defineConfig({
     ],
     // .tsx: client component specs (jsdom via per-file @vitest-environment pragma).
     include: testIncludes,
-    exclude: platformUnsupportedTests,
+    exclude: unavailableTests,
     // One coverage invocation aggregates both projects. Every suite forks for
     // Node stability; process-bound suites stay separate for inventory control.
     projects: [
@@ -226,7 +250,7 @@ export default defineConfig({
           ],
           include: testIncludes,
           exclude: [
-            ...platformUnsupportedTests,
+            ...unavailableTests,
             ...processBoundTests,
             ...coverageExemptExcludes,
           ],
@@ -246,7 +270,7 @@ export default defineConfig({
           ],
           include: processBoundTests,
           exclude: [
-            ...platformUnsupportedTests,
+            ...unavailableTests,
             ...coverageExemptExcludes,
           ],
         },

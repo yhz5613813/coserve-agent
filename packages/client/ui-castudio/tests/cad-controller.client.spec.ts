@@ -176,9 +176,17 @@ describe('native CAD workspace integration', () => {
 
   it('numbers every request to show a file so a frame can tell a new request from one it already sent', () => {
     const controller = new CadController(harness().transport, async () => {})
-    expect(controller.snapshot.getSnapshot().openRequest).toBeNull()
+    const a = 's1' as SessionId, b = 's2' as SessionId
+    expect(controller.snapshot.getSnapshot().openRequests).toEqual({})
     controller.requestOpen('s1' as SessionId, { projectId: 'project-1', path: 'a.step' })
     controller.requestOpen('s1' as SessionId, { projectId: 'project-1', part: 'arm', path: 'a.step' })
-    expect(controller.snapshot.getSnapshot().openRequest).toEqual({ seq: 2, sessionId: 's1', projectId: 'project-1', part: 'arm', path: 'a.step' })
+    expect(controller.snapshot.getSnapshot().openRequests[a]).toEqual({ seq: 2, sessionId: 's1', projectId: 'project-1', part: 'arm', path: 'a.step' })
+    controller.requestOpen(b, { projectId: 'project-1', part: 'lid', readOnly: true, revision: 'r1' })
+    controller.requestOpen(b, { projectId: 'project-1', part: 'lid', readOnly: true, revision: 'r2' })
+    controller.dismissReference(b, 3)
+    expect(controller.snapshot.getSnapshot().openRequests[b]?.revision).toBe('r2')
+    controller.dismissReference(b, 4)
+    expect(controller.snapshot.getSnapshot().openRequests[b]).toBeUndefined()
+    expect(controller.snapshot.getSnapshot().openRequests[a]?.path).toBe('a.step')
   })
 })

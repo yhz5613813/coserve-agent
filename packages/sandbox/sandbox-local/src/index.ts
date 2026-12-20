@@ -63,6 +63,8 @@ export interface Config {
   runnerFailureSignatures?: string[]
   /** Positive timeout for each functional probe; zero would mean unbounded to Node. */
   probeTimeoutMs?: number
+  /** Whether the built-in Windows runner registers the ACL diagnosis skill when a skill registry is mounted. */
+  aclDiagnosisSkill?: boolean
 }
 
 /** Probe whether `bwrap` can create the profile; the provider caches the bounded result. */
@@ -210,7 +212,9 @@ const DENIAL_SIGNATURES = {
   seatbelt: ['operation not permitted'],
   // pwsh/.NET: "Access to the path '...' is denied."; cmd: "Access is denied.";
   // Node EACCES: "permission denied"; EPERM: "operation not permitted".
-  'windows-acl': ['access is denied', 'access to the path', 'permission denied', 'operation not permitted'],
+  // Localized Out-File and .NET errors retain the exception name even
+  // when their PowerShell category is OpenError or NotSpecified.
+  'windows-acl': ['access is denied', 'access to the path', 'permission denied', 'operation not permitted', 'PermissionDenied:', 'UnauthorizedAccessException'],
   runnerCommand: ['read-only file system', 'permission denied'],
 } as const satisfies Record<SelectedRunner['runner'] | 'runnerCommand', readonly string[]>
 
@@ -255,6 +259,7 @@ export class LocalSandboxProvider extends SandboxProvider {
     runnerCommand: z.array(z.string()).default([]),
     runnerFailureSignatures: z.array(z.string()).default([]),
     probeTimeoutMs: z.natural().default(5_000),
+    aclDiagnosisSkill: z.boolean().default(true),
   })
 
   /** Test hook (mirrors the bash executors' `internals`). */
@@ -298,7 +303,7 @@ export class LocalSandboxProvider extends SandboxProvider {
     // An operator-supplied runner does not use the ACL backend. The registry
     // remains optional and may be mounted after this provider.
     /* v8 ignore next 3 -- Windows-only registration; the Linux coverage lane cannot take this branch */
-    if (process.platform === 'win32' && this.runnerCommand === undefined) {
+    if (process.platform === 'win32' && this.runnerCommand === undefined && config.aclDiagnosisSkill) {
       ctx.inject(['skills'], (skillsCtx) => { registerAclDiagnosisSkill(skillsCtx) })
     }
     // The temp grants are revoked with the provider: a clean server

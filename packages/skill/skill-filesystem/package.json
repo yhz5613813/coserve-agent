@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-skill-filesystem",
   "description": "Local filesystem skill provider for the DeepSeek Harness",
-  "version": "0.2.2-rc.2",
+  "version": "0.4.0",
   "publishConfig": {
     "access": "public"
   },
@@ -36,8 +36,7 @@
   },
   "dependencies": {
     "chokidar": "5.0.0",
-    "@deepseek-ai/schemastery": "workspace:~",
-    "yaml": "^2.4.2"
+    "@deepseek-ai/schemastery": "workspace:~"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-fs": "workspace:*",

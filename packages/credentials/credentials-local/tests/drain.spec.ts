@@ -9,13 +9,17 @@ import { LocalCredentialProvider } from '../src/index.ts'
 // The atomic write is the gated asynchronous hold point inside a queued
 // write; gating it makes the dispose-versus-queued-write race fully
 // deterministic. The lock helper passes through so the gated operation still
-// runs inside its real acquire/release cycle.
+// runs inside its real acquire/release cycle, and the opened gate performs the
+// real write because the provider reads the committed document back.
 vi.mock('@deepseek-ai/dsh-atomic-write', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@deepseek-ai/dsh-atomic-write')>()
   let gate: Promise<void> = Promise.resolve()
   return {
     ...actual,
-    writeFileAtomic: vi.fn(() => gate),
+    writeFileAtomic: vi.fn(async (...args: Parameters<typeof actual.writeFileAtomic>) => {
+      await gate
+      return actual.writeFileAtomic(...args)
+    }),
     __setGate: (next: Promise<void>) => {
       gate = next
     },

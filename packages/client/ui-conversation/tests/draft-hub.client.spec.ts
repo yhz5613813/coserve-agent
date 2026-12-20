@@ -56,6 +56,21 @@ async function fixture(draft: unknown) {
   return { ...b, shell: b.hub.shellFor(b.binding) }
 }
 
+it('holds the draft before sending and submits only the reviewed text through the same shell', async () => {
+  const { ctx, shell } = await fixture({ text: 'original', references: [] })
+  const sendSession = vi.fn(async () => ({ kind: 'success' }))
+  ctx.provide('conversation', { sendSession } as never)
+  let confirmed = false
+  ctx.on('conversation/review-prompt', () => confirmed ? 'reviewed' : { hold: true } as const)
+  shell.submit('queue', 'enter')
+  expect(sendSession).not.toHaveBeenCalled()
+  expect(shell.state.getSnapshot()).toMatchObject({ draft: 'original', phase: 'plain' })
+  confirmed = true
+  shell.submit('queue', 'click')
+  expect(sendSession).toHaveBeenCalledOnce()
+  expect(sendSession.mock.calls[0]).toContain('reviewed')
+})
+
 function textReferences(shell: SessionInputShell): string[] {
   return shell.editor.getEditorState().read(() => $nodesOfType(TextRefNode).map(node => node.getTextContent()))
 }

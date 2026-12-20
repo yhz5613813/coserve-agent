@@ -45,7 +45,7 @@ export const zh = {
   'dock.drop.bottom': '下分栏',
   'tab.guide.title': '开始',
   'tab.guide.more': '更多工具',
-  'tab.unavailable': '这类内容还没有可用的查看方式。',
+  'tab.unavailable': '暂不支持预览',
 } satisfies Record<string, string>
 
 /** Right-Sidebar dictionary key union. */

@@ -75,8 +75,8 @@ export class DeepSeekSearchApiProvider implements WebSearchProvider {
   private readonly starts: number[] = []
   /** Picker description: what this provider suits and what it costs or cannot do. */
   readonly description: NonNullable<WebSearchProvider['description']> = {
-    en: 'Queries the search endpoint directly for titles, URLs, and snippets without an extra model call. Uses the account of the current conversation, or a API key, and may incur API charges.',
-    zh: '直接请求搜索接口返回标题、URL 与摘要，无需额外调用模型。使用当前会话的 账号或 API Key，可能产生计费',
+    en: 'Queries the search endpoint directly for titles, URLs, and snippets without an extra model call. Uses the account of the current conversation, or an API key, and may incur API charges.',
+    zh: '直接请求搜索接口返回标题、URL 与摘要，无需额外调用模型。使用当前会话的账号或 API Key，可能产生计费',
     ja: '追加のモデル呼び出しなしで検索エンドポイントに直接問い合わせ、タイトル、URL、スニペットを返します。現在の会話の アカウント、または API キーを使用し、API 料金が発生する場合があります。',
     es: 'Consulta directamente el punto de conexión de búsqueda y devuelve títulos, URL y fragmentos sin una llamada adicional al modelo. Usa la cuenta del proveedor de la conversación actual o una clave de API del proveedor, y puede generar cargos de API.',
     fr: "Interroge directement le point de terminaison de recherche pour obtenir titres, URL et extraits, sans appel de modèle supplémentaire. Utilise le compte de la conversation en cours ou une clé API, et peut entraîner des frais d'API.",

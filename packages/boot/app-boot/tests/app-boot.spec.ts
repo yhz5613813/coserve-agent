@@ -445,6 +445,7 @@ describe('installFailLoud', () => {
           },
         })),
       },
+      get: () => undefined,
     } as unknown as Context, NAME, warn)
     await Promise.resolve()
     await Promise.resolve()
@@ -580,8 +581,9 @@ describe('auditStartupEntries', () => {
     parent?: { tree: { import(name: string): Promise<unknown> } }
   }
 
-  const ctxWith = (entries: FakeEntry[]): Context => ({
+  const ctxWith = (entries: FakeEntry[], include?: FakeEntry): Context => ({
     loader: { entries: () => entries.values() },
+    get: (name: string) => name === 'loader' ? { store: { include } } : undefined,
   }) as unknown as Context
 
   const fiber = (
@@ -594,6 +596,14 @@ describe('auditStartupEntries', () => {
     inject,
     ctx: { get: name => services.includes(name) ? {} : undefined },
     await: error === undefined ? async () => undefined : async () => { throw error },
+  })
+
+  it('rejects a failed root include entry as required whatever its id', async () => {
+    const warn = vi.fn()
+    const include: FakeEntry = { fiber: fiber(3, new Error('include failed')), options: { id: 'profile-include', name: './include.yml' } }
+    await expect(auditStartupEntries(ctxWith([include], include), NAME, warn)).rejects.toThrow('  profile-include (required)\n    Package: ./include.yml')
+    await expect(auditStartupEntries(ctxWith([include]), NAME, warn)).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalledOnce()
   })
 
   it('ignores active, disabled, and absent required entries', async () => {

@@ -4,9 +4,36 @@ import type { ReviewDocument, ReviewNote } from '../shared/types';
 import type { BuildRun, RuntimeProbe } from '../shared/types';
 import type { ParameterState } from '../shared/parameters';
 import type { Measurement, MeasurementDocument } from '../shared/measurements';
+function publicationChoice(message: string, choices: string[]): Promise<string> {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'studio-publication-choice';
+    const label = document.createElement('p');
+    label.textContent = message;
+    dialog.append(label);
+    for (const choice of ['', ...choices]) {
+      const button = document.createElement('button');
+      button.textContent = choice || '取消';
+      button.onclick = () => dialog.close(choice);
+      dialog.append(button);
+    }
+    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue); };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || `请求失败 (${response.status})`); }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 409 && typeof init?.body === 'string' && (body.confirmFiles || body.models)) {
+      const choice = await publicationChoice(body.error, body.models ?? ['保存磁盘版本并继续']);
+      if (!choice) throw new Error('已取消，原文件未替换');
+      const selection = body.models ? { primaryModel: choice } : { confirmFiles: body.confirmFiles };
+      return request<T>(url, { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...selection }) });
+    }
+    throw new Error(body.error || `请求失败 (${response.status})`);
+  }
   return response.json();
 }
 /** CATIA converter state from GET api/cad-convert/status: not installed -> installed:false; probe failure -> installed:true with code/message; otherwise version and license flags. */
@@ -17,6 +44,8 @@ export type ExportFormat = 'glb' | 'stl' | 'obj' | 'step';
 export type CatiaFormat = 'CATPart' | 'CATProduct';
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const api = {
+  nativeStatus: (id:string,path:string) => request<{freecad:boolean;catia:boolean;catiaKind?:string}>(`api/projects/${id}/native-export?path=${encodeURIComponent(path)}`),
+  nativeExport: (id:string,path:string,format:'FCStd'|'CATPart',catiaKind?:string) => request<{path:string;name:string}>(`api/projects/${id}/native-export`,json('POST',{path,format,catiaKind})),
   plugins: () => request<Plugin[]>('api/plugins'),
   install: (source: string) => request<Plugin>('api/plugins', json('POST', { source })),
   enable: (id: string, enabled: boolean) => request<Plugin>(`api/plugins/${id}`, json('PATCH', { enabled })),
@@ -28,8 +57,8 @@ export const api = {
   probeRuntime: (executable: string) => request<RuntimeProbe>('api/runtime/probe', json('POST', { executable })),
   saveRuntime: (executable: string) => request<RuntimeProbe>('api/runtime', json('PUT', { executable })),
   builds: (id: string) => request<BuildRun[]>(`api/projects/${id}/builds`),
-  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null) => {
-    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { source, expectedSource, expectedParameters, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
+  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null }, candidate?: string) => {
+    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, candidate, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
   },
   parameters: (id: string, source: string) => request<ParameterState>(`api/projects/${id}/parameters?source=${encodeURIComponent(source)}`),
   saveParameters: (id: string, source: string, hash: string, values: Record<string, number>) => request<ParameterState>(`api/projects/${id}/parameters`, json('PUT', { source, hash, values })),
@@ -54,7 +83,7 @@ export const api = {
   assembly: (id: string) => request<AssemblyView>(api.assemblyUrl(id)),
   saveAssembly: (id: string, etag: string, assembly: Assembly) => request<AssemblyView>(api.assemblyUrl(id), json('PUT', { etag, assembly })),
   source: async (id: string, file: string) => { const r = await fetch(`${api.fileUrl(id, file)}&text=1`); if (!r.ok) throw new Error((await r.json()).error); return r.text(); },
-  saveSource: (id: string, file: string, text: string, baseText?: string | null) => request(`api/projects/${id}/file`, json('PUT', { path: file, text, baseText })),
+  saveSource: (id: string, file: string, text: string, baseText?: string | null, scope?: { partId?: string; baseRevision: string | null }) => request(`api/projects/${id}/file`, json('PUT', { ...scope, path: file, text, baseText })),
   history: (id: string) => request<Revision[]>(`api/projects/${id}/history`),
   checkpoint: (id: string, label: string) => request<Revision>(`api/projects/${id}/history`, json('POST', { label })),
   compareRevision: (id: string, revision: string) => request<RevisionComparison>(`api/projects/${id}/history/${revision}/compare`),

@@ -1,5 +1,5 @@
 /* Assistant flow body: full-width narration (figma 16/28 scaled 0.875 → 14/24
-   with the markdown token ladder), block gap 16. The Settings font-size
+   with the markdown token ladder), block gap 12. The Settings font-size
    preference rides the body-published axis: size follows
    --dsh-content-font-size and the line height keeps the 10px leading via the
    shared px delta. IconActions sit below the body with an explicit 16px top
@@ -17,7 +17,45 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
+}
+
+.proposal { font-size: 13px; color: var(--dsw-alias-label-secondary); }
+.proposal summary { cursor: pointer; padding-block: 4px; }
+.body :is(p, li) strong { font-weight: 600; }
+.body :is(h1,h2,h3,h4,h5,h6) {
+  margin: 20px 0 8px;
+  line-height: 1.55;
+  font-weight: 600;
+  text-wrap: pretty;
+}
+.body :is(h1,h2) { font-size: 1.25em; }
+.body h3 { font-size: 1.15em; }
+.body :is(h4,h5,h6) { font-size: 1.04em; }
+.body :is(p,ul,ol,blockquote) { margin-block: 10px; }
+.body li + li { margin-top: 4px; }
+.body hr {
+  height: 1px;
+  margin: 18px 0;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+}
+.body hr + :is(h1,h2,h3,h4) { margin-top: 0; }
+.body div:has(> table) + hr { display: none; }
+.body table:not(:has(th:nth-child(4))) { width: 100%; }
+.body table:has(th:nth-child(3)):not(:has(th:nth-child(4))) th:first-child { width: 30%; }
+.body table:has(th:nth-child(3)):not(:has(th:nth-child(4))) th:nth-child(2) { width: 26%; }
+@container (max-width: 520px) {
+  .body hr { margin-block: 14px; }
+  .body :is(p,ul,ol) { margin-block: 8px; }
+  .body table:not(:has(th:nth-child(4))) :is(td,th) { min-width: 68px; }
+}
+.body table:not(:has(th:nth-child(4), td:nth-child(4))) :is(td, th) {
+  padding: 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.body table:not(:has(th:nth-child(4))) th {
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
 }
 
 /* Wide markdown tables (the renderer's ≥4-column md-table-wide hook) span
@@ -52,9 +90,9 @@
 
 /* hidden="until-found" keeps a zero-height reasoning box in flex layout.
    Cancel the one gap that box would otherwise leave before the visible reply;
-   visible Assistant blocks retain the ordinary 16px rhythm. */
+   visible Assistant blocks retain the ordinary 12px rhythm. */
 .body > [data-turn-process-inline][hidden] {
-  margin-bottom: -16px;
+  margin-bottom: -12px;
 }
 
 /* Interrupted-turn terminal marker: quiet inline tag, no animation. Fixed

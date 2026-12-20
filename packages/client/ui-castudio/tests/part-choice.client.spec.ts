@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CadController, parseParts, type CadPart, type CadProject } from '../src/client/cad-controller.ts'
-import { offersPartChoice, partFolder, partSubgroup, recentParts, recommendPart, relativeTime } from '../src/client/part-choice.ts'
+import { partFolder, partSubgroup, recentParts, recommendPart, relativeTime } from '../src/client/part-choice.ts'
 import type { StudioBridge } from '../src/client/types.ts'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -58,17 +58,7 @@ describe('Session part signals', () => {
   })
 })
 
-describe('part choice gate', () => {
-  it('asks when a part beyond the root exists, or the root already carries work', () => {
-    expect(offersPartChoice([part('default'), part('lid')], false)).toBe(true)
-    expect(offersPartChoice([part('default', undefined, ['published'])], false)).toBe(true)
-    expect(offersPartChoice([part('default')], true)).toBe(true)
-  })
-
-  it('stays silent for a fresh project with neither parts nor history', () => {
-    expect(offersPartChoice([part('default')], false)).toBe(false)
-    expect(offersPartChoice([], true)).toBe(false)
-  })
+describe('part folders and activity', () => {
 
   it('maps the root part to the workspace root and other parts to their folders', () => {
     expect(partFolder('default')).toBe('./')
@@ -105,19 +95,14 @@ describe('part listing', () => {
     expect(request).toHaveBeenLastCalledWith('/api/projects/root/parts')
   })
 
-  it('reads the shown part from the first live workbench of the project or one of its parts', async () => {
+  it('reads the shown part from the session workbench of the project or one of its parts', async () => {
     const { controller } = bridge(() => [
-      { workspacePath: 'C:/CAD/other', state: { part: { slug: 'gear' } } },
-      { workspacePath: 'C:/CAD/root/parts/lid/', state: { part: { slug: 'lid' } } },
-      { workspacePath: 'C:\\CAD\\root', state: { part: { slug: 'default' } } },
+      { client: 'two', workspacePath: 'C:/CAD/root', state: { part: { slug: 'gear' } } },
+      { client: 'one', workspacePath: 'C:/CAD/root/parts/lid/', state: { part: { slug: 'lid' } } },
+      { client: 'one', workspacePath: 'C:\\CAD\\root', state: { part: { slug: 'default' } } },
     ])
-    expect(await controller.shownPart(project)).toBe('lid')
-    expect(await bridge(() => [{ workspacePath: 'C:/CAD/root', state: {} }]).controller.shownPart(project)).toBeUndefined()
+    expect(await controller.shownPart(project, 'one' as SessionId)).toBe('lid')
+    expect(await bridge(() => [{ client: 'one', workspacePath: 'C:/CAD/root', state: {} }]).controller.shownPart(project, 'one' as SessionId)).toBeUndefined()
   })
 
-  it('finds the first model file a part can be opened with', async () => {
-    const { controller } = bridge(() => [{ path: 'notes.md', kind: 'text' }, { path: 'lid.step', kind: 'model' }])
-    expect(await controller.firstModel(part('lid'))).toBe('lid.step')
-    expect(await bridge(() => [{ path: 'notes.md', kind: 'text' }]).controller.firstModel(part('lid'))).toBeUndefined()
-  })
 })

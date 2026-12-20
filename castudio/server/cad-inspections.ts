@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import type { Express } from 'express';
 import type { CadInspectionJob, CadInspectionResult, CadInspectionSource } from '../shared/cad-inspections.js';
 import { History } from './history.js';
+import type { Builds } from './builds.js';
 import { HttpError, jsonRead, jsonWrite, safePath, Store } from './storage.js';
 import { runProcess } from './process.js';
 
@@ -14,7 +15,7 @@ const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const isHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const pending = (job: CadInspectionJob) => ['queued', 'running'].includes(job.state);
-type Options = { process?: typeof runProcess; changed?: (id: string) => void };
+type Options = { process?: typeof runProcess; changed?: (id: string) => void; builds?: Pick<Builds, 'file'> };
 type Active = { job: CadInspectionJob; abort: AbortController; done: Promise<void> };
 
 function reference(value: unknown): CadInspectionSource {
@@ -23,6 +24,10 @@ function reference(value: unknown): CadInspectionSource {
   const relative = ref.path.replace(/\\/g, '/');
   if (!relative || relative.includes('\0') || relative.startsWith('/') || /^[a-z]:/i.test(relative) || /(^|\/)\.\.?($|\/)/.test(relative) || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, '仅支持项目内的 STEP/STP 文件');
   if (ref.revision !== undefined && (typeof ref.revision !== 'string' || !uuid.test(ref.revision))) throw new HttpError(400, '无效历史版本编号');
+  if (ref.build !== undefined) {
+    if (ref.revision || typeof ref.build !== 'string' || !uuid.test(ref.build)) throw new HttpError(400, '无效构建编号');
+    return { path: relative, build: ref.build };
+  }
   return { path: relative, ...(ref.revision ? { revision: ref.revision } : {}) };
 }
 
@@ -76,7 +81,10 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
   };
   async function input(project: string, ref: CadInspectionSource): Promise<Buffer> {
     let bytes: Buffer;
-    if (ref.revision) bytes = await history.file(project, ref.revision, ref.path);
+    if (ref.build) {
+      if (!options.builds) throw new HttpError(503, '构建服务不可用');
+      bytes = await options.builds.file(project, ref.build, ref.path);
+    } else if (ref.revision) bytes = await history.file(project, ref.revision, ref.path);
     else {
       const file = await safePath(store.workspace(project), ref.path);
       const before = await fs.stat(file);
@@ -94,7 +102,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     const staleInputs: Array<'source' | 'baseline'> = [];
     for (const name of ['source', 'baseline'] as const) {
       const ref = job[name]; if (!ref) continue;
-      const cacheKey = JSON.stringify([ref.path, ref.revision]);
+      const cacheKey = JSON.stringify([ref.path, ref.revision, ref.build]);
       let current = cache.get(cacheKey);
       if (!current) { current = input(project, ref).then(sha).catch(() => null); cache.set(cacheKey, current); }
       if (await current !== ref.sha256) staleInputs.push(name);
@@ -151,15 +159,20 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     return freshness(project, await verified(project, job), cache);
   }
 
-  app.get(base, async (q, r) => {
-    const project = String(q.params.id); await store.project(project);
+  async function recordsFor(project: string) {
+    await store.project(project);
     const root = await safePath(store.workspace(project), 'studio/cad-inspections', false);
     const entries = await fs.readdir(root, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    const records: CadInspectionJob[] = [], cache = new Map<string, Promise<string | null>>();
+    const records: CadInspectionJob[] = [];
     for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && uuid.test(entry.name)) {
       try { records.push(active.get(key(project, entry.name))?.job ?? await persisted(project, entry.name)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
+    return records;
+  }
+  app.get(base, async (q, r) => {
+    const project = String(q.params.id), records = await recordsFor(project);
+    const cache = new Map<string, Promise<string | null>>();
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     const result: CadInspectionJob[] = [];
     for (const job of records.slice(0, 50)) result.push(await read(project, job.id, cache));
@@ -170,6 +183,27 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     checkOpen(); const project = String(q.params.id); await store.project(project);
     const source = reference(q.body?.source), baseline = q.body?.baseline === undefined ? undefined : reference(q.body.baseline);
     const density = q.body?.density_kg_m3, suppliedHash = q.body?.expected_source_hash;
+    const checks = q.body?.checks;
+    if (checks !== undefined) {
+      if (!Array.isArray(checks) || checks.length > 128 || JSON.stringify(checks).length > 65536)
+        throw new HttpError(400, '局部检查需为最多 128 项的数组');
+      if (checks.length && !suppliedHash) throw new HttpError(400, '请先读取 STEP 面目录并提供对应摘要');
+      const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+      for (const c of checks) {
+        if (!c || !['section','profile','normal_angle','alignment','radius','diameter','plane_distance','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
+          || (c.kind !== 'section' && (!Number.isSafeInteger(c.a) || c.a < 0))
+          || (c.kind === 'section' && (c.target !== undefined || c.annotation !== undefined || c.a !== undefined || c.b !== undefined
+            || (c.depths !== undefined && (!Array.isArray(c.depths) || !c.depths.length || c.depths.length > 128 || c.depths.length % 2
+              || c.depths.some((d: number, i: number) => !Number.isFinite(d) || d <= (i ? c.depths[i-1] : 0))))))
+          || (c.annotation !== undefined && (typeof c.annotation !== 'string' || !c.annotation.trim() || c.annotation.length > 128))
+          || (c.kind === 'normal_angle' && !vector(c.normal))
+          || (c.b !== undefined && (!Number.isSafeInteger(c.b) || c.b < 0))
+          || [c.target, c.tolerance].some(n => n !== undefined && !Number.isFinite(n)) || c.tolerance < 0
+          || [c.evidence, c.toleranceSource].some(s => s !== undefined && (typeof s !== 'string' || !s.trim()))
+          || (['section','profile','tangent','normal_angle'].includes(c.kind) && (!vector(c.origin) || !vector(c.direction))))
+          throw new HttpError(400, '局部检查的面、坐标、依据或公差无效');
+      }
+    }
     const expected = typeof suppliedHash === 'string' && /^sha256:[a-f0-9]{64}$/.test(suppliedHash) ? suppliedHash.slice(7) : suppliedHash;
     if (density !== undefined && (typeof density !== 'number' || !Number.isFinite(density) || density <= 0 || density > 100000)) throw new HttpError(400, '密度必须为 0–100000 kg/m³ 之间的正数');
     if (expected !== undefined && !isHash(expected)) throw new HttpError(400, '无效源文件摘要');
@@ -199,6 +233,11 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
         try {
           abort.signal.throwIfAborted(); job.state = 'running'; await save();
           const args = ['-u', script, sourceFile, '--output', output, ...(baselineFile ? ['--baseline', baselineFile] : [])];
+          if (checks !== undefined) {
+            const file = await location(project, run, 'checks.json', false);
+            await jsonWrite(file, checks);
+            args.push('--checks', file);
+          }
           const result = await execute(runtime.python!, args, { cwd: output, signal: abort.signal, timeout: 30 * 60 * 1000, output: append });
           abort.signal.throwIfAborted();
           if (result.timedOut || result.code !== 0) throw new Error(result.timedOut ? 'CAD 检查超时' : `CAD 检查进程退出码 ${result.code}`);
@@ -206,6 +245,8 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
           const report = await location(project, run, 'inspection.json');
           if ((await fs.stat(report)).size > 16 * 1024 * 1024) throw new Error('检查结果超过 16 MB');
           const inspected = checkedResult(await jsonRead(report, null), sourceHash, baselineHash);
+          if (checks && (!Array.isArray(inspected.features?.faces) || inspected.features.checks?.length !== checks.length))
+            throw new Error('局部检查结果不完整');
           for (const file of Object.values(inspected.comparison?.exported_files ?? {})) {
             const artifact = await location(project, run, file);
             const stat = await fs.stat(artifact);
@@ -233,7 +274,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     if (task) { task.abort.abort(); await task.done; }
     r.json(await read(project, run));
   });
-  return { dispose: async () => {
+  return { read, recordsFor, dispose: async () => {
     disposed = true;
     for (const start of starts) start.abort.abort();
     for (const task of active.values()) task.abort.abort();

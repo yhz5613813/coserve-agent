@@ -338,7 +338,8 @@ test('one project keeps a separate viewport per CAD instance', async () => {
     const event = await stream.waitFor(e => e.type === 'viewport_command');
     assert.equal(event.data.client, 'session-b');
     assert.equal(event.data.command.action, 'fit');
-    void fetch(`${f.base}/api/projects/${f.id}/viewport/results/${event.data.id}`, json({ ok: true, state: beta }));
+    assert.equal((await fetch(`${f.base}/api/projects/${f.id}/viewport/results/${event.data.id}?client=session-a`, json({ ok: true, state: alpha }))).status, 404);
+    void fetch(`${f.base}/api/projects/${f.id}/viewport/results/${event.data.id}?client=session-b`, json({ ok: true, state: beta }));
     assert.equal((await pending).status, 200);
   } finally { await f.cleanup(); }
 });

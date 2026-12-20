@@ -1,6 +1,7 @@
 /* Atomic reference metrics stay inside the composer line. */
 
 .chip {
+  position: relative;
   display: inline-flex;
   align-items: baseline;
   gap: 3px;
@@ -8,6 +9,29 @@
   color: var(--dsw-alias-state-business-primary);
   user-select: none;
 }
+
+.remove {
+  position: absolute;
+  right: -4px;
+  top: -5px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%; corner-shape: round;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-base);
+  font: 14px/16px sans-serif;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.remove::before { content: '×'; }
+@media (hover: hover) {
+  .chip:hover .remove { opacity: 1; pointer-events: auto; }
+}
+.remove:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .remove { opacity: 1; pointer-events: auto; } }
 
 .marker {
   flex: none;

@@ -113,6 +113,7 @@ beforeEach(() => {
 })
 
 describe('PiAiAdapter provider routing', () => {
+
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url)
@@ -463,6 +464,9 @@ describe('PiAiAdapter provider routing', () => {
 
   it.each([
     [401, 'AUTH'],
+    [403, 'FORBIDDEN'],
+    // Fetch hides a 407 sent by an origin as a network error.
+    [407, 'TRANSPORT'],
     [400, 'INVALID_REQUEST'],
     [429, 'RATE_LIMIT'],
     [500, 'SERVER'],
@@ -583,7 +587,7 @@ describe('provider profile lifecycle', () => {
     expect(typeof info.context?.contextWindow).toBe('number')
   })
 
-  it('exposes pi-ai model thinking levels verbatim without inventing a provider default', async () => {
+  it('defaults to a supported thinking level and leaves non-reasoning models alone', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(LlmPiAi, {
@@ -602,6 +606,7 @@ describe('provider profile lifecycle', () => {
         },
       })
     const extended = await ctx.llm.resolveModelInfo('openai', 'gpt-5.6-sol')
+    expect(extended.reasoning?.defaultEffort).toBe(ReasoningEffortId('medium'))
     expect(extended.reasoning?.efforts.map(effort => effort.id)).toEqual([
       ReasoningEffortId('off'),
       ReasoningEffortId('low'),
@@ -712,7 +717,6 @@ describe('provider profile lifecycle', () => {
     await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('high'),
       messages: [],
     })
     // The declared value, not the canonical level name, goes on the wire.

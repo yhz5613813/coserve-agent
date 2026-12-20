@@ -42,11 +42,13 @@ export const ENV_OVERRIDES = {
  * decodes output bytes as UTF-8, but Windows PowerShell 5.1 (the last-resort
  * executable fallback) writes the console/OEM code page by default, which
  * garbles non-ASCII output; pwsh 7 defaults to UTF-8 and is unaffected. The
- * statements ride on line 1 after `; ` separators so PowerShell error line
- * numbers stay accurate.
+ * ACL runner sets the private console code page before a constrained shell
+ * starts, since that shell cannot assign Console properties or construct
+ * UTF8Encoding. StreamWriter.Null supplies BOM-free UTF-8 for native stdin.
+ * Keep line 1 intact so PowerShell error line numbers stay accurate.
  */
 export const ENCODING_PREAMBLE =
-  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
+  'if ($ExecutionContext.SessionState.LanguageMode -eq "FullLanguage") { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding } else { $OutputEncoding = [System.IO.StreamWriter]::Null.Encoding }; '
 
 /** Default SIGTERM→SIGKILL grace period (the `graceMs` config). */
 const DEFAULT_GRACE_MS = 3_000

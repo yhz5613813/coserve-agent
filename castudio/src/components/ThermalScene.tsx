@@ -1,9 +1,14 @@
-import {useEffect,useRef,useState} from 'react';
+import {useContext,useEffect,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {TransformControls} from 'three/addons/controls/TransformControls.js';
 import type {MutableRefObject} from 'react';
 import type {ThermalSelection,ThermalSurface,SurfacePatch,Vec3} from '../../shared/thermal';
+import {StageContext} from './Stage';
+import {coveredArea} from '../scene/free-area';
+import {fieldColor} from '../scene/solid-field';
+import {StudioGrid} from '../scene/studio-look';
 import {rectangleCorners,rectangleOverlay,add,sub,scale,dot,cross} from '../thermal/patch-geometry';
 
 export type ThermalPose={position:Vec3;target:Vec3;up:Vec3;source?:string};
@@ -14,22 +19,29 @@ type Props={identity:string;sourceHash?:string;surface:Pick<ThermalSurface,'poin
   onPlace?:(face:number,point:Vec3)=>void;onCommit?:(selection:ThermalSelection)=>void;
   onPreview?:(selection:ThermalSelection|null)=>void;onError?:(message:string)=>void};
 
-/** Shared, demand-rendered thermal scene; all coordinates remain in metres. */
+/** Shared, demand-rendered thermal scene over the main viewport; all coordinates remain in metres. */
 export function ThermalScene(props:Props){
-  const host=useRef<HTMLDivElement>(null),latest=useRef(props);latest.current=props;
+  const {layer}=useContext(StageContext),host=useRef<HTMLDivElement>(null),latest=useRef(props);latest.current=props;
   const engine=useRef<{paint:()=>void;overlays:()=>void;view:(direction:string)=>void}|null>(null),[ready,setReady]=useState(0);
   useEffect(()=>{
-    const target=host.current!;let disposed=false;let cleanup=()=>{};
+    const target=host.current;if(!target)return;let disposed=false;let cleanup=()=>{};
     try{
       const {surface}=latest.current,vertices=surface.points.length/3;
       if(!vertices||surface.points.length%3||!surface.points.every(Number.isFinite)||!surface.faces.length||surface.faces.length%3||!surface.faces.every(v=>Number.isInteger(v)&&v>=0&&v<vertices))throw new Error('热表面网格无效');
       const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(surface.points,3));geometry.setIndex(surface.faces);geometry.computeVertexNormals();geometry.computeBoundingBox();
       const colors=new Float32Array(vertices*3);geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
-      const material=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
-      const mesh=new THREE.Mesh(geometry,material),scene=new THREE.Scene();scene.background=new THREE.Color('#171b22');scene.add(mesh);
+      // A case being edited is lit like a solid; a temperature field keeps its exact colours.
+      const material=latest.current.overlays?new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}):new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
+      const mesh=new THREE.Mesh(geometry,material),scene=new THREE.Scene();scene.background=new THREE.Color(getComputedStyle(target).getPropertyValue('--embed-surface').trim());scene.add(mesh,new THREE.AmbientLight(0xffffff,1.7));
+      const light=new THREE.DirectionalLight(0xffffff,1.6);light.position.set(.5,-1,1.6);scene.add(light);
+      const edges=new THREE.LineSegments(new THREE.EdgesGeometry(geometry,30),new THREE.LineBasicMaterial({color:'#24313b',transparent:true,opacity:.5}));scene.add(edges);
+      const grid=new StudioGrid();grid.setInk(!!target.closest('[data-theme=dark]'));grid.frame(geometry.boundingBox!);scene.add(grid);
       const overlayRoot=new THREE.Group();scene.add(overlayRoot);
       const bounds=geometry.boundingBox!,center=bounds.getCenter(new THREE.Vector3()),span=Math.max(bounds.getSize(new THREE.Vector3()).length(),1e-6);
-      const camera=new THREE.PerspectiveCamera(40,1,span/10000,span*100);camera.up.set(0,0,1);camera.position.copy(center).add(new THREE.Vector3(span,-span,span*.8));
+      const camera=new THREE.PerspectiveCamera(34,1,span/1000,span*100);camera.up.set(0,0,1);
+      const distance=()=>span*.5/Math.sin(THREE.MathUtils.degToRad(17))*1.04*coveredArea(target).scale;
+      let fitted=coveredArea(target).scale;
+      camera.position.copy(center).addScaledVector(new THREE.Vector3(.8,-1.25,.95).normalize(),distance());
       const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));target.appendChild(renderer.domElement);
       const controls=new OrbitControls(camera,renderer.domElement);controls.target.copy(center);
       if(latest.current.pose?.current&&latest.current.pose.current.source===latest.current.sourceHash){const pose=latest.current.pose.current;camera.position.fromArray(pose.position);camera.up.fromArray(pose.up);controls.target.fromArray(pose.target);}
@@ -73,7 +85,7 @@ export function ThermalScene(props:Props){
         const field=latest.current.field;
         if(field&&field.values.length!==vertices)throw new Error('温度场与热表面顶点数量不一致');
         for(let i=0;i<vertices;i++){
-          if(field){const fraction=Math.max(0,Math.min(1,(field.values[i]-field.min)/Math.max(field.max-field.min,1e-8)));color.setHSL((1-fraction)*.66,1,.5);}else color.set('#96a4b7');
+          if(field){const fraction=Math.max(0,Math.min(1,(field.values[i]-field.min)/Math.max(field.max-field.min,1e-8)));fieldColor(fraction,color);}else color.set('#c9cbc8');
           color.toArray(colors,i*3);
         }
         geometry.attributes.color.needsUpdate=true;render();
@@ -135,18 +147,22 @@ export function ThermalScene(props:Props){
         if(position&&embeddedStart){embeddedStart=null;latest.current.onCommit?.({kind:'embedded',center_m:position});}latest.current.onPreview?.(null);
       });
       renderer.domElement.addEventListener('pointerdown',pointerDown,true);renderer.domElement.addEventListener('pointermove',pointerMove,true);renderer.domElement.addEventListener('pointerup',pointerUp,true);renderer.domElement.addEventListener('pointercancel',cancelDrag);window.addEventListener('keydown',escape);
-      const resize=new ResizeObserver(()=>{if(target.clientWidth<2||target.clientHeight<2)return;renderer.setSize(target.clientWidth,target.clientHeight);camera.aspect=target.clientWidth/target.clientHeight;camera.updateProjectionMatrix();render();});resize.observe(target);
-      cleanup=()=>{remember();resize.disconnect();cancelAnimationFrame(frameId);window.removeEventListener('keydown',escape);renderer.domElement.removeEventListener('pointerdown',pointerDown,true);renderer.domElement.removeEventListener('pointermove',pointerMove,true);renderer.domElement.removeEventListener('pointerup',pointerUp,true);renderer.domElement.removeEventListener('pointercancel',cancelDrag);clearOverlays();transform.dispose();controls.dispose();geometry.dispose();material.dispose();renderer.dispose();renderer.domElement.remove();};
+      const resize=new ResizeObserver(()=>{if(target.clientWidth<2||target.clientHeight<2)return;renderer.setSize(target.clientWidth,target.clientHeight);camera.aspect=target.clientWidth/target.clientHeight;const {width,height,left,right,top,bottom,scale}=coveredArea(target);
+        // Less free room moves the camera away by the same proportion and keeps the user's zoom.
+        if(scale!==fitted){camera.position.sub(controls.target).multiplyScalar(scale/fitted).add(controls.target);fitted=scale;controls.update();}
+        camera.setViewOffset(width,height,(right-left)/2,(bottom-top)/2,width,height);render();});resize.observe(target);
+      for(const card of target.closest('.studio-stage')?.querySelectorAll('[data-covers]')??[])resize.observe(card);
+      cleanup=()=>{remember();resize.disconnect();cancelAnimationFrame(frameId);window.removeEventListener('keydown',escape);renderer.domElement.removeEventListener('pointerdown',pointerDown,true);renderer.domElement.removeEventListener('pointermove',pointerMove,true);renderer.domElement.removeEventListener('pointerup',pointerUp,true);renderer.domElement.removeEventListener('pointercancel',cancelDrag);clearOverlays();transform.dispose();controls.dispose();geometry.dispose();material.dispose();edges.geometry.dispose();edges.material.dispose();grid.dispose();renderer.dispose();renderer.domElement.remove();};
       engine.current={paint,overlays:()=>drawOverlays(),view:direction=>{
-        const offset=direction==='top'?new THREE.Vector3(0,0,span*1.9):direction==='bottom'?new THREE.Vector3(0,0,-span*1.9):direction==='front'?new THREE.Vector3(0,-span*1.9,0):new THREE.Vector3(span,-span,span*.8);
+        const offset=(direction==='top'?new THREE.Vector3(0,0,1):direction==='bottom'?new THREE.Vector3(0,0,-1):direction==='front'?new THREE.Vector3(0,-1,0):new THREE.Vector3(.8,-1.25,.95)).normalize().multiplyScalar(distance());
         camera.up.set(0,direction==='top'||direction==='bottom'?1:0,direction==='top'||direction==='bottom'?0:1);camera.position.copy(center).add(offset);controls.target.copy(center);controls.update();remember();
       }};paint();drawOverlays();setReady(value=>value+1);
     }catch(error){latest.current.onError?.((error as Error).message);cleanup();}
     return()=>{disposed=true;engine.current=null;cleanup();};
-  },[props.identity]);
+  },[props.identity,layer]);
   useEffect(()=>{try{engine.current?.paint();}catch(error){props.onError?.((error as Error).message);}},[props.field,ready]);
   useEffect(()=>{engine.current?.overlays();},[props.overlays,props.activeId,props.disabled,props.tool,ready]);
-  return <div className="thermal-stage"><div className="thermal-canvas thermal-scene" ref={host} aria-label="热工况三维编辑视口"/>
-    <div className="thermal-scene-views" role="toolbar" aria-label="热模型视角">{[['bottom','底视'],['top','俯视'],['front','前视'],['fit','适应视图']].map(([direction,label])=><button className="button" key={direction} onClick={()=>engine.current?.view(direction)}>{label}</button>)}</div>
-  </div>;
+  return layer&&createPortal(<div className="thermal-stage" data-picking={props.tool === 'place' && !props.disabled || undefined}><div className="thermal-canvas" ref={host} aria-label="热分析三维视口"/>
+    <div className="stage-tools" role="toolbar" aria-label="热模型视角">{[['fit','适应'],['top','俯视'],['bottom','底视'],['front','前视']].map(([direction,label])=><button className="tool-button" key={direction} onClick={()=>engine.current?.view(direction)}><span>{label}</span></button>)}</div>
+  </div>,layer);
 }

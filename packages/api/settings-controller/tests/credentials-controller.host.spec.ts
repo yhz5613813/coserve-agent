@@ -78,6 +78,14 @@ describe('the credentials Remote namespace a configuration surface calls', () =>
     expect(JSON.stringify(described)).not.toContain('sk-seeded')
   })
 
+  it('rejects an acknowledged write when runtime still resolves the previous key', async () => {
+    class Stale extends MemoryCredentials {
+      override async set(): Promise<void> { /* dropped write */ }
+    }
+    const controller = await boot({ TEST_API_KEY: 'old-key' }, Stale)
+    await expect(controller.set('TEST_API_KEY', 'new-key')).rejects.toThrow('Runtime credential did not match the saved value')
+  })
+
   it('reports an invalid reference as bad-request', async () => {
     const controller = await boot()
     for (const call of [

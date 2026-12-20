@@ -1,6 +1,6 @@
-DeepSeek Harness is unavailable
+CoServe AI is unavailable
 The application could not start or stopped unexpectedly.
-Another DSH instance (such as dsh web or the desktop app) is running. They cannot start at the same time. Quit the other running DSH instance, then restart.
+Another CoServe AI instance (such as CoServe AI Web or the desktop app) is running. They cannot start at the same time. Quit the other running CoServe AI instance, then restart.
 The diagnostic report could not be saved. You can provide a screenshot of this dialog when requesting support.
 Exit
 Restart

@@ -90,6 +90,9 @@ export class DesktopUpdateCoordinator {
   /** Reason ordinary updates are suspended, independently of the last operation result. */
   get configurationFailure(): 'startup' | 'cleanup' | undefined { return this.configurationError }
 
+  /** Whether this installation has an update source; without one every check fails. */
+  get available(): boolean { return this.enabled() }
+
   /** Selected runtime channel, including while a new feed is being checked. */
   get selectedChannel(): DesktopUpdateChannel { return this.channel }
 

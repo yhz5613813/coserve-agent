@@ -1,3 +1,5 @@
+import { reviewPublication } from './constraint-review.js';
+import { isDeepStrictEqual } from 'node:util';
 import {Optimizations,optimizationRoutes} from './optimization.js';
 import {Deliveries,deliveryRoutes} from './delivery.js';
 import { parametricRoutes } from './parametric.js';
@@ -18,6 +20,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { Store, safePath, scanArtifacts, foreignTopLevel, isPartId, rootOf, HttpError, jsonRead, jsonWrite } from './storage.js';
 import { assemblyRoutes } from './assembly.js';
+import { activeBinding, bindPart, saveRelations, switchBinding, targetPath, validateRelations, type Binding } from './relations.js';
 import type { Part, PartRunStatus } from '../shared/types.js';
 import { Events } from './events.js';
 import { watchWorkspace } from './watch.js';
@@ -45,7 +48,19 @@ export const healthRoute = (ready: () => boolean): express.RequestHandler => (_r
 
 export async function createApp(dataRoot: string, options: { viewport?: ViewportRouteOptions; projects?: string } = {}) {
   const store = new Store(dataRoot, options.projects); await store.init();
-  const history = new History(store);
+  const drafts = new Map<string, { partId: string; window: string; expires: number }>();
+  function draftWindows(partId?: string) {
+    const active: string[] = [];
+    for (const [key, draft] of drafts) {
+      if (draft.expires <= Date.now()) drafts.delete(key);
+      else if (draft.partId === partId) active.push(draft.window);
+    }
+    return active;
+  }
+  const history = new History(store, async id => {
+    const windows = draftWindows((await store.project(id)).partId);
+    if (windows.length) throw new HttpError(409, '窗口 ' + windows.join('、') + ' 有未保存源码，请先保存或关闭该窗口');
+  });
   const reviews = new Reviews(store, history);
   const parameters = new Parameters(store, history);
   const measurements = new Measurements(store, history);
@@ -75,7 +90,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const result = await change;
     for (const project of await store.projects()) {
       const workspace = store.workspace(project.id);
-      const guide = path.join(workspace, '.agents', 'skills', 'castudio', 'SKILL.md');
+      const guide = path.join(workspace, '.coserve', 'skills', 'castudio', 'SKILL.md');
       if (await fs.stat(guide).then(s => s.isFile(), error => { if (error.code !== 'ENOENT') throw error; return false; })) await plugins.syncWorkspace(workspace);
     }
     return result;
@@ -88,8 +103,9 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   deliveryRoutes(app,new Deliveries(store,optimizations,history,builds,thermal));
   // Part statuses (GET parts) derive from publishes and runs, so their completion refreshes the root's part list.
   const partsChanged=(id:string)=>events.emit(rootOf(id),'parts_changed',{});
-  const parametric=parametricRoutes(app,store,history,(id,open)=>{partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});});
-  const cadInspections=cadInspectionRoutes(app,store,history,{changed:id=>events.emit(id,'artifacts_changed',{})});
+  const parametric=parametricRoutes(app,store,history,(id,open)=>{events.emit(id,'parametric_changed',{});partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});},
+    (id,operation)=>events.emit(id,'parametric_changed',{operation}));
+  const cadInspections=cadInspectionRoutes(app,store,history,{builds,changed:id=>events.emit(id,'artifacts_changed',{})});
   const structural=structuralRoutes(app,store,partsChanged);
   assemblyRoutes(app,store,history,events);
   /** The latest run record under `dir/<run id>/run.json`, as the services write them. */
@@ -103,11 +119,13 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const record = await store.project(part.id), workspace = store.workspace(part.id);
     const index = await fs.stat(path.join(store.projectRoot(part.id), 'history', 'index.json')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
     const updatedAt = index && index.mtime.toISOString() > record.updatedAt ? index.mtime.toISOString() : record.updatedAt;
-    const published = !!await jsonRead(path.join(workspace, 'parametric', 'published.json'), null) || (await scanArtifacts(workspace, foreignTopLevel(part.id))).some(f => f.category === 'cad' && /\.(step|stp)$/i.test(f.name));
+    const current = (await history.publications(part.id))[0];
+    const published = current ? !!current.formats.length : !!await jsonRead(path.join(workspace, 'parametric', 'published.json'), null) || (await scanArtifacts(workspace, foreignTopLevel(part.id))).some(f => f.category === 'cad' && /\.(step|stp)$/i.test(f.name));
     const structuralRun = await latestRun(path.join(workspace, 'structural')), thermalRun = await latestRun(path.join(store.projectRoot(part.id), 'thermal'));
     const structuralState = structuralRun && ['queued', 'running'].includes(structuralRun.state) && !structural.running(structuralRun.id) ? 'interrupted' : structuralRun?.state;
-    return { ...part, updatedAt, published, structural: runStatus(structuralState), thermal: runStatus(thermalRun?.state) };
+    return { ...part, updatedAt, published, currentRevision: current?.id, primarySource: current?.primarySource, formats: current?.formats, structural: runStatus(structuralState), thermal: runStatus(thermalRun?.state) };
   };
+  const listParts = async (rootId: string) => Promise.all((await store.parts(rootId)).map(partStatus));
   app.get('/api/projects/:id/measurements', async (req, res) => res.json(await measurements.read(req.params.id)));
   app.post('/api/projects/:id/measurements', async (req, res) => {
     const value = await measurements.change(req.params.id, req.body.etag, { add: req.body.measurement });
@@ -121,7 +139,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.post('/api/runtime/probe', async (req, res) => res.json(await builds.runtime.probe(req.body.executable)));
   app.put('/api/runtime', async (req, res) => res.json(await builds.runtime.save(req.body.executable)));
   app.get('/api/projects/:id/builds', async (req, res) => res.json(await builds.list(req.params.id)));
-  app.post('/api/projects/:id/builds', async (req, res) => res.status(202).json(await builds.start(req.params.id, req.body.source, req.body.expectedSource, req.body.expectedParameters, req.body.engine)));
+  app.post('/api/projects/:id/builds', async (req, res) => res.status(202).json(await builds.start(req.params.id, req.body.source, req.body.expectedSource, req.body.expectedParameters, req.body.engine, req.body.candidate, req.body)));
   app.get('/api/projects/:id/parameters', async (req, res) => res.json(await parameters.read(req.params.id, req.query.source)));
   app.put('/api/projects/:id/parameters', async (req, res) => {
     const value = await parameters.save(req.params.id, req.body.source, req.body.hash, req.body.values);
@@ -129,7 +147,16 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.get('/api/projects/:id/builds/:run', async (req, res) => res.json(await builds.read(req.params.id, req.params.run)));
   app.post('/api/projects/:id/builds/:run/cancel', async (req, res) => res.json(await builds.cancel(req.params.id, req.params.run)));
-  app.post('/api/projects/:id/builds/:run/publish', async (req, res) => res.json(await builds.publish(req.params.id, req.params.run)));
+  app.post('/api/projects/:id/builds/:run/publish', async (req, res) => {
+    const inspection = req.body?.inspectionRun === undefined ? undefined
+      : await cadInspections.read(req.params.id, req.body.inspectionRun);
+    const value = await builds.publish(req.params.id, req.params.run, false, req.body, inspection, cadInspections.recordsFor);
+    partsChanged(req.params.id);
+    res.json(value);
+  });
+  app.get('/api/projects/:id/builds/:run/preview/:index', async (req, res) => {
+    res.type('application/octet-stream').send(await builds.preview(req.params.id, req.params.run, Number(req.params.index)));
+  });
   app.get('/api/projects/:id/builds/:run/file', async (req, res) => {
     const file = String(req.query.path || '');
     res.set('X-Content-Type-Options', 'nosniff').attachment(path.basename(file)).send(await builds.file(req.params.id, req.params.run, file));
@@ -193,10 +220,138 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   app.patch('/api/projects/:id', async (req, res) => res.json(await store.renameProject(req.params.id, String(req.body?.name ?? ''))));
   app.delete('/api/projects/:id', async (req, res) => res.json(await store.deleteProject(req.params.id)));
   app.get('/api/projects/:id/events', async (req, res) => { await store.project(req.params.id); events.connect(req.params.id, res, Number(req.get('last-event-id') || 0)); });
-  app.get('/api/projects/:id/files', async (req, res) => { await store.project(req.params.id); res.json(await scanArtifacts(store.workspace(req.params.id), foreignTopLevel(req.params.id))); });
-  app.get('/api/projects/:id/parts', async (req, res) => res.json(await Promise.all((await store.parts(req.params.id)).map(partStatus))));
+  app.get('/api/projects/:id/files', async (req, res) => {
+    const id = req.params.id, current = (await history.publications(id))[0];
+    const files = await scanArtifacts(store.workspace(id), foreignTopLevel(id), !!current);
+    res.json(files);
+  });
+  app.get('/api/projects/:id/part-suggestions', async (req, res) => res.json(await store.suggestions(req.params.id)));
+  app.post('/api/projects/:id/constraint-review', async (req, res) => {
+    const id = req.params.id;
+    const part = await store.project(id);
+    if (!part.partId || req.body?.partId !== part.partId) throw new HttpError(409, '零件已变化');
+    res.json(await reviewPublication(history, id, req.body.requestId, req.body.rows, run => cadInspections.read(id, run)));
+  });
+  app.get('/api/projects/:id/publications', async (req, res) => res.json(await history.publications(req.params.id)));
+  app.get('/api/projects/:id/publications/:revision/features', async (req, res) => res.json(await history.features(req.params.id, req.params.revision)));
+  app.post('/api/projects/:id/publications/:revision/restore', async (req, res) => {
+    const { id, revision } = req.params;
+    const { baseRevision, requestId, partId } = req.body;
+    if (typeof requestId !== 'string' || !requestId || requestId.length > 128) throw new HttpError(400, '请提供请求编号');
+    const restored = await modify(id, async () => {
+      if ((await store.project(id)).partId !== partId || parametric.workerPort(id)) throw new HttpError(409, '请确认目标零件并关闭参数化编辑器');
+      return history.restorePublication(id, revision, baseRevision, requestId, req.body.confirmFiles);
+    });
+    partsChanged(id); events.emit(id, 'artifacts_changed', {}); events.emit(id, 'history_changed', {});
+    res.json(restored);
+  });
+  app.get('/api/projects/:id/parts', async (req, res) => res.json(await listParts(req.params.id)));
+  // Host choices live with project metadata, outside the editable workspace.
+  app.post('/api/projects/:id/target/new', async (req, res) => {
+    const { sessionId, name } = req.body ?? {};
+    if (typeof sessionId !== 'string' || !sessionId.trim() || typeof name !== 'string' || !name.trim() || name.length > 60)
+      throw new HttpError(400, '会话或零件名称无效');
+    const root = rootOnly(req.params.id);
+    const created = await modify(root, async () => {
+      if (await activeBinding(store, root, sessionId)) throw new HttpError(409, '已有修改目标');
+      const part = await store.createFreshPart(root, name);
+      if (!part.partId) throw new HttpError(409, '新零件缺少标识');
+      const release = store.acquire(part.id);
+      try { await bindPart(store, root, sessionId, { partId: part.partId }); }
+      finally { release(); }
+      return part;
+    });
+    events.emit(root, 'parts_changed', {});
+    res.status(201).json(created);
+  });
+  app.post('/api/projects/:id/target', async (req, res) => {
+    const { sessionId, partId, part, revision } = req.body;
+    if (!sessionId || typeof sessionId !== 'string' || !partId) throw new HttpError(400, '请选择会话和零件');
+    const root = rootOnly(req.params.id);
+    await modify(root, async () => {
+      const file = targetPath(store, root, sessionId);
+      const previous = await jsonRead<Binding | null>(file, null);
+      const rows = await store.parts(root);
+      const row = rows.find(p => p.partId === partId && p.slug === part);
+      if (!row) throw new HttpError(409, '零件已变化');
+      // Child publications and relation writes acquire their own part lock.
+      const releases: Array<() => void> = [];
+      try {
+        for (const item of rows) {
+          if (item.id !== root && (item === row || item.partId === previous?.partId)) releases.push(store.acquire(item.id));
+        }
+        const current = await activeBinding(store,root,sessionId);
+        const next = switchBinding(current, partId, req.body.expectedVersion);
+        if (((await partStatus(row)).currentRevision ?? null) !== revision) throw new HttpError(409, '零件或修订已变化');
+        if (next !== current) await bindPart(store,root,sessionId,next);
+      } finally { for (const release of releases) release(); }
+    });
+    res.json({ ok: true });
+  });
+  app.put('/api/projects/:id/draft', async (req, res) => {
+    const { client, dirty } = req.body;
+    if (!client || typeof client !== 'string' || typeof dirty !== 'boolean') throw new HttpError(400, '草稿状态无效');
+    const partId = (await store.project(req.params.id)).partId!;
+    if (req.body.partId !== undefined && req.body.partId !== partId) throw new HttpError(409, '草稿所属零件已更换');
+    const windowId = String(req.body.windowId ?? client);
+    const key = JSON.stringify([partId, client, windowId]);
+    if (dirty) drafts.set(key, { partId, window: client + ' / ' + windowId.slice(0, 8), expires: Date.now() + 120000 });
+    else drafts.delete(key);
+    res.json({ ok: true });
+  });
+  app.get('/api/projects/:id/target', async (req, res) => {
+    if (typeof req.query.client !== 'string' || !req.query.client) throw new HttpError(400, '缺少会话');
+    await store.project(req.params.id);
+    const binding = await activeBinding(store,req.params.id,req.query.client);
+    if (!binding) return res.json(null);
+    if (req.query.selection === '1') return res.json({ partId: binding.partId, relationVersion: binding.relationVersion ?? 0 });
+    const target = (await listParts(req.params.id)).find(p => p.partId === binding.partId);
+    if (!target) throw new HttpError(409, '原零件已失效，请重新选择');
+    const windows = draftWindows(target.partId);
+    res.json({ ...target, revision: target.currentRevision ?? null, dirty: windows.length > 0, draftWindows: windows,
+      relationVersion: binding.relationVersion ?? 0, relations: binding.relations });
+  });
+  app.post('/api/projects/:id/relations', async (req, res) => {
+    const { sessionId, partId, baseRevision, version, relations } = req.body;
+    if (!sessionId || typeof sessionId !== 'string') throw new HttpError(400, '缺少约束会话');
+    const clearing = Array.isArray(relations?.offsets) && !relations.offsets.length;
+    const mode: 'step'|'assembly' = clearing ? req.body.mode : validateRelations(relations);
+    if (mode!=='step' && mode!=='assembly') throw new HttpError(400,'清空需要指定约束类型');
+    if (!clearing) {
+      const unique = new Map<string,typeof relations.offsets[number]>();
+      for (const r of relations.offsets) {
+        const key = JSON.stringify([r.a,r.b,r.axis,r.mm,r.tolerance,r.evidence,r.toleranceSource]);
+        if (!unique.has(key)) unique.set(key,r);
+      }
+      relations.offsets = [...unique.values()];
+    }
+    const id = req.params.id;
+    const result = await modify(id, async () => {
+      const current = await activeBinding(store,id,sessionId);
+      if (!current || current.partId !== partId || (await store.project(id)).partId !== partId
+        || ((await history.publications(id))[0]?.id ?? null) !== baseRevision || (current.relationVersion ?? 0) !== version)
+        throw new HttpError(409, '修改目标、修订或约束已变化');
+      const previous = current.relations?.[mode];
+      if (clearing && !previous) throw new HttpError(409, '没有可清空的约束');
+      if (!clearing && previous?.anchors.some(old => relations.anchors.some((next: typeof old) =>
+        next.name === old.name && !isDeepStrictEqual(old, next)) && previous.offsets.some(r =>
+          (r.a === old.name || r.b === old.name) && relations.offsets.some((n: typeof r) => isDeepStrictEqual(r, n)))))
+        throw new HttpError(409, '保留已有偏移时不能改变其基准，请重新选择并确认。');
+      const reason = typeof req.body.changeReason === 'string' ? req.body.changeReason.trim().slice(0,1024) : undefined;
+      if (previous && !reason && previous.offsets.some(old =>
+        !relations.offsets.some((next: typeof old) => next.a === old.a && next.b === old.b && next.axis === old.axis
+          && next.evidence === old.evidence && next.mm === old.mm && next.tolerance === old.tolerance && next.toleranceSource === old.toleranceSource)))
+        throw new HttpError(409, '遗漏或修改了已有约束，请保留原项或提供明确的修改依据 changeReason');
+      const updated = { ...current, relations: { ...current.relations }, relationVersion: version + 1 };
+      if (clearing) delete updated.relations[mode];
+      else updated.relations[mode] = relations;
+      await saveRelations(store,id,current,updated.relations,reason);
+      return { partId, relations: updated.relations, relationVersion: updated.relationVersion };
+    });
+    res.json(result);
+  });
   app.post('/api/projects/:id/parts', async (req, res) => {
-    const part = await store.createPart(req.params.id, String(req.body?.name ?? ''));
+    const part = await store.createPart(req.params.id, String(req.body?.name ?? ''), req.body?.derivedFrom);
     events.emit(req.params.id, 'parts_changed', {}); res.status(201).json(part);
   });
   const rootOnly = (id: string) => { if (isPartId(id)) throw new HttpError(400, '请使用项目编号，不要使用零件编号'); return id; };
@@ -238,7 +393,8 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const id = req.params.id;
     if (typeof req.body.fingerprint !== 'string') throw new HttpError(400, '请先查看版本差异');
     const result = await modify(id, async () => {
-      const value = await history.restore(id, req.params.revision, req.body.fingerprint);
+      if (parametric.workerPort(id)) throw new HttpError(409, '请先关闭参数化编辑器');
+      const value = await history.restore(id, req.params.revision, req.body.fingerprint, req.body.confirmFiles);
       await store.touch(id);
       return value;
     });
@@ -247,7 +403,8 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.get('/api/projects/:id/file', async (req, res) => {
     await store.project(req.params.id);
-    const file = await safePath(store.workspace(req.params.id), String(req.query.path || ''));
+    const relative = String(req.query.path || '');
+    const file = await safePath(store.workspace(req.params.id), relative);
     if (String(req.query.text) === '1') {
       if (!/\.(py|ts|js|json|md|txt|yaml|toml)$/i.test(file)) throw new HttpError(400, '这个文件不是可编辑文本');
       if ((await fs.stat(file)).size > 2_000_000) throw new HttpError(413, '源文件超过 2 MB');
@@ -259,9 +416,15 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     const relative = String(req.body.path || '');
     if (!/\.(py|json|md|txt|yaml|toml)$/i.test(relative) || typeof req.body.text !== 'string') throw new HttpError(400, '只支持保存 Python 和文本文件');
     // Part folders belong to their own records (lock and history); the root must not write into them.
-    if (foreignTopLevel(req.params.id).has(relative.split(/[\\/]/)[0])) throw new HttpError(400, '零件文件请在对应零件中保存');
+    if (foreignTopLevel(req.params.id).has(relative.split(/[\\/]/)[0].toLowerCase())) throw new HttpError(400, '零件文件请在对应零件中保存');
+    if (/^(builds|parametric[\\/]exports)[\\/]/i.test(relative)) throw new HttpError(409, '归档文件只读');
     await modify(req.params.id, async () => {
       const file = await safePath(store.workspace(req.params.id), relative, false);
+      const current = (await history.publications(req.params.id))[0];
+      if ('partId' in req.body && (await store.project(req.params.id)).partId !== req.body.partId) throw new HttpError(409, '零件已更换');
+      if ('baseRevision' in req.body && (current?.id ?? null) !== req.body.baseRevision) throw new HttpError(409, '修订已变化');
+      if (/[\s_-]v\d+\.py$/i.test(relative) && !await fs.stat(file).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; }))
+        throw new HttpError(409, '请更新原主入口或明确派生新零件');
       if ('baseText' in req.body) {
         const actual = await fs.readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return null; throw e; });
         if (actual !== req.body.baseText) throw new HttpError(409, '源码已被其他操作修改。请重新打开文件并合并修改后保存。');
@@ -307,9 +470,9 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.use('/api', (_req, res) => res.status(404).json({ error: '接口不存在' }));
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const error = err as Error & { status?: number; code?: string };
+    const error = err as Error & { status?: number; code?: string; confirmFiles?: string; models?: string[] };
     const status = error.code === 'ENOENT' ? 404 : error.code === 'LIMIT_FILE_SIZE' ? 413 : error.status || 500;
-    res.status(status).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '文件不能超过 128 MB' : error.message || '请求失败' });
+    res.status(status).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '文件不能超过 128 MB' : error.message || '请求失败', confirmFiles: error.confirmFiles, models: error.models });
   });
   return { optimizations, parametric, cadInspections, structural, app, store, plugins, events, history, builds, thermal,thermalEditor };
 }

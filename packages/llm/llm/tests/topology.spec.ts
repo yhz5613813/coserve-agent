@@ -339,3 +339,29 @@ describe('imageRequestPricing resolution', () => {
     expect(ctx.llm.imageRequestPricing('a', 'vision')).toBeUndefined()
   })
 })
+
+describe('saved chat verification', () => {
+  it.each(['stop', 'empty', 'error', 'truncated'])('requires text and a clean finish (%s)', async mode => {
+    const ctx = await setup()
+    const sent: GenerateOptions[] = []
+    class Probe extends NoopAdapter {
+      override async listModels(provider: string) { return [{ provider, id: 'small', name: 'Small' }] }
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        sent.push(options)
+        if (mode !== 'empty') yield { type: 'text-delta', index: 0, text: 'OK' }
+        if (mode === 'error') throw new LlmError('private upstream message', 'HTTP_402', { status: 402 })
+        yield { type: 'finish', reason: mode === 'truncated' ? { kind: 'max-tokens' } : { kind: 'stop' } }
+      }
+    }
+    ctx.llm.registerAdapter(['openai'], new Probe())
+    ctx.llm.registerConfigurableProviders([entry()])
+    const request = { provider: 'openai', chatCheck: true }
+    await expect(ctx.llm.discoverModels('llm-pi-ai', { ...request, baseURL: 'https://example.org' })).rejects.toThrow('Invalid saved route')
+    const result = ctx.llm.discoverModels('llm-pi-ai', request)
+    if (mode === 'stop') await expect(result).resolves.toEqual([{ id: 'small' }])
+    else await expect(result).rejects.toThrow(mode === 'error' ? 'CHAT_FAILED_402' : 'CHAT_INCOMPLETE')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ model: 'small', maxTokens: 16, messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply OK' }] }] })
+    await ctx.fiber.dispose()
+  })
+})

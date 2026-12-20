@@ -19,13 +19,13 @@ import type { ShareablePluginCatalog } from './viewer-capability-types.ts'
 /**
  * Namespaces whose methods never enter the share catalog.
  *
- * These are DSH core services, Session/Workspace plumbing, the plugin manager, and LiveShare's own
+ * These are DSH core services, Session/Workspace plumbing, the plugin and skill managers, and LiveShare's own
  * management Remote. A method that is not listed stays governed by the existing share roles.
  */
 export const EXCLUDED_SHARE_NAMESPACES: ReadonlySet<string> = new Set([
   'session', 'workspace', 'workspaceFiles', 'terminal', 'settings', 'credentials', 'account',
   'job', 'goals', 'schedule', 'subagents', 'userQuestions', 'messageFeedback', 'llm',
-  'pluginManager', 'pluginMarket', 'pluginRegistryProbe', 'directoryPicker', 'fileUploads',
+  'pluginManager', 'pluginMarket', 'pluginRegistryProbe', 'skillManager', 'directoryPicker', 'fileUploads',
   'skills', 'toolResults', 'remoteAccess', 'sessionFeedback', 'sessionReferenceResolver',
   'agentPresets', 'liveshareShares',
 ])

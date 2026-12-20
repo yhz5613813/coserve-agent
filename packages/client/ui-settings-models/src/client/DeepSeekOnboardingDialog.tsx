@@ -11,13 +11,16 @@ import type { ReactNode } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelsSettingsState, ModelsSettingsStore } from './store.ts'
-import { onboardingReadiness } from './store.ts'
+import { onboardingReadiness, protocolChoices, reasoningLevelChoices } from './store.ts'
+import { CustomProviderCard } from './CustomProviderCard.tsx'
+import { protocolLabel } from './protocol-label.ts'
 import type { ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import { ProviderEditor } from './ProviderEditor.tsx'
 import type {} from './slot-contract.ts'
 import type { en } from './locales.ts'
 import { OnboardingModal } from './OnboardingModal.tsx'
+import models from './ModelsSection.module.css'
 import styles from './DeepSeekOnboardingDialog.module.css'
 
 /** Registration-side dependencies of {@link DeepSeekOnboardingDialog}. */
@@ -58,6 +61,8 @@ function assertNever(_value: never): never {
 export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): ReactNode {
   const { complete, controller, useModels, operations, schema, t, renderSlot, automatic, explicit = false } = props
   const [apiKey, setApiKey] = useState(explicit)
+  const [protocol, setProtocol] = useState('')
+  const [busy, setBusy] = useState(false)
   const state = useModels(snapshot => snapshot)
   const readiness = onboardingReadiness(state)
 
@@ -107,11 +112,27 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
     void controller.load()
   }
 
+  const pi = state.namespaces.get('llm-pi-ai')
+  const choices = protocolChoices(pi, schema).filter(id => ['openai-completions', 'openai-responses', 'anthropic-messages'].includes(id))
   const editor = (
     <OnboardingModal title={t('onboardingTitle')}>
-      <p className={styles.description}>{t('onboardingDescription')}</p>
+      {choices.length > 0 && <label className={styles.protocol}>
+        {t('customApi')}
+        <select className={models.selectInput} value={protocol} disabled={busy} onChange={event => setProtocol(event.target.value)}>
+          <option value="">DeepSeek</option>
+          {choices.map(id => <option key={id} value={id}>{protocolLabel(t, id)}</option>)}
+        </select>
+      </label>}
       <div className={styles.editor}>
-        <ProviderEditor
+        {protocol && pi ? <CustomProviderCard key={protocol}
+          taken={state.rows.map(item => item.entry.provider)}
+          protocols={[protocol]} onboarding
+          reasoningLevels={reasoningLevelChoices(pi, schema)}
+          revision={pi.revision} operations={operations} t={t}
+          readOnly={!state.writable} onBusyChange={setBusy}
+          onClose={changed => { if (changed) void controller.load(); complete() }}
+        /> : <ProviderEditor
+          onBusyChange={setBusy}
           provider={row.entry.provider}
           displayName={row.entry.displayName}
           namespace={namespace}
@@ -124,12 +145,12 @@ export function DeepSeekOnboardingDialog(props: DeepSeekOnboardingDialogProps): 
           credentialOnly
           onSubmitCredential={() => { props.track?.('api_key_save_click', {}) }}
           credentialRequired
-          autoFocusCredential
+          onboarding autoFocusCredential
           cancelLabelKey="onboardingLater"
           submitLabelKey="onboardingSave"
           submitBusyLabelKey="onboardingSaving"
           onClose={finishCredential}
-        />
+        />}
       </div>
     </OnboardingModal>
   )

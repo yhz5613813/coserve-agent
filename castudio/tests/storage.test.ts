@@ -118,8 +118,12 @@ test('only skeleton-only projects may be deleted, and deleting removes the proje
     const store = new Store(root); await store.init();
     const empty = await store.createProject('空项目');
     const cwd = store.workspace(empty.id);
-    await fs.mkdir(path.join(cwd, '.agents', 'skills'), { recursive: true });
-    await fs.writeFile(path.join(cwd, '.agents', 'skills', 'SKILL.md'), 'skill');
+    // The skeleton prepared for Claude Code, the link it reads, and the one older versions prepared for DSH.
+    for (const root of ['.coserve', '.claude', '.agents']) {
+      await fs.mkdir(path.join(cwd, root, 'skills'), { recursive: true });
+      await fs.writeFile(path.join(cwd, root, 'skills', 'SKILL.md'), 'skill');
+    }
+    await fs.writeFile(path.join(cwd, 'CLAUDE.md'), 'instructions');
     await fs.writeFile(path.join(cwd, 'AGENTS.md'), 'instructions');
     await fs.mkdir(path.join(cwd, 'artifacts'), { recursive: true });
     assert.deepEqual(await store.userFiles(empty.id), []);
@@ -141,7 +145,7 @@ test('scanned files carry a role category and a short detail that tells same-nam
     const store = new Store(root); await store.init(); const project = await store.createProject('分类'); const cwd = store.workspace(project.id);
     const rid = '3f2a1b4c-1111-4222-8333-944445555666', imp = 'a1b2c3d4-aaaa-4bbb-8ccc-dddddddddddd', run = '0badcafe-1234-4567-89ab-cdef01234567';
     const expected: Record<string, [string, string]> = {
-      'AGENTS.md': ['system', ''], 'notes.md': ['report', ''], 'design.py': ['source', ''], 'model.step': ['cad', ''], 'preview.zip': ['other', ''], 'photo.png': ['other', ''],
+      'AGENTS.md': ['system', ''], 'CLAUDE.md': ['system', ''], 'notes.md': ['report', ''], 'design.py': ['source', ''], 'model.step': ['cad', ''], 'preview.zip': ['other', ''], 'photo.png': ['other', ''],
       'thermal-case.json': ['simulation', ''], 'workflow-result.json': ['system', ''], 'geometry-check.json': ['system', ''],
       [`imports/${imp}/part.step`]: ['import', '导入 a1b2c3d4'], [`imports/${imp}/notes.md`]: ['import', '导入 a1b2c3d4'],
       'parametric/cylinder.py': ['source', 'parametric'], 'parametric/published.json': ['system', 'parametric'],

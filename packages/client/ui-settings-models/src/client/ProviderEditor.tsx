@@ -37,7 +37,8 @@ import { validateReasoningEfforts } from './ModelReasoningEfforts.tsx'
 import type { ReasoningEffortsFailure } from './ModelReasoningEfforts.tsx'
 import { deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
 import { protocolLabel } from './protocol-label.ts'
-import type { ModelsOperations } from './operations.ts'
+import { detectCapabilities } from './model-capabilities.ts'
+import { checkSavedChat, type ChatCheck, type ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import type { en } from './locales.ts'
 import { ApiKeyInput } from './ApiKeyInput.tsx'
@@ -92,6 +93,7 @@ export interface ProviderEditorProps {
   credentialRequired?: boolean
   /** Give the credential field initial focus when this editor mounts. */
   autoFocusCredential?: boolean
+  onboarding?: boolean
   /** Override the dismiss action copy. */
   cancelLabelKey?: keyof typeof en
   /** Override the idle commit action copy. */
@@ -99,7 +101,7 @@ export interface ProviderEditorProps {
   /** Override the in-flight commit action copy. */
   submitBusyLabelKey?: keyof typeof en
   /** Close the editor; `changed` reports whether an Apply committed. */
-  onClose: (changed: boolean) => void
+  onClose: (changed: boolean, access?: ChatCheck) => void
   /** Called on a credential form submission before the save starts. */
   onSubmitCredential?: () => void
   /**
@@ -265,11 +267,18 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
    * descriptor, so a wholesale replace rebuilt from it could delete fields
    * outside the card. Ops name only the fields this card can see.
    */
+  let access: ChatCheck | undefined
   const applyOnce = async (): Promise<string | undefined> => {
     const ns = namespace.ns
+    if (keyValue && props.provider === 'deepseek-official') {
+      const { settingsNs, ...request } = probe
+      const result = await operations.discoverModels(settingsNs, request).catch(() => undefined)
+      if (result?.kind === 'refused' && /answered HTTP (401|403)\b/.test(result.message)) return t('keyRejected')
+
+    }
     // A pi-ai profile names the conventional reference only when this page is
     // about to store a key. Otherwise the provider keeps its native auth path.
-    const next = layout === 'pi-ai' && stringAt(draft, 'apiKeyEnv') === undefined
+    let next = layout === 'pi-ai' && stringAt(draft, 'apiKeyEnv') === undefined
       && stringAt(fallback, 'apiKeyEnv') === undefined && keyValue.length > 0
       ? schema.setPath(draft, ['apiKeyEnv'], keyRef)
       : draft
@@ -283,6 +292,12 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       if (failure !== undefined) {
         return `${t('model')} ${String(failure.index + 1)}: ${t(failure.key)}`
       }
+      const rows = modelDrafts(schema.getPath(next, ['models']))
+      const saved = modelDrafts(schema.getPath(fallback, ['models']))
+      const { provider, ...endpoint } = probe
+      const target = probeBaseURL === stringAt(fallback, 'baseURL') ? { ...endpoint, provider } : endpoint
+      const detected = await detectCapabilities(operations, target, rows, saved, reasoningLevels)
+      if (detected !== rows) next = schema.setPath(next, ['models'], detected)
     }
     /* v8 ignore next -- apply is only reachable from the rendered card, which required a resolved node */
     if (props.credentialOnly !== true && node !== undefined && settingsPath.length === 0) {
@@ -309,6 +324,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     if (keyValue.length > 0) {
       const stored = await operations.storeCredential(keyRef, keyValue)
       if (stored !== undefined) return stored
+      access = await checkSavedChat(operations, ns, props.provider)
     }
     setKeyDraft('')
     return undefined
@@ -318,12 +334,17 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     setBusy(true)
     setFailure(undefined)
     try {
-      const failure = await applyOnce()
+      const failure = await applyOnce().catch(() => t('saveFailed'))
       if (failure !== undefined) {
         setFailure(failure)
         return
       }
-      props.onClose(true)
+      if (props.onboarding && access && access.status !== 'chatVerified') {
+        setFailure(t('savedProvider').replace('{provider}', props.provider) + ' ' + t(access.status))
+        return
+      }
+      if (access) props.onClose(true, access)
+      else props.onClose(true)
     } finally {
       setBusy(false)
     }
@@ -365,8 +386,8 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     const defaultInput = schema.getPath(fallback, ['defaultInput'])
     const baseURL = stringAt(fallback, 'baseURL') ?? props.defaultBaseURL
     const endpointEnv = props.baseURLEnv ?? []
-    const endpointHint = family === 'deepseek' ? t('deepSeekEndpointHint')
-      : baseURL === undefined && endpointEnv.length > 0 ? t('baseUrlEnvironment').replace('{env}', () => endpointEnv.join(', ')) : undefined
+    const endpointHint = family !== 'deepseek' && baseURL === undefined && endpointEnv.length > 0
+      ? t('baseUrlEnvironment').replace('{env}', () => endpointEnv.join(', ')) : undefined
     // A named reference is the only credential the adapter reads for this
     // route. Without one, a catalog route authenticates the way the directory
     // reports, and a declared route sends no key at all.
@@ -401,7 +422,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     // A provider with no native key authentication has no key for this field to store.
     const keylessNativeAuth = nativeAuth?.env.length === 0 && nativeAuth.oauth
     const keyPlaceholder = props.credentialRequired === true ? t('keyPlaceholder')
-      : savedCredential ? t('keyPlaceholderSaved')
+      : savedCredential ? detected[1].maskedKey ?? '••••••••'
         : keyHint === undefined ? t('keyPlaceholder')
           : t('keyPlaceholderFallback').replace('{hint}', () => keyHint)
     /** What both family editors take: the rows, whose layer owns them, and the two writes. */
@@ -574,7 +595,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
       <EditorFooter
         t={t}
         busy={busy}
-        submitDisabled={disabled || layout === 'unknown'
+        submitDisabled={disabled || listBusy || layout === 'unknown'
           || (props.credentialOnly !== true && modelFailure !== undefined)
           || shownKeyFailure !== undefined
           || (props.credentialRequired === true && keyValue.length === 0)}

@@ -1,3 +1,4 @@
+import { sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -25,6 +26,58 @@ async function finish(builds: Builds, id: string, run: string) {
   while (Date.now() < until) { const value = await builds.read(id, run); if (!['preparing', 'running'].includes(value.state)) return value; await new Promise(r => setTimeout(r, 100)); }
   throw new Error('build did not finish');
 }
+test('first build advertises controls before publication and rebuilds the edited driving values together', async () => {
+  const f = await fixture();
+  try {
+    const source = [
+      'from pathlib import Path', '# ---- params: dimensions ----',
+      'WIDTH = 25.0 # ui: slider(10, 80, step=0.5, unit="mm", label="宽度")',
+      'HEIGHT = 4.0 # 高度', 'AREA = WIDTH * HEIGHT',
+      'Path("body.step").write_text("#1=MANIFOLD_SOLID_BREP(%s)" % AREA)', '',
+    ].join('\n');
+    const first = await f.builds.start(f.id, 'body.py', null, undefined, 'cadflow', source);
+    assert.deepEqual(first.edits?.map(e => [e.name, e.to, e.min, e.max]), [
+      ['WIDTH', 25, 10, 80], ['HEIGHT', 4, undefined, undefined],
+    ]);
+    assert.equal(first.edits?.[0].step, 0.5);
+    const entry = path.join(f.workspace, 'body.py');
+    await assert.rejects(fs.access(entry), { code: 'ENOENT' });
+    assert.equal((await finish(f.builds, f.id, first.id)).state, 'succeeded');
+    await f.builds.publish(f.id, first.id);
+    const saved = await fs.readFile(entry, 'utf8');
+    const candidate = withSourceValues(saved, { WIDTH: 32.5, HEIGHT: 8 });
+    const next = await f.builds.start(f.id, 'body.py', saved, undefined, 'cadflow', candidate);
+    assert.deepEqual(next.edits?.map(e => [e.name, e.from, e.to]), [['WIDTH',25,32.5], ['HEIGHT',4,8]]);
+    assert.equal((await finish(f.builds, f.id, next.id)).state, 'succeeded');
+    await f.builds.publish(f.id, next.id);
+    assert.match(await fs.readFile(path.join(f.workspace, 'body.step'), 'utf8'), /BREP\(260.0\)/);
+    assert.deepEqual(sourceParameters(await fs.readFile(entry, 'utf8')).map(p => [p.name,p.value,p.step]),
+      [['WIDTH',32.5,0.5], ['HEIGHT',8,undefined]]);
+    assert.equal((await f.history.publications(f.id)).length, 2);
+  } finally { await f.cleanup(); }
+});
+test('local edits build only the verified input and reject stale, shared and out-of-range edits', async () => {
+  const f = await fixture();
+  try {
+    const source = ['from pathlib import Path', '# ---- params: plate ----', 'R = 5.0 # ui: slider(2, 10)', 'T = 4',
+      '# ---- feature: notch ----', 'notch = (R, T)', '# ---- feature: base ----', 'thickness = T # R is unrelated',
+      'Path("dims.txt").write_text(str((notch, thickness)))', ''].join('\n');
+    await fs.writeFile(path.join(f.workspace,'plate.py'), source);
+    await assert.rejects(f.builds.start(f.id,'plate.py', source.trimEnd()), /换行符.*LF/);
+    const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/plate' },
+      new Map([['plate.step', Buffer.from('step')]]), null);
+    const edit = { revision: revision.id, line: 5, name: 'R', from: 5, to: 6 };
+    const start = (parameterEdit: typeof edit) => f.builds.start(f.id, 'plate.py', source, undefined, 'cadflow', undefined, { baseRevision: revision.id, parameterEdit });
+    await assert.rejects(start({ ...edit, revision: 'old' }), /版本已变化/);
+    await assert.rejects(start({ ...edit, name: 'T', from: 4 }), /参数共享/);
+    await assert.rejects(start({ ...edit, to: 12 }), /超出参数范围/);
+    const run = await finish(f.builds, f.id, (await start(edit)).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.deepEqual(run.edits?.map(e => [e.name,e.from,e.to]), [['R',5,6]]);
+    assert.equal((await f.builds.file(f.id, run.id, 'dims.txt')).toString(), '((6.0, 4), 4)');
+    assert.equal(await fs.readFile(path.join(f.workspace,'plate.py'),'utf8'), source);
+  } finally { await f.cleanup(); }
+});
 test('runtime probes a real Python interpreter and rejects command strings without executing a shell', async () => {
   const f = await fixture();
   try { const runtime = new Runtime(f.root), probe = await runtime.save(python); assert.equal(probe.python, true); assert.equal(typeof probe.cadflow, 'boolean'); assert(probe.version); assert.deepEqual(await runtime.config(), { executable: python }); await assert.rejects(() => runtime.probe('python -c print(1)'), /绝对路径/); assert.equal((await runtime.probe(path.join(f.root, 'missing-python.exe'))).python, false); }
@@ -47,6 +100,108 @@ test('real Python builds a snapshot, preserves original files and publishes veri
     await assert.rejects(() => f.builds.file(f.id, run.id, 'artifacts/result.txt'), /已变化/);
   } finally { await f.cleanup(); }
 });
+test('PLATE publishes eleven revisions in place, rejects stale writes and restores without losing unrelated files', async () => {
+  const f = await fixture();
+  try {
+    const entry = path.join(f.workspace, 'PLATE.py');
+    let source = '# initial';
+    await fs.writeFile(entry, source);
+    await fs.writeFile(path.join(f.workspace, 'helper.py'), 'value=1');
+    for (let i = 0; i < 11; i++) {
+      const candidate = 'from pathlib import Path\nPath("PLATE.step").write_text("#1=MANIFOLD_SOLID_BREP(' + i + ')")\n' +
+        (i === 0 ? 'Path("PLATE.FCStd").write_text("old")' : '');
+      const run = await f.builds.start(f.id, 'PLATE.py', source, undefined, 'cadflow', candidate);
+      assert.equal((await finish(f.builds, f.id, run.id)).state, 'succeeded');
+      assert.equal(await fs.readFile(entry, 'utf8'), source);
+      if (i === 1) await fs.unlink(path.join(f.workspace, 'PLATE.step'));
+      if (i === 2) {
+        await fs.writeFile(path.join(f.workspace, 'PLATE.step'), 'external CAD edit');
+        let confirmFiles = '';
+        await assert.rejects(f.builds.publish(f.id, run.id), (error: Error & { confirmFiles: string }) => !!(confirmFiles = error.confirmFiles));
+        assert.equal(await fs.readFile(entry, 'utf8'), source);
+        assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.step'), 'utf8'), 'external CAD edit');
+        await f.builds.publish(f.id, run.id, false, { confirmFiles });
+      }
+      await f.builds.publish(f.id, run.id);
+      await f.builds.publish(f.id, run.id);
+      source = candidate;
+    }
+    const list = await f.history.publications(f.id);
+    assert.equal(list.length, 11);
+    assert.deepEqual((await fs.readdir(f.workspace)).filter(n => n.startsWith('PLATE')).sort(), ['PLATE.py', 'PLATE.step']);
+    for (const [i, revision] of list.entries()) assert.equal((await f.history.file(f.id, revision.id, 'PLATE.step')).toString(), '#1=MANIFOLD_SOLID_BREP(' + (10-i) + ')');
+    await fs.writeFile(entry, '# draft');
+    await assert.rejects(f.history.restorePublication(f.id, list[10].id, list[0].id, 'restore'), /未发布/);
+    await fs.writeFile(entry, source);
+    await fs.writeFile(path.join(f.workspace, 'notes.txt'), 'keep');
+    await f.history.restorePublication(f.id, list[10].id, list[0].id, 'restore');
+    assert.equal((await f.history.publications(f.id)).length, 12);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'notes.txt'), 'utf8'), 'keep');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.FCStd'), 'utf8'), 'old');
+    assert.match(await fs.readFile(entry, 'utf8'), /FCStd/);
+    await assert.rejects(f.history.restorePublication(f.id, list[1].id, list[0].id, 'stale'), /修订已变化/);
+  } finally { await f.cleanup(); }
+});
+
+test('feature frames follow the exported body, exclude tools and stay private to the build', async () => {
+  const f = await fixture();
+  try {
+    const dir = path.join(f.workspace, 'cadflow');
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, '__init__.py'), '');
+    await fs.writeFile(path.join(dir, 'frontend.py'), `
+from pathlib import Path
+class Shape:
+    topology = {"faces": 2}
+    @property
+    def bbox(self): return (0, 0, 0, self.n, 1, 1)
+    def __init__(self, n): self.n = n
+    def export_stl(self, path): Path(path).write_bytes(bytes([self.n]) + bytes(83))
+    def export_step(self, path): Path(path).write_text("#1=MANIFOLD_SOLID_BREP(part)")
+class Model:
+    def faces(self, shape): return (Shape(1), shape)
+    def box(self, n): return Shape(n)
+    def union(self, left, right): return Shape(left.n + right.n)
+    def cut(self, body, tool): return Shape(body.n - tool.n)
+`);
+    const code = `from cadflow.frontend import Model
+m = Model()
+# ---- feature: base ----
+part = m.box(10)
+# ---- feature: bore ----
+tool = m.box(3)
+# ---- feature: boss ----
+part = m.union(part, m.box(5))
+unused = m.box(99)
+m.cut(part, tool).export_step('part.step')
+`;
+    const started = await f.builds.start(f.id, 'part.py', null, null, 'cadflow', code);
+    const run = await finish(f.builds, f.id, started.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.deepEqual(run.featurePreview, ['长方体 · base', '合并 · boss', '切除 · bore']);
+    assert.deepEqual(run.featureRegions, [['base', 0, 0, 0, 1, 1, 1], ['bore', 0, 0, 0, 12, 1, 1]]);
+    assert.deepEqual(run.artifacts.map(a => a.path), ['part.step']);
+    for (const [i, value] of [10, 15, 12].entries()) assert.equal((await f.builds.preview(f.id, run.id, i))[0], value);
+    await assert.rejects(f.builds.preview(f.id, run.id, 3), /没有此特征预览/);
+  } finally { await f.cleanup(); }
+});
+
+test('first build creates a single entry only on publish and selects one STEP before archiving', async () => {
+  const f = await fixture();
+  try {
+    const code = 'from pathlib import Path\nfor n in ("inner","outer"): Path(n+".step").write_text("#1=MANIFOLD_SOLID_BREP("+n+")")';
+    const run = await f.builds.start(f.id, 'PLATE.py', null, null, 'cadflow', code);
+    assert.equal((await finish(f.builds, f.id, run.id)).state, 'succeeded');
+    await assert.rejects(f.builds.publish(f.id, run.id), /主 STEP/);
+    await assert.rejects(fs.access(path.join(f.workspace, 'builds', run.id)));
+    await assert.rejects(fs.access(path.join(f.workspace, 'PLATE.py')));
+    await f.builds.publish(f.id, run.id, false, { primaryModel: 'outer.step' });
+    assert.equal(await fs.readFile(path.join(f.workspace, 'PLATE.py'), 'utf8'), code);
+    assert.match(await fs.readFile(path.join(f.workspace, 'PLATE.step'), 'utf8'), /outer/);
+    await assert.rejects(f.builds.start(f.id, 'other.py', null, null, 'cadflow', code), /已有主入口/);
+  } finally { await f.cleanup(); }
+});
+
 test('a STEP output without solids, shells or curves fails the build instead of publishing an empty part', async () => {
   const f = await fixture();
   try {
@@ -65,6 +220,7 @@ test('failed and cancelled processes cannot replace project outputs; project loc
   try {
     const failure = 'from pathlib import Path\nPath("artifacts/result.txt").write_text("broken")\nraise RuntimeError("deliberate failure")\n';
     await fs.writeFile(path.join(f.workspace, 'fail.py'), failure); await fs.writeFile(path.join(f.workspace, 'artifacts/result.txt'), 'original');
+    await assert.rejects(() => f.builds.start(f.id, 'parts/shaft/entry.py', failure), /目标零件/);
     await assert.rejects(() => f.builds.start(f.id, '../fail.py', failure)); await assert.rejects(() => f.builds.start(f.id, 'fail.py', 'stale'), /源码已变化/);
     const bad = await f.builds.start(f.id, 'fail.py', failure), failed = await finish(f.builds, f.id, bad.id);
     assert.equal(failed.state, 'failed'); assert.match(failed.log, /deliberate failure/); await assert.rejects(() => f.builds.publish(f.id, bad.id), /成功产物/);

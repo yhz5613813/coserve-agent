@@ -15,7 +15,7 @@ export const VIEWPORT_SNAPSHOT_KEEP = 10;
 
 export type ViewportRouteOptions = { commandTimeoutMs?: number; maxSnapshotBytes?: number; now?: () => number };
 type PageResult = { ok: boolean; error?: string; state?: unknown; snapshot?: string };
-type Pending = { project: string; finish: (result: PageResult | 'timeout') => void };
+type Pending = { project: string; client: string; finish: (result: PageResult | 'timeout') => void };
 
 export function isConnected(reportedAt: number | null, now: number): boolean {
   return reportedAt !== null && now - reportedAt < VIEWPORT_CONNECTED_MS;
@@ -109,7 +109,7 @@ export function viewportRoutes(app: Express, store: Store, events: Events, optio
     if (mesh !== null && !entry!.state.meshes.some(item => item.id === mesh)) throw new HttpError(422, `未找到网格 ${mesh}`);
     const commandId = randomUUID(), expiresAt = now() + VIEWPORT_COMMAND_TTL_MS;
     const result = await new Promise<PageResult | 'timeout'>(resolve => {
-      const pendingEntry: Pending = { project: id, finish: value => { clearTimeout(timer); if (pending.get(commandId) === pendingEntry) pending.delete(commandId); resolve(value); } };
+      const pendingEntry: Pending = { project: id, client, finish: value => { clearTimeout(timer); if (pending.get(commandId) === pendingEntry) pending.delete(commandId); resolve(value); } };
       const timer = setTimeout(() => pendingEntry.finish('timeout'), timeoutMs);
       timer.unref?.();
       pending.set(commandId, pendingEntry);
@@ -146,7 +146,7 @@ export function viewportRoutes(app: Express, store: Store, events: Events, optio
     const id = String(req.params.id), commandId = String(req.params.commandId);
     await store.project(id);
     const entry = pending.get(commandId);
-    if (!entry || entry.project !== id) throw new HttpError(404, '视口指令不存在或已过期');
+    if (!entry || entry.project !== id || entry.client !== clientOf(req.query.client)) throw new HttpError(404, '视口指令不存在或已过期');
     const body = isRecord(req.body) ? req.body : {};
     entry.finish({
       ok: body.ok === true,

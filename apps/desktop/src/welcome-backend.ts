@@ -1,6 +1,7 @@
 import type { ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 /** Native welcome operations using the shared Web authentication and RPC APIs. */
 
+import type { WelcomeSaveResult } from './welcome-api.ts'
 import { randomUUID } from 'node:crypto'
 import { desktopAccountBackend, type DesktopAccountBackend } from './account-backend.ts'
 
@@ -28,7 +29,7 @@ export interface DesktopWelcomeBackend {
    * @param baseURL - User-entered endpoint, written to the official provider's `baseURL` before the key; absent keeps the configured one.
    * @returns A safe write outcome without provider diagnostics.
    */
-  save(apiKey: string, baseURL?: string): Promise<{ ok: boolean }>
+  save(apiKey: string, baseURL?: string): Promise<WelcomeSaveResult>
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -61,6 +62,11 @@ export function connectDesktopWelcome(
     })
     if (!response.ok) throw new Error('desktop welcome: Web request failed')
     const envelope: unknown = await response.json()
+    if (record(envelope) && envelope.rpcId === rpcId && record(envelope.result)
+      && envelope.result.ok === false && record(envelope.result.error)
+      && typeof envelope.result.error.message === 'string' && /answered HTTP (401|403)\b/.test(envelope.result.error.message)) {
+      throw new Error('key rejected')
+    }
     if (!record(envelope) || envelope.type !== 'server-response' || envelope.rpcId !== rpcId
       || !record(envelope.result) || envelope.result.ok !== true) {
       throw new Error('desktop welcome: Web RPC failed')
@@ -138,10 +144,21 @@ export function connectDesktopWelcome(
       try {
         const { ref } = await settingsAndReference()
         if (ref === undefined) return { ok: false }
+        const discover = (request: Record<string, unknown>) => invoke({
+          namespace: 'llm', method: 'discoverModels',
+          args: { settingsNs: 'llm-deepseek', request: { provider: 'deepseek-official', ...request } },
+        }, AbortSignal.timeout(17000))
+        try {
+          await discover({ apiKey, baseURL })
+        } catch (error) {
+          if (error instanceof Error && error.message === 'key rejected') return { ok: false }
+        }
         if (baseURL !== undefined) {
           await invoke({ namespace: 'settings', method: 'mutate', args: { ns: 'llm-deepseek', ops: [{ op: 'set', path: ['baseURL'], value: baseURL }], expectedRevision: undefined } })
         }
         await invoke({ namespace: 'credentials', method: 'set', args: { ref, value: apiKey } })
+        const result = await discover({ chatCheck: true }).catch(() => undefined)
+        if (!Array.isArray(result) || !record(result[0]) || !result[0].id) return { ok: false, saved: true }
         return { ok: true }
       } catch {
         // Provider diagnostics may contain credentials; the native form owns failure copy.

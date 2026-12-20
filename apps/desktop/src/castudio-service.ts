@@ -84,7 +84,7 @@ export interface CAStudioService {
   /** @returns the current status. */
   status(): CAStudioServiceStatus
   /** @returns the current status once it is no longer `starting`. */
-  settled(): Promise<CAStudioServiceStatus>
+  settled(signal?: AbortSignal): Promise<CAStudioServiceStatus>
   /**
    * Observe status changes.
    * @param listener - receives every new status.
@@ -111,8 +111,8 @@ export class CAStudioUnavailableError extends Error {
  * @param service - the service manager.
  * @throws CAStudioUnavailableError when the service settles in any state but `ready`.
  */
-export async function requireCAStudioReady(service: Pick<CAStudioService, 'settled'>): Promise<void> {
-  const status = await service.settled()
+export async function requireCAStudioReady(service: Pick<CAStudioService, 'settled'>, signal?: AbortSignal): Promise<void> {
+  const status = await service.settled(signal)
   if (status.state === 'starting' || status.state === 'ready') return
   throw new CAStudioUnavailableError(status)
 }
@@ -338,7 +338,6 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
 
   let status: CAStudioServiceStatus = { state: 'starting' }
   const listeners = new Set<(status: CAStudioServiceStatus) => void>()
-  const waiters: ((status: CAStudioServiceStatus) => void)[] = []
   let child: OwnedChild | undefined
   let generation = 0
   let stopped = false
@@ -348,7 +347,6 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
   const report = (next: CAStudioServiceStatus): void => {
     status = next
     for (const listener of listeners) listener(next)
-    if (next.state !== 'starting') for (const resolve of waiters.splice(0)) resolve(next)
   }
   const fail = (reason: CAStudioFailure, detail: string): void => report({ state: 'failed', reason, detail })
 
@@ -563,7 +561,21 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
   void run(generation)
   return {
     status: () => status,
-    settled: () => status.state === 'starting' ? new Promise(resolve => waiters.push(resolve)) : Promise.resolve(status),
+    async settled(signal) {
+      signal?.throwIfAborted()
+      if (status.state !== 'starting') return status
+      return new Promise<CAStudioServiceStatus>((resolve, reject) => {
+        const abort = () => { listeners.delete(ready); reject(signal?.reason) }
+        const ready = (next: CAStudioServiceStatus) => {
+          if (next.state === 'starting') return
+          listeners.delete(ready)
+          signal?.removeEventListener('abort', abort)
+          resolve(next)
+        }
+        listeners.add(ready)
+        signal?.addEventListener('abort', abort, { once: true })
+      })
+    },
     onStatus: (listener) => {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

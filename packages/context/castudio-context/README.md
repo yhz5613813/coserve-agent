@@ -9,6 +9,12 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+Constraint mode asks for separate scalar and spatial requirements. Only retained rows authorize targets. A drawing supplies spatial evidence unless the user asks to extract dimensions. Publication checks are matched against the recorded STEP and the exact confirmed row.
+
+The selected target includes its relation version. The agent can read the current session’s STEP and assembly offsets with `cad_part relations` and reconcile drawing evidence before changing the model.
+
+In a bound CAD workspace the agent asks about missing design decisions and traces drawing relationships across views. Named parameters, feature comments and constraints remain in versioned source. STEP import alone supplies no native CATIA history.
+
 `dsh-castudio-context` lets the model learn that a local CAStudio CAD service is running and which CAD projects it manages, regardless of the session's own workspace. It adds a durable, source-attributed reading on the first step of a turn only when the project set, the connected-workbench summary, or the parametric-runtime status changed. An unreachable service, a non-OK response, or a malformed payload adds nothing and does not fail the turn. The shipped Web presets mount this plugin; headless and minimal compositions do not.
 
 ## Table of Contents
@@ -28,6 +34,8 @@ English | [中文](README.zh.md)
 Mount this plugin when agents should know about CAStudio CAD work that lives outside their workspace — for example a desktop session chatting in the default workspace while a CAD project is open in the CAStudio tab. Each reading is one additional user-role message in durable history; an unchanged project set adds nothing, so long-running sessions accumulate little.
 
 ### What the model gets
+
+In a bound CAD workspace, the current user message can mention multiple read-only parts. Each reference retains its slug, stable ID and publication revision. A malformed reference or a session or project mismatch disables the target for that turn. Unpublished references have no geometry to inspect.
 
 On each turn whose CAStudio state changed, the model receives one source-tagged context message naming the service origin, every managed project's name, id, workspace path, and absolute castudio skill-guide path (bounded by `maxProjects`), the per-project HTTP API pattern under `/api/projects/<id>` that parametric editing, builds, measurements, and simulation use, one line reporting whether the parametric CAD environment is configured, and a stable summary of each CAD workbench the user currently has open. Readings happen on the first step of a turn only; a project added, renamed, or removed mid-turn is reflected on the next turn.
 
@@ -106,7 +114,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-On each turn whose CAStudio state changed, one source-tagged context message with the header and body below. `<project-list>` is one `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.agents/skills/castudio/SKILL.md` line per project, sorted by id and capped at `maxProjects`. The guide path uses backslashes when `<path>` contains backslashes and no forward slash, and forward slashes otherwise. `<workbench-list>` appears only while at least one workbench viewport is connected; each entry carries a `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it` line, where `<location>` is the workspace root for part `default` (also assumed when the page reports no part) and `parts/<slug>/ under the workspace root` otherwise, and a `Meshes: <n> total` line counting the viewport's meshes. A part switch changes the stable state and re-injects the reading.
+On each turn whose CAStudio state changed, one source-tagged context message with the header and body below. `<project-list>` is one `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.coserve/skills/castudio/SKILL.md` line per project, sorted by id and capped at `maxProjects`. The guide path uses backslashes when `<path>` contains backslashes and no forward slash, and forward slashes otherwise. `<workbench-list>` appears only while at least one workbench viewport is connected; each entry carries a `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it` line, where `<location>` is the workspace root for part `default` (also assumed when the page reports no part) and `parts/<slug>/ under the workspace root` otherwise, and a `Meshes: <n> total` line counting the viewport's meshes. A part switch changes the stable state and re-injects the reading.
 
 ##### Changed-turn reading
 
@@ -114,7 +122,7 @@ On each turn whose CAStudio state changed, one source-tagged context message wit
 CAStudio CAD service (turn <turn>):
 A local CAStudio CAD service is running at <origin>. It manages these CAD projects:
 <project-list>
-Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
+Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
 
 The user currently has these CAD workbenches open:
 <workbench-list>

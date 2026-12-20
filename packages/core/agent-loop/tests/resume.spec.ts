@@ -1116,6 +1116,51 @@ describe('the session-persistence Agent Note: AgentLoop factory create/resume', 
     }
   })
 
+  it('continues with the completed tool result without executing the historical call again', async () => {
+    const sessionId = SessionId('completed-tool-history')
+    const agentOptions = { provider: 'mock', model: 'mock' }
+    const callId = ToolCallId('read-viewport')
+    const adapter = new MockAdapter([[
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: callId, name: 'probe', arguments: '{}' } },
+      { type: 'finish', reason: { kind: 'tool-calls' } },
+    ], textResponse('first answer')])
+    const { ctx: first, root } = await persistentHarness(adapter)
+    const execute = vi.fn(async () => [{ type: 'text' as const, text: 'viewport-17' }])
+    const probe = defineContentToolFixture({ name: 'probe', description: 'read viewport', parameters: {}, execute })
+    let next: Context | undefined
+    try {
+      first.tools.register(probe)
+      const initial = await first.agents.create({ sessionId, agentOptions })
+      initial.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'inspect' }], source: { kind: 'user' } }))
+      await initial.agent.whenIdle()
+      await initial.dispose()
+      await first.fiber.dispose()
+      expect(execute).toHaveBeenCalledTimes(1)
+
+      const continued = new MockAdapter([textResponse('second answer')])
+      next = await mountPersistentHarness(root, continued)
+      next.tools.register(probe)
+      const handle = await next.agents.resume({ resumeSessionId: sessionId, agentOptions })
+      handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'recall' }], source: { kind: 'user' } }))
+      await handle.agent.whenIdle()
+      expect(continued.requests).toHaveLength(1)
+      expect(continued.requests[0]?.messages).toMatchObject([
+        { role: 'system' },
+        { role: 'user', content: [{ type: 'text', text: 'inspect' }] },
+        { role: 'assistant', content: [{ type: 'tool-call', id: callId }] },
+        { role: 'tool', toolCallId: callId, content: [{ type: 'text', text: 'viewport-17' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'first answer' }] },
+        { role: 'user', content: [{ type: 'text', text: 'recall' }] },
+      ])
+      expect(execute).toHaveBeenCalledTimes(1)
+      await handle.dispose()
+    } finally {
+      await next?.fiber.dispose()
+      await first.fiber.dispose()
+    }
+  })
+
   it('resume reloads a persisted session: history + turn numbering continue, no duplicate seqs', async () => {
     // Lifecycle 1: run one full turn, persisting it.
     const adapter1 = new MockAdapter([textResponse('first answer')])

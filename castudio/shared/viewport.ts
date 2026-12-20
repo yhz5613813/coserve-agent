@@ -3,8 +3,8 @@ export type ViewportState = {
   workspace: 'model' | 'parametric' | 'structural' | 'thermal';
   model: { path: string | null; demo: boolean; status: 'empty' | 'loading' | 'ready' | 'error'; error?: string };
   meshes: ViewportMesh[];
-  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown } | null;
-  options: { edges: boolean; grid: boolean; ortho: boolean; section: number; explode: number; mode: 'component' | 'face' };
+  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown; regionContext?: unknown } | null;
+  options: { edges: boolean; grid: boolean; ortho: boolean; section: number; sectionAxis?: 'x' | 'y' | 'z'; explode: number; mode: 'component' | 'face' | 'region' };
   camera: { position: [number, number, number]; target: [number, number, number]; projection: 'perspective' | 'orthographic' } | null;
   /** The part this viewer shows; `model.path` is relative to that part's workspace. Absent from pages that predate parts. */
   part?: ViewportPart;
@@ -46,10 +46,11 @@ function validateOptions(value: unknown, partial: boolean): ViewportState['optio
   if (!isObject(value)) throw new Error('视口显示选项必须是对象');
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(value)) {
-    if (!optionKeys.includes(key)) throw new Error('视口显示选项含有不支持的字段');
+    if (key !== 'sectionAxis' && !optionKeys.includes(key)) throw new Error('视口显示选项含有不支持的字段');
     const field = value[key];
     if (key === 'section' || key === 'explode') { if (!ranged(field, optionRange[key])) throw new Error('视口剖切或拆分数值超出范围'); }
-    else if (key === 'mode') { if (field !== 'component' && field !== 'face') throw new Error('视口选择模式无效'); }
+    else if (key === 'sectionAxis') { if (field !== 'x' && field !== 'y' && field !== 'z') throw new Error('剖切方向无效'); }
+    else if (key === 'mode') { if (field !== 'component' && field !== 'face' && field !== 'region') throw new Error('视口选择模式无效'); }
     else if (typeof field !== 'boolean') throw new Error('视口显示开关必须是布尔值');
     out[key] = field;
   }
@@ -86,6 +87,7 @@ export function validateViewportState(body: unknown): ViewportState {
     if (raw.triangle !== undefined) selection.triangle = raw.triangle as number;
     if (raw.point !== undefined) selection.point = raw.point;
     if ('cadFace' in raw) selection.cadFace = raw.cadFace;
+    if (isObject(raw.regionContext)) selection.regionContext = raw.regionContext;
   }
   const camera = body.camera;
   let view: ViewportState['camera'] = null;

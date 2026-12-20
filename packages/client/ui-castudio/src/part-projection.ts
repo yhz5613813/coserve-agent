@@ -25,6 +25,10 @@ const cadPartSchema: ZodType<CadPartProjection | null> = z.object({
  * @returns the next part; the same reference when the event names no other part.
  */
 export function applyCadPart(state: CadPartProjection | null, event: SessionEvent): CadPartProjection | null {
+  if (event.type === 'cad/created-target') {
+    const { projectId, slug, name } = event.data
+    return { projectId, slug, name }
+  }
   if (event.type !== 'user/message' || event.data.source.kind !== 'user') return state
   let latest: CadPartProjection | null = null
   for (const block of event.data.content) {
@@ -41,7 +45,7 @@ export function applyCadPart(state: CadPartProjection | null, event: SessionEven
 /** The `cadPart` unit the Host face registers on `ctx.sessionProjections`; its value is part of Session summaries. */
 export const cadPartProjectionDefinition = {
   key: 'cadPart',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: cadPartSchema,
   init: () => null,
   apply: applyCadPart,

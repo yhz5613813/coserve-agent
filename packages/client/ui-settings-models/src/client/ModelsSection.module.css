@@ -37,7 +37,7 @@
   margin: 0;
   font-size: 12px;
   line-height: 18px;
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .rows {
@@ -67,7 +67,26 @@
   gap: 10px;
 }
 
+.routeId, .keySummary {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.keySummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+
+.keySummary code {
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+
 .rowIdentity {
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -107,6 +126,18 @@
 
 .credentialDotConfigured {
   background: var(--dsw-alias-state-success-primary);
+}
+
+.configuredStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.configuredStatus .credentialDot {
+  background: currentColor;
 }
 
 .credentialDotMissing {

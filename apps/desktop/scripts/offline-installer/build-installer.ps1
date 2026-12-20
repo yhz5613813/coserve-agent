@@ -26,9 +26,35 @@ New-Item -ItemType Directory $gitDir -ErrorAction Stop | Out-Null
 & tar.exe -xf $archive -C $gitDir; Must 'extract MinGit'
 if (-not (Test-Path "$gitDir\cmd\git.exe")) { throw 'MinGit lacks cmd\git.exe' }
 Copy-Item "$Build\src\castudio\THIRD_PARTY_NOTICES.md" "$Payload\app\resources\castudio\THIRD_PARTY_NOTICES.md" -Force -ErrorAction Stop
+# CadFlow upstream has shipped different native builds with the same version.
+# Refresh the staged interpreter before computing stamps, even on a same-version upgrade.
+$wheels = @(Get-ChildItem "$Payload\app\resources\castudio\resources\cadflow-wheel" -File -Filter 'cadflow-*.whl' -ErrorAction Stop)
+if ($wheels.Count -ne 1) { throw 'Expected exactly one bundled CadFlow wheel' }
+$py = "$Payload\runtime\python\python.exe"
+& $py -I -B -m pip --isolated install --no-index --no-deps --no-compile --force-reinstall $wheels[0].FullName
+Must 'stage bundled CadFlow'
+@'
+import sys, zipfile
+from pathlib import Path
+import cadflow
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    files = [n for n in wheel.namelist() if n.startswith('cadflow/') and n.lower().endswith(('.py', '.dll'))]
+    if 'cadflow/cadflow_core.dll' not in files:
+        sys.exit('Missing native CadFlow core')
+    for name in files:
+        if (Path(cadflow.__file__).parent.parent / name).read_bytes() != wheel.read(name):
+            sys.exit('CadFlow payload mismatch: ' + name)
+if abs(cadflow.Model().box(2, 3, 4).volume - 24) > 1e-6:
+    sys.exit('CadFlow volume check failed')
+print('CADFLOW_PAYLOAD_OK', len(files))
+'@ | & $py -I -B - $wheels[0].FullName
+Must 'verify bundled CadFlow'
 # The payload Python was staged once; refresh castudio_runtime from this app build so editor fixes ship.
 robocopy "$Payload\app\resources\castudio\resources\castudio-runtime\castudio_runtime" "$Payload\runtime\python\Lib\site-packages\castudio_runtime" /MIR /NFL /NDL /NJH /NJS /NP /XD '__pycache__' | Out-Null; if ($LASTEXITCODE -ge 8) { Write-Host 'FAILED: refresh castudio_runtime'; exit 1 }
 Copy-Item "$Build\tools\vc_redist.x64.exe" "$Payload\vc_redist.x64.exe" -Force
+# A per-user install cannot run vc_redist (it needs an administrator), so the thermal Python carries the two runtime DLLs its
+# packages import from the system (cudss and rtree load msvcp140.dll, cudss_mtlayer loads vcomp140.dll), taken from the CalculiX runtime.
+foreach ($dll in 'msvcp140.dll', 'vcomp140.dll') { Copy-Item "$Payload\runtime\calculix\$dll" "$Payload\runtime\thermal\python\$dll" -Force -ErrorAction Stop }
 $version = (Get-Content "$Build\src\apps\desktop\package.json" -Raw | ConvertFrom-Json).version
 # The installer compares one stamp per runtime. Relative paths and file contents
 # identify the staged component independently of build timestamps and app versions.

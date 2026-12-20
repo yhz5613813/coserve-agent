@@ -113,6 +113,13 @@
     - id: plugin-inventory
       name: '@deepseek-ai/dsh-host-plugin-inventory'
 
+    # Installs, lists, and removes user skills through the `skillManager`
+    # Remote. Disabled with the Skills page: plugins and skills use the DSH
+    # Plugins page and skill catalog.
+    - id: skill-manager
+      name: '@deepseek-ai/dsh-skill-manager'
+      disabled: true
+
     # Session commands, cold reads, and live control over Typert Remote.
     - id: session-controller
       name: '@deepseek-ai/dsh-api-session-controller'
@@ -137,8 +144,11 @@
 
     # Configuration-surface reads and writes over Typert Remote. Each method
     # reports an actionable error when its settings-domain provider is absent.
+    # Disabled: CoServe AI configures model providers on Settings > Models and
+    # does not offer the DeepSeek platform sign-in.
     - id: ui-settings-account
       name: '@deepseek-ai/dsh-client-ui-settings-account'
+      disabled: true
 
     - id: account-controller
       name: '@deepseek-ai/dsh-api-account-controller'
@@ -258,8 +268,12 @@
     - id: ui-theme
       name: '@deepseek-ai/dsh-client-ui-theme'
 
+    # CoServe AI opens in Chinese; a language picked in Settings > General replaces this default,
+    # and neither the browser nor the operating-system language is consulted.
     - id: locale
       name: '@deepseek-ai/dsh-client-locale'
+      config:
+        preference: zh
 
     - id: shortcuts
       name: '@deepseek-ai/dsh-client-shortcuts'
@@ -322,10 +336,18 @@
     - id: ui-plugin-manager
       name: '@deepseek-ai/dsh-client-ui-plugin-manager'
 
+    # The sidebar Skills page over the `skillManager` Remote, disabled with it.
+    - id: ui-skill-manager
+      name: '@deepseek-ai/dsh-client-ui-skill-manager'
+      disabled: true
+
     # Read-only Plugin list tab in the Settings Plugins section; the built-in
     # bundles the sidebar page leaves out are inspected here.
+    # Disabled with the section it fills: its preset selector reads the
+    # ui-agent-preset dictionaries, which are disabled below.
     - id: ui-settings-plugin-inventory
       name: '@deepseek-ai/dsh-client-ui-settings-plugin-inventory'
+      disabled: true
 
     - id: ui-conversation
       name: '@deepseek-ai/dsh-client-ui-conversation'
@@ -390,11 +412,16 @@
     - id: ui-skill
       name: '@deepseek-ai/dsh-client-ui-skill'
 
+    # The mode pickers below (agent team, subagent, goal, agent preset, plan)
+    # are disabled to keep the composer simple; the server keeps its defaults
+    # (standard agent preset). The model and permission pickers stay on.
     - id: ui-agent-team
       name: '@deepseek-ai/dsh-client-ui-agent-team'
+      disabled: true
 
     - id: ui-subagent
       name: '@deepseek-ai/dsh-client-ui-subagent'
+      disabled: true
 
     - id: ui-reference
       name: '@deepseek-ai/dsh-client-ui-reference'
@@ -417,6 +444,7 @@
     # Goal surface: GoalBar in the input dock over the goal session projection.
     - id: ui-goal
       name: '@deepseek-ai/dsh-client-ui-goal'
+      disabled: true
 
     # The feedback surface: Like/Dislike in the assistant-message action
     # strip, the feedback dialog behind Dislike and /feedback with its
@@ -425,6 +453,8 @@
       name: '@deepseek-ai/dsh-client-ui-message-feedback'
 
     # Model selection: the /model popupSelect + composer seat over session.models.
+    # Enabled: Settings > Models configures several providers and models, and
+    # each session picks one of them.
     - id: ui-model-selection
       name: '@deepseek-ai/dsh-client-ui-model-selection'
 
@@ -435,11 +465,15 @@
     # sessions created later. Absent a roster it renders nothing.
     - id: ui-agent-preset
       name: '@deepseek-ai/dsh-client-ui-agent-preset'
+      disabled: true
 
     # Region-local More menus: pin or unpin plugin launchers and start a
-    # plugin draft.
+    # plugin draft. Disabled: the composition has no plugin surface, so the
+    # menus would hold only the draft row; without them the sidebar renders
+    # no More button and every panel stays pinned.
     - id: entry-customization
       name: '@deepseek-ai/dsh-client-ui-entry-customization'
+      disabled: true
 
     - id: ui-settings-session-log
       name: '@deepseek-ai/dsh-client-ui-settings-session-log'
@@ -451,8 +485,11 @@
     # The Built-in plugins settings section: the navigation entry and the tab
     # row the inventory tab registers into. The official configuration pages
     # are the companion rows below.
+    # Disabled: the inventory tab is its only content, and the companion pages
+    # register into the sidebar Plugins page, not into this section.
     - id: ui-settings-plugins
       name: '@deepseek-ai/dsh-client-ui-settings-plugins'
+      disabled: true
 
     # The official settings pages: one companion package per host-plane
     # namespace, each registering its page into the Plugins page while the
@@ -472,6 +509,7 @@
     # Plan control: the composer plan seat over the plan projection + /plan channel.
     - id: ui-plan
       name: '@deepseek-ai/dsh-client-ui-plan'
+      disabled: true
 
     - id: ui-user-questions
       name: '@deepseek-ai/dsh-client-ui-user-questions'

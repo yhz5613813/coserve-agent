@@ -62,18 +62,6 @@ export function partSubgroup(session: SessionSummary): SessionSubgroup | undefin
   return part ? { key: `${part.projectId}:${part.slug}`, label: part.name } : undefined
 }
 
-/**
- * Whether a new conversation should be asked which part it continues: the project has a part beyond
- * the root, or the root part already carries work (a published model or an earlier conversation).
- * @param parts - the project's parts.
- * @param workspaceHasHistory - whether another non-blank Session of the workspace exists.
- * @returns whether to show the part choice.
- */
-export function offersPartChoice(parts: readonly CadPart[], workspaceHasHistory: boolean): boolean {
-  if (parts.some(part => part.slug !== DEFAULT_PART)) return true
-  const root = parts.find(part => part.slug === DEFAULT_PART)
-  return root !== undefined && (workspaceHasHistory || root.flags.includes('published'))
-}
 
 const RELATIVE_UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [['year', 31_536_000_000], ['month', 2_592_000_000], ['day', 86_400_000], ['hour', 3_600_000], ['minute', 60_000]]
 

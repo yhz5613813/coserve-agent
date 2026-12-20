@@ -59,9 +59,9 @@ function ruleBody(selector: string): string {
 }
 
 describe('plugin page touch rules', () => {
-  it('uses the compact page inset below 768px', () => {
-    const narrow = /@media \(max-width: 767px\) \{([\s\S]*?)\n\}/.exec(rules)?.[1]
-    expect(narrow).toContain('--plugin-page-inset: 20px')
+  it('keeps the settings gutter between plugin actions and the scrollbar at every width', () => {
+    expect(ruleBody('.page')).toContain('--plugin-page-inset: 20px')
+    expect(ruleBody('.page > .pageBody')).toContain('scrollbar-gutter: stable')
   })
 
   it('fences every hover affordance behind a hover-capable pointer', () => {

@@ -15,6 +15,53 @@ async function fixture() {
   const workspace = store.workspace(project.id), history = new History(store), id = project.id;
   return { root, store, history, id, workspace, cleanup: async () => { assert(inside(base, root)); await fs.rm(root, { recursive: true, force: true }); } };
 }
+test('feature history follows saved source rather than live edits or STEP face order', async () => {
+  const f = await fixture();
+  try {
+    const source = '# ---- params: plate ----\nWIDTH = 20\ndef _(WIDTH):\n    # ---- feature: ears (add) ----\n    # constraint: x = ±WIDTH/2';
+    const file = path.join(f.workspace, 'plate.py');
+    await fs.writeFile(file, source);
+    const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/plate' },
+      new Map([['plate.step', Buffer.from('step')]]), null);
+    await fs.writeFile(file, 'draft');
+    const { nodes, models, parameterLinks } = await f.history.features(f.id, revision.id);
+    assert.equal(parameterLinks[0].value, 20);
+    assert.deepEqual(parameterLinks[0].features, [{ name: 'ears (add)', line: 4 }]);
+    assert.equal(models[0].path, 'plate.step');
+    assert.match(models[0].hash, /^[a-f0-9]{64}$/);
+    assert.deepEqual(nodes[0].parameters, ['WIDTH = 20']);
+    assert.deepEqual(nodes[1], { source: 'plate.py', line: 4, kind: 'feature', name: 'ears (add)', inputs: ['WIDTH'], parameters: [], constraints: ['x = ±WIDTH/2'] });
+  } finally { await f.cleanup(); }
+});
+
+test('failed publication rolls back only managed files and a committed journal keeps the new revision', async t => {
+  const f = await fixture();
+  try {
+    const spec = { requestId: 'first', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/first' };
+    await fs.writeFile(path.join(f.workspace, 'plate.py'), 'old');
+    const first = await f.history.publish(f.id, spec, new Map([['plate.step', Buffer.from('old')]]), null);
+    const original = fs.rename;
+    const rename = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+      if (to.endsWith('publications.json')) {
+        await fs.writeFile(path.join(f.workspace, 'notes.txt'), 'independent');
+        throw Error('simulated index failure');
+      }
+      return original(from, to);
+    });
+    await assert.rejects(f.history.publish(f.id, { ...spec, requestId: 'second' }, new Map([['plate.step', Buffer.from('new')]]), first.id,
+      new Map([['plate.py', Buffer.from('new')]])), /index failure/);
+    rename.mock.restore();
+    assert.deepEqual(await f.history.publications(f.id), [first]);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.py'), 'utf8'), 'old');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.step'), 'utf8'), 'old');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'notes.txt'), 'utf8'), 'independent');
+    const second = await f.history.publish(f.id, { ...spec, requestId: 'second' }, new Map([['plate.step', Buffer.from('new')]]), first.id);
+    await jsonWrite(path.join(f.store.projectRoot(f.id), 'history', 'pending.json'), { backup: first.id, paths: ['plate.step'], requestId: second.requestId });
+    await new History(f.store).recover(f.id);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'plate.step'), 'utf8'), 'new');
+  } finally { await f.cleanup(); }
+});
+
 test('snapshots persist, deduplicate binary geometry, diff sources and restore all files with a recoverable backup', async () => {
   const f = await fixture();
   try {

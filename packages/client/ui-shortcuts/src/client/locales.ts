@@ -28,7 +28,7 @@ export const zh = {
   'native-failed': '无法启用桌面录键保护，请关闭后重试。',
   'global-hint': '全局唤起查看', 'clear-search': '清空搜索',
   title: '快捷键', open: '快捷键速查', settings: '快捷键', view: '编辑快捷键',
-  description: '查看和编辑当前可用的快捷键和输入操作', search: '搜索快捷键', close: '关闭快捷键',
+  description: '管理快捷键与输入方式', search: '搜索快捷键', close: '关闭快捷键',
   application: '应用操作', input: '消息输入', menus: '菜单与弹层', approval: '审批区域', unbound: '暂无快捷键',
   empty: '没有匹配的快捷键',
   move: '移动菜单选择', select: '选择菜单项', dismiss: '关闭菜单或顶层弹窗',

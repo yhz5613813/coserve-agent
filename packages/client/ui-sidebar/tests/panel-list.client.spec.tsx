@@ -36,7 +36,7 @@ afterEach(async () => {
   }
 })
 
-async function bench(collapsed = false, track?: TrackProductEvent) {
+async function bench(collapsed = false, track?: TrackProductEvent, cad = false) {
   const runtime = await SlotTestRuntime.create()
   runtimes.add(runtime)
   const locale = new LocaleRuntime(runtime.ctx)
@@ -69,10 +69,15 @@ async function bench(collapsed = false, track?: TrackProductEvent) {
   })
   function Frame({ usePanelInfo, renderSlot }: PropsRuntime<'root'> & PropsRenderSlots<'sidebar' | 'main'>) {
     const activePanelId = usePanelInfo(info => info.activePanelId)
+    const inlinePanel = cad && activePanelId ? {
+      id: activePanelId,
+      content: renderSlot('main', {}, { entryKey: activePanelId }),
+      close: () => layout.selectPanel(null),
+    } : undefined
     return (
       <>
-        <aside>{renderSlot('sidebar', { collapsed, width: collapsed ? 56 : 300, drawer: false })}</aside>
-        <main>{renderSlot('main', {}, { entryKey: activePanelId ?? 'conversation' })}</main>
+        <aside>{renderSlot('sidebar', { collapsed, width: collapsed ? 56 : 300, drawer: false, cad, ...(inlinePanel ? { inlinePanel } : {}) })}</aside>
+        <main>{renderSlot('main', {}, { entryKey: inlinePanel ? 'conversation' : activePanelId ?? 'conversation' })}</main>
       </>
     )
   }
@@ -170,6 +175,20 @@ async function mountPanels(runtime: SlotTestRuntime, locale: LocaleRuntime, beta
 }
 
 describe('sidebar global panels', () => {
+  it('opens automation from sidebar navigation in CAD mode', async () => {
+    const { runtime, view, layout } = await bench(false, undefined, true)
+    await mountPanel(runtime, { id: SCHEDULES, label: 'Automation', heading: 'Automation page' })
+    const nav = view.getByRole('navigation')
+    const conversation = view.getByText('Conversation content')
+    expect(nav.contains(view.getByRole('button', { name: 'Automation' }))).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'Automation' }))
+    expect(layout.selectPanel).toHaveBeenLastCalledWith(SCHEDULES)
+    expect(nav.contains(view.getByText('Automation page'))).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'Automation' }))
+    expect(view.queryByText('Automation page')).toBeNull()
+    expect(view.getByText('Conversation content')).toBe(conversation)
+  })
+
   it('adds late registrations, removes each plugin contribution, and leaves no empty panel-list DOM', async () => {
     const { runtime, locale, view } = await bench()
     expect(runtime.slots.entries('sidebar.panellist')).toEqual([])

@@ -20,6 +20,7 @@ export function registerReferenceActivation(
 ): () => void {
   return editor.registerCommand(CLICK_COMMAND, (event) => {
     if (event.target === null || event.button !== 0 || event.detail > 1) return false
+    if (event.target instanceof Element && event.target.closest('button')) return false
     const selection = $getSelection()
     if ($isRangeSelection(selection) && !selection.isCollapsed()) return false
     const node = $getNearestNodeFromDOMNode(event.target as Node)

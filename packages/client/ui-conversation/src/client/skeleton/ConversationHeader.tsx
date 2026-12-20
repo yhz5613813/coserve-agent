@@ -12,6 +12,7 @@ import css from './ConversationRoot.module.css'
 export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot }: ConversationHeaderProps) {
   const session = useSession(s => s)
   const conversation = useConversation(s => s)
+  const newSession = renderSlot('shell.newSession', {})
   const blank = session === undefined || conversation === undefined
     || (session.blank && conversationPhase(session, conversation) === 'blank')
   return (
@@ -22,8 +23,8 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
       {sessionId === undefined
         // The empty title row keeps the blank-Session header height, so the
         // Hero centers its input card at the same offset before a Session exists.
-        ? <div className={css.titleRow} />
-        : renderSlot('conversation.session.header', { hideChrome: blank })}
+        ? <div className={css.titleRow}>{newSession}</div>
+        : renderSlot('conversation.session.header', { hideChrome: blank, newSession })}
     </header>
   )
 }

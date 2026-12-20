@@ -706,6 +706,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'The one concrete loop plugin; extension packages depend on dsh-agent events and services, not on this package.',
   },
   {
+    key: 'skillManager',
+    pkg: 'skill-manager',
+    title: 'Skill manager',
+    mode: 'service',
+    consumers: ['ui-skill-manager'],
+    note: 'Lists, installs from a zip or folder, and removes the skills in the skills directory that the engine and the `/` list read.',
+  },
+  {
     key: 'mcpManager',
     pkg: 'mcp-manager',
     title: 'Settings-driven MCP server fleet',

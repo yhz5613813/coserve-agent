@@ -23,6 +23,13 @@ function say(session: Session, ...texts: string[]) {
 const partOf = (ctx: Context, session: Session) => ctx.sessionProjections.snapshot(session).values.cadPart
 
 describe('cadPart projection', () => {
+  it('shows a confirmed creation without a composer marker', async () => {
+    const { ctx, session } = await harness()
+    session.append('cad/created-target', { projectId: 'root', slug: 'lid', name: '盖', partId: 'p' })
+    say(session, '继续')
+    expect(partOf(ctx, session)).toEqual({ projectId: 'root', slug: 'lid', name: '盖' })
+  })
+
   it('names no part before a marker and the marked part afterwards', async () => {
     const { ctx, session } = await harness()
     expect(partOf(ctx, session)).toBeNull()

@@ -9,6 +9,12 @@ kind: "package-reference"
 
 ## 概述
 
+约束模式将数值与空间关系列为独立候选，仅保留并确认的行可作为检查目标。附图默认提供空间依据，用户明确要求时才提取尺寸。发布检查按对应 STEP 和确认行原文匹配。
+
+选中目标包含关系版本号。智能体可用 `cad_part relations` 读取当前会话的 STEP 和装配偏移约束，修改模型前核对不同图纸的依据。
+
+在绑定的 CAD 工作区，智能体会追问缺失的设计条件，并核对不同视图的对应关系。命名参数、特征注释和约束随源码保存。单独导入 STEP 无法提供 CATIA 原生历史。
+
 `dsh-castudio-context` 让模型了解本地 CAStudio CAD 服务正在运行、以及它管理哪些 CAD 项目，而不受会话自身 workspace 的限制。它仅在项目集合、已连接工作台摘要或参数化运行时状态发生变化时，于每轮的第一个步骤追加一条持久、带来源的读数。服务不可达、响应非 OK 或负载格式错误时不添加任何内容，也不会使该轮失败。随附的 Web preset 会挂载此插件；headless 与 minimal 组合不挂载。
 
 ## 目录
@@ -28,6 +34,8 @@ kind: "package-reference"
 当 agent 应了解位于其 workspace 之外的 CAStudio CAD 工作时挂载此插件——例如桌面会话在默认 workspace 中聊天，而 CAStudio 标签页里开着一个 CAD 项目。每条读数都是持久历史中额外的一条 user 角色消息；项目集合未变化时不添加任何内容，因此长时会话累积很少。
 
 ### 模型能得到什么
+
+在已绑定的 CAD 工作区，本轮用户消息可以提及多个只读零件。每条引用保留零件标识、稳定 ID 和发布修订。引用格式错误、会话或项目不匹配时，本轮禁用写入目标。未发布的引用没有可检查的几何模型。
 
 在 CAStudio 状态发生变化的每一轮，模型会收到一条带来源标记的上下文消息，列出服务来源、每个受管项目的名称、id、workspace 路径与绝对 castudio skill 指南路径（上限为 `maxProjects`）、`/api/projects/<id>` 下供参数化编辑、构建、测量与仿真使用的逐项目 HTTP API 模式、一行参数化 CAD 环境是否已配置的状态，以及用户当前打开的每个 CAD 工作台的稳定摘要。读数只发生在每轮的第一个步骤；轮次中途新增、重命名或删除的项目会在下一轮反映。
 
@@ -106,7 +114,7 @@ pre-step 监听器在等待投影注册完成之前安装。激活期间到达�
 
 #### 模型看到什么
 
-在 CAStudio 状态发生变化的每一轮，一条带来源标记的上下文消息，包含下方标题与正文。`<project-list>` 是每个项目一行 `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.agents/skills/castudio/SKILL.md`，按 id 排序并以 `maxProjects` 为上限。`<path>` 含反斜杠且不含正斜杠时，指南路径使用反斜杠，否则使用正斜杠。`<workbench-list>` 仅在至少一个工作台视口已连接时出现；每个条目包含一行 `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it`，其中 `<location>` 对 `default` 零件（页面未报告零件时同样按此处理）为 workspace 根目录，否则为 `parts/<slug>/ under the workspace root`；以及一行 `Meshes: <n> total`，统计视口中的网格数量。切换零件会改变稳定状态，并重新注入读数。
+在 CAStudio 状态发生变化的每一轮，一条带来源标记的上下文消息，包含下方标题与正文。`<project-list>` 是每个项目一行 `- "<name>" — id <id>, workspace <path>; CAD skill guide: <path>/.coserve/skills/castudio/SKILL.md`，按 id 排序并以 `maxProjects` 为上限。`<path>` 含反斜杠且不含正斜杠时，指南路径使用反斜杠，否则使用正斜杠。`<workbench-list>` 仅在至少一个工作台视口已连接时出现；每个条目包含一行 `Project / Part: "<project>" / "<part name>" (<slug>) — part files are in <location>; model paths are relative to it`，其中 `<location>` 对 `default` 零件（页面未报告零件时同样按此处理）为 workspace 根目录，否则为 `parts/<slug>/ under the workspace root`；以及一行 `Meshes: <n> total`，统计视口中的网格数量。切换零件会改变稳定状态，并重新注入读数。
 
 ##### 变化轮次的读数
 
@@ -114,7 +122,7 @@ pre-step 监听器在等待投影注册完成之前安装。激活期间到达�
 CAStudio CAD service (turn <turn>):
 A local CAStudio CAD service is running at <origin>. It manages these CAD projects:
 <project-list>
-Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries AGENTS.md and .agents/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
+Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
 
 The user currently has these CAD workbenches open:
 <workbench-list>

@@ -61,6 +61,8 @@ The `minimal` agent preset uses a persistent shell, the `read_image` tool, and a
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-web-app) lists this runtime plugin's accepted fields and their JSDoc. The shipped composition inserts the `schedule` service row and the `ui-schedule` task page row, while the clock reading and the four reminder tools belong to the `standard`, `cordis`, and `ptc` presets. The `tool-subagent` and `tool-subagent-fork` rows in those presets deny the four tools, so a delegated child's scope never lists them.
 
+Turns run in the DSH agent loop with the DSH model providers configured on Settings > Models. Plugins and skills use the DSH Plugins page and skill catalog; the Skills page (`ui-skill-manager`) and its `skill-manager` host row are disabled, and so is the Settings plugin list (`ui-settings-plugins`, `ui-settings-plugin-inventory`). The composition also disables `entry-customization`, so the sidebar, the conversation view tabs, and the right sidebar render no More menus, and it sets the `locale` row to `preference: zh`, so a profile opens in Chinese until a language is picked in Settings.
+
 <a id="public-deployments"></a>
 ### Listening, trust, and public deployments
 

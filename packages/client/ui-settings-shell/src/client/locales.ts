@@ -30,19 +30,19 @@ export const en: Record<ShellSettingsLocaleKey, string> = {
 /** Simplified Chinese copy. */
 export const zh: Record<ShellSettingsLocaleKey, string> = {
   title: '终端',
-  description: '限制每条命令最多能跑多久、最多输出多少内容。',
+  description: '限制命令耗时与输出',
   timeoutMs: '命令超时（毫秒）',
-  timeoutMsHint: '单条命令允许运行多久，超时即终止。',
+  timeoutMsHint: '超时自动终止',
   maxOutputBytes: '单流输出上限（字节）',
-  maxOutputBytesHint: '超出部分会转存到临时文件，而不是被丢弃。',
+  maxOutputBytesHint: '超出部分转存临时文件',
   overridden: '已覆盖',
   reset: '恢复默认',
   readOnly: '本部署的设置为只读。',
-  unavailable: '该插件当前未加载，暂时无法配置。',
+  unavailable: '插件未加载',
   save: '保存',
   saving: '保存中…',
-  saveFailed: '本部署没有接受这些值，已保留供你修改。',
-  invalidNumber: '请填数字；留空表示使用默认值。',
+  saveFailed: '未保存，请检查输入',
+  invalidNumber: '填数字，留空用默认值',
 }
 
 /**

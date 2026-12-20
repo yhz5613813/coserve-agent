@@ -832,9 +832,9 @@ describe('Enter semantics', () => {
   })
 
   it('keeps the owning placeholder or ordinary guidance when whole-queue steering is unavailable', () => {
-    expect(bench({ running: true }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
-    expect(bench({ queue: [row('q-1')] }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
-    expect(bench({ running: true, queue: [row('q-1')], draft: '消息' }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
+    expect(bench({ running: true }).placeholder).toBe('发消息，/ 指令，@ 引用')
+    expect(bench({ queue: [row('q-1')] }).placeholder).toBe('发消息，/ 指令，@ 引用')
+    expect(bench({ running: true, queue: [row('q-1')], draft: '消息' }).placeholder).toBe('发消息，/ 指令，@ 引用')
     expect(bench({
       running: true,
       queue: [row('q-1')],
@@ -846,7 +846,7 @@ describe('Enter semantics', () => {
       running: true,
       queue: [row('q-1')],
       commandMenuOpen: true,
-    }).placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
+    }).placeholder).toBe('发消息，/ 指令，@ 引用')
     // The steer hint intentionally outranks the plan placeholder: while it
     // shows, the whole-queue gesture is genuinely available in plan mode.
     expect(bench({
@@ -1716,7 +1716,7 @@ describe('running and lock semantics', () => {
   it('disabled state shows the unavailable placeholder; custom placeholder wins', () => {
     expect(bench({ disabled: true }).placeholder).toBe('会话不可用')
     const live = bench()
-    expect(live.placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
+    expect(live.placeholder).toBe('发消息，/ 指令，@ 引用')
     const custom = bench({ placeholder: 'Custom placeholder' })
     expect(custom.placeholder).toBe('Custom placeholder')
   })
@@ -1763,7 +1763,7 @@ describe('running and lock semantics', () => {
     expect(entering.placeholder).toBe('描述你的任务以生成计划')
     // Pending exit: target is default again.
     const leaving = bench({ plan: { active: true, pending: true } })
-    expect(leaving.placeholder).toBe('发消息或创建任务, / 调用指令, @ 文件或对话')
+    expect(leaving.placeholder).toBe('发消息，/ 指令，@ 引用')
     // Owner placeholder outranks the plan swap.
     const custom = bench({ plan: { active: true, pending: false }, placeholder: 'Custom placeholder' })
     expect(custom.placeholder).toBe('Custom placeholder')
@@ -1873,7 +1873,7 @@ describe('decorations', () => {
     expect(textarea.style.getPropertyValue('--dsh-composer-hint')).toBe('')
   })
 
-  it('an inserted reference renders a real chip capsule with its icon and label', () => {
+  it('renders a removable reference without changing the surrounding draft', async () => {
     const { view, shell } = bench()
     const reference = {
       source: 'reference', ref: 'w1', label: '会话一', appearance: 'session' as const, clipboardText: '@w1',
@@ -1893,6 +1893,9 @@ describe('decorations', () => {
     // The draft IS the clipboard projection; the label lives in the chip DOM.
     expect(shell.snapshot.draft).toBe('参考 @w1 内容')
     expect(shell.snapshot.occurrences[0]).toMatchObject({ offset: 3, length: 3 })
+    fireEvent.click(view.getByRole('button', { name: '移除引用 会话一' }))
+    await vi.waitFor(() => expect(shell.snapshot.occurrences).toHaveLength(0))
+    expect(shell.snapshot.draft).toBe('参考  内容')
   })
 
   it('keeps the chip decorator mounted when the session becomes disabled', () => {

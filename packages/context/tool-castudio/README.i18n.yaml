@@ -9,8 +9,8 @@
   en: 355d2af9d5898064
   zh: 01d708ddcd733d79
 /deepseek-ai-dsh-tool-castudio/summary:
-  en: 86afd9d89f2a6d1e
-  zh: 76678cbe9e6892de
+  en: 4e4566c37994754e
+  zh: dcbfe3ed7fb2a401
 /deepseek-ai-dsh-tool-castudio/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,11 +21,11 @@
   en: 2d088b5ab3223de7
   zh: 148eff584cfb96f6
 /deepseek-ai-dsh-tool-castudio/use-this-package/minimal-configuration:
-  en: 86c21d9de106fcb1
-  zh: 09f760e3dba2dbe6
+  en: ee06082cdafce867
+  zh: f1db289b2289b453
 /deepseek-ai-dsh-tool-castudio/use-this-package/what-each-call-does:
-  en: 67ae1c0266a07616
-  zh: 4a5076e7a4b2d140
+  en: 304b6c9aa4cd513e
+  zh: 4d3e6a076734e478
 /deepseek-ai-dsh-tool-castudio/use-this-package/errors-the-model-sees:
   en: 5e1440154ee31c92
   zh: 1b1ae94a477d039b
@@ -66,8 +66,8 @@
   en: 9717b983b6a857e3
   zh: 611a2dadf7c0c706
 /deepseek-ai-dsh-tool-castudio/model-experience/tool-call-history-and-result/what-the-model-sees:
-  en: 32d123967bb74fef
-  zh: 5b47f87926567dd9
+  en: 28d3e29c86ca90d3
+  zh: 37dc847e9332449d
 /deepseek-ai-dsh-tool-castudio/model-experience/tool-call-history-and-result/token-effect:
   en: 7a871085b69ee909
   zh: df4aaeb1d559ab2b
@@ -75,8 +75,8 @@
   en: f5d5f97a153f7c70
   zh: bfdbc9bf0ede558b
 /deepseek-ai-dsh-tool-castudio/known-limitations-and-deferred-work:
-  en: 4ae3e2c18a00e9d1
-  zh: 7021011f99b887f5
+  en: 72580ee9f96fb582
+  zh: bff33aa67bb64c6e
 /deepseek-ai-dsh-tool-castudio/known-limitations-and-deferred-work/dev-note:
   en: ac1d08360a93382b
   zh: 2674a5bf614d9b83
