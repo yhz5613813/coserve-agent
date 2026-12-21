@@ -443,7 +443,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
         setFocus(drawing !== undefined || focus === c.key ? '' : c.key);
         if (drawing !== undefined) window.parent.postMessage({...reviewRequest(),open:drawing},host==='null'?'*':host);
       }}>
-      <i className="pi-kind">{c.reference ? tr('参考', 'Reference') : tr('数值', 'Numeric')}</i><span title={c.reference ? [c.title, c.evidence, c.detail].filter(Boolean).join(' · ') : c.title}>{constraintSymbols(c.title)}</span><small data-verdict={c.state}>{c.state}</small></button>;
+      <i className="pi-kind">{c.reference ? tr('参考', 'Reference') : tr('数值', 'Measure')}</i><span title={c.reference ? [c.title, c.evidence, c.detail].filter(Boolean).join(' · ') : c.title}>{constraintSymbols(c.title)}</span><small data-verdict={c.state}>{c.state}</small></button>;
     return row === undefined ? line : <div className="pi-constraint" key={c.key} data-tone={c.tone} data-pressed={focus === c.key || undefined}>{line}
       <span className="pi-constraint-actions">
         <button type="button" title={tr('修改约束', 'Edit constraint')} aria-label={tr('修改约束 ', 'Edit constraint ') + c.title} data-edit-row={row} disabled={agent || building}
