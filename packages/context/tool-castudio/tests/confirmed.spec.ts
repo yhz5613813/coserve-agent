@@ -25,10 +25,14 @@ it('accepts only retained numeric requirements and derives provenance from the r
   expect(() => confirmedCheck({ annotation: 'Ø16 ±0.1' }, [])).toThrow()
 })
 
-it('keeps measurement and nominal values separate from acceptance', () => {
+it('checks a row without ± against its nominal value and keeps bare measurements unjudged', () => {
   expect(confirmedCheck({ kind: 'diameter', a: 3, toleranceSource: '用户确认' }, [])).toEqual({ kind: 'diameter', a: 3 })
   const row = '孔径 16 mm'
-  expect(confirmedCheck({ ...check, requirement: row }, [row])).not.toHaveProperty('toleranceSource')
+  expect(confirmedCheck({ ...check, requirement: row }, [row])).toMatchObject({ target: 16, tolerance: 0.0001, toleranceSource: row, evidence: row })
+  const datum = '立板 · 高度 80 mm（自底板底面量起）'
+  expect(confirmedCheck({ kind: 'plane_distance', a: 0, b: 9, target: 80, requirement: datum }, [datum])).toMatchObject({ target: 80, evidence: datum })
+  const compound = '底板通孔 · 数量 2 个、直径 8 mm'
+  expect(() => confirmedCheck({ kind: 'diameter', a: 5, target: 8, requirement: compound }, [compound])).toThrow(/多个数值/)
   expect(() => confirmedCheck({ ...check, requirement: row, tolerance: 0.1 }, [row])).toThrow()
   expect(() => confirmedCheck({ mm: 16, requirement }, [requirement], true)).toThrow()
 })

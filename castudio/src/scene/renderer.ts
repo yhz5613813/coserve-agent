@@ -19,6 +19,10 @@ import type { ViewportState } from '../../shared/viewport';
 export type Stance = { direction: [number, number, number]; zoom: number; pan: [number, number, number] };
 /** Camera distance per model radius that fits the model into the 34° view. */
 const fitDistance = 1.04 / Math.sin(THREE.MathUtils.degToRad(17));
+/** A changed version grows or shrinks out of the previous one slowly enough to follow the changed region. */
+const morphMs = 2400;
+/** Violation tint fades in and out instead of switching. */
+const tintMs = 420;
 /** Fit all eight projected corners with a margin for controls. Returns half-height in orthographic mode. */
 export function fitBox(size: THREE.Vector3, direction: THREE.Vector3, width: number, height: number, ortho: boolean) {
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), direction).normalize();
@@ -79,7 +83,7 @@ export class CadRenderer {
   private scale = 0;
   private offset = { x: 0, y: 0 };
   /** Running move to the area the cards leave free. */
-  private glide?: { began: number; done: number; zoom: number; from: { x: number; y: number }; to: { x: number; y: number } };
+  private glide?: { began: number; duration: number; done: number; zoom: number; from: { x: number; y: number }; to: { x: number; y: number } };
   private edgeColor = '#24313b';
   /** Marked regions: their overlays, how far they are shown (0 to 1) and the running change of that. */
   private marks: { object: THREE.Mesh; opacity: number }[] = [];
@@ -129,12 +133,13 @@ export class CadRenderer {
     this.renderer.domElement.addEventListener('pointermove', this.dragRegion);
     this.renderer.domElement.addEventListener('lostpointercapture', this.cancelRegion);
     this.renderer.domElement.addEventListener('pointerup', this.pointerUp);
+    this.renderer.domElement.addEventListener('dblclick', this.doubleClick);
     const loop = () => {
       if (this.disposed) return;
       this.controls.update();
       if (this.morph) {
         if (!this.morph.began) this.morph.began = performance.now();
-        this.stepMorph((performance.now() - this.morph.began) / 920);
+        this.stepMorph((performance.now() - this.morph.began) / morphMs);
       }
       if (this.growth) {
         // Shader compilation on a cold canvas can take longer than the entire animation.
@@ -144,7 +149,7 @@ export class CadRenderer {
         this.stepGrowth(this.growth.elapsed / 920);
       }
       if (this.blend) this.stepBlend((performance.now() - this.blend.began) / this.blend.duration);
-      if (this.glide) this.stepGlide((performance.now() - this.glide.began) / 220);
+      if (this.glide) this.stepGlide((performance.now() - this.glide.began) / this.glide.duration);
       if (this.showing) this.stepMarks((performance.now() - this.showing.began) / 280);
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
@@ -154,14 +159,14 @@ export class CadRenderer {
     }; loop();
   }
   private stepMorph(time: number) {
-    const done = time >= 1, t = done ? 1 : time * time * (3 - 2 * time);
+    const done = time >= 1, t = done ? 1 : time < .5 ? 4 * time ** 3 : 1 - (2 - 2 * time) ** 3 / 2;
     for (const { attribute, from, to } of this.morph!.rows) {
       const array = attribute.array as Float32Array;
       if (done) array.set(to);
       else for (let i = 0; i < array.length; i++) array[i] = from[i] + (to[i] - from[i]) * t;
       attribute.needsUpdate = true;
     }
-    // A part that grew moves away by the same proportion, so it keeps clear of the cards.
+    // The camera follows half of the size change in log scale: growth still shows on screen, and repeated edits do not drift the view.
     const pull = this.morph!.zoom ** (t - this.morph!.time); this.morph!.time = t;
     if (pull !== 1) this.camera.position.sub(this.controls.target).multiplyScalar(pull).add(this.controls.target);
     if (done) this.morph = undefined;
@@ -340,7 +345,9 @@ export class CadRenderer {
       rows.push({ attribute: line, from: begins, to: ends });
     });
     if (!moved) return;
-    this.morph = { began: 0, zoom: Math.max(1, growth), time: 0, rows }; this.stepMorph(0);
+    this.morph = { began: 0, zoom: Math.sqrt(growth), time: 0, rows }; this.stepMorph(0);
+    // setModel reframed before the morph existed; that pan now drifts with the shape.
+    if (this.glide) this.glide.duration = morphMs;
   }
   private region = new Map<string, FaceRef>();
   private marquee?: HTMLDivElement;
@@ -366,17 +373,40 @@ export class CadRenderer {
     });
   };
   private cancelRegion = () => { this.marquee?.remove(); this.marquee = undefined; };
-  private updateRegion(faces: FaceRef[], toggle: boolean) {
+  /** Adds faces to the selected set, or removes them; clicks add and a double click removes. */
+  private updateRegion(faces: FaceRef[], remove = false) {
     if (!faces.length) return;
     for (const f of faces) {
       const key = f.mesh + ':' + f.face;
-      if (toggle && this.region.has(key)) this.region.delete(key);
+      if (remove) this.region.delete(key);
       else this.region.set(key, f);
     }
     const rows = [...this.region.values()];
-    if (rows.length) this.selectFeature('选区 · ' + rows.length + ' 面', rows, true);
+    if (rows.length === 1) {
+      const mesh = this.meshes[rows[0].mesh];
+      this.select(mesh.uuid, (mesh.userData.step as StepEvidence).faces[rows[0].face].first, undefined, true);
+    } else if (rows.length) this.selectFeature('选区 · ' + rows.length + ' 面', rows, true);
     else this.select(null);
   }
+  /** The first visible, unclipped surface under the pointer. */
+  private hitAt(e: MouseEvent) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1), this.camera);
+    return { ray, hit: ray.intersectObjects(this.meshes.filter(m => m.visible && m.userData.packageMesh?.selectable !== false), false).find(h => !this.renderer.clippingPlanes.some(p => p.distanceToPoint(h.point) < 0)) };
+  }
+  /** The CAD face under a hit, in face and region modes only. */
+  private hitFace(hit: THREE.Intersection | undefined): FaceRef | undefined {
+    if (!hit || hit.faceIndex == null || this.options.mode === 'component') return;
+    const face = faceForTriangle(hit.object.userData.step, hit.faceIndex);
+    return face && { mesh: this.meshes.indexOf(hit.object as THREE.Mesh), face: face.index };
+  }
+  private doubleClick = (e: MouseEvent) => {
+    if (e.button !== 0 || this.field.children.length) return;
+    const { hit } = this.hitAt(e);
+    const face = this.hitFace(hit);
+    if (face) this.updateRegion([face], true);
+    else if (hit && this.options.mode === 'component') this.select(null);
+  };
   private pointerUp = (e: PointerEvent) => {
     this.settle();
     if (this.marquee && e.button === 0) {
@@ -388,27 +418,22 @@ export class CadRenderer {
       }
     }
     if (e.button !== 0 || this.down.distanceTo(new THREE.Vector2(e.clientX, e.clientY)) > 5) return;
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1), this.camera);
+    const { ray, hit } = this.hitAt(e);
     if (this.field.children.length) {
       const face = ray.intersectObject(this.field, true).find(h => h.object instanceof THREE.Mesh)?.faceIndex;
       if (face != null) this.fieldPick?.(face);
       return;
     }
-    const hit = ray.intersectObjects(this.meshes.filter(m => m.visible && m.userData.packageMesh?.selectable !== false), false).find(h => !this.renderer.clippingPlanes.some(p => p.distanceToPoint(h.point) < 0));
-    if (this.options.mode === 'region') {
-      if (hit && hit.faceIndex != null) {
-        const face = faceForTriangle(hit.object.userData.step, hit.faceIndex);
-        if (face) this.updateRegion([{ mesh: this.meshes.indexOf(hit.object as THREE.Mesh), face: face.index }], true);
-      }
-      return;
-    }
+    // CAD faces accumulate across clicks; a double click removes one, a click on empty space in face mode clears them.
+    const face = this.hitFace(hit);
+    if (face) { this.updateRegion([face]); return; }
+    if (this.options.mode === 'region') return;
     if (!hit) { this.select(null); return; }
     this.select(hit.object.uuid, this.options.mode === 'face' ? hit.faceIndex ?? undefined : undefined, hit.point);
   };
   private clearHighlight() { this.highlight.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) { o.geometry.dispose(); const mats = Array.isArray(o.material) ? o.material : [o.material]; mats.forEach(m => m.dispose()); } }); this.highlight.clear(); }
-  select(id: string | null, triangle?: number, point?: THREE.Vector3) {
-    this.region.clear();
+  select(id: string | null, triangle?: number, point?: THREE.Vector3, keepRegion = false) {
+    if (!keepRegion) this.region.clear();
     this.needsRender = true;
     this.clearHighlight(); const mesh = this.meshes.find(m => m.uuid === id);
     if (!mesh || !mesh.visible || mesh.userData.packageMesh?.selectable === false) { this.onPick(null); return; }
@@ -466,18 +491,30 @@ export class CadRenderer {
       const geometry = new THREE.BufferGeometry().setIndex(Array.from(owner.geometry.index!.array.slice(range.first * 3, (range.last + 1) * 3)));
       geometry.setAttribute('position', owner.geometry.getAttribute('position'));
       const overlay = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: '#cf4052', transparent: true,
-        opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetUnits: -1, side: THREE.DoubleSide }));
+        opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetUnits: -1, side: THREE.DoubleSide }));
       overlay.raycast = () => {};
       owner.add(overlay);
       return overlay;
     });
-    this.needsRender = true;
-    return () => {
+    let frame = 0;
+    const fade = (to: number, done?: () => void) => {
+      cancelAnimationFrame(frame);
+      const start = performance.now(), from = overlays[0]?.material.opacity ?? 0;
+      const step = (now: number) => {
+        const t = this.disposed ? 1 : Math.min(1, (now - start) / tintMs);
+        for (const overlay of overlays) overlay.material.opacity = from + (to - from) * t * (2 - t);
+        this.needsRender = true;
+        if (t < 1) frame = requestAnimationFrame(step); else done?.();
+      };
+      step(matchMedia('(prefers-reduced-motion: reduce)').matches ? start + tintMs : start);
+    };
+    fade(0.55);
+    return () => fade(0, () => {
       for (const overlay of overlays) {
         overlay.removeFromParent(); overlay.geometry.dispose(); overlay.material.dispose();
       }
       this.needsRender = true;
-    };
+    });
   }
   /** Highlight affected surfaces without changing the user’s camera. */
   mark(marks: Mark[], edit = false) {
@@ -737,7 +774,7 @@ export class CadRenderer {
     }
     this.scale = scale;
     if (Math.abs(zoom - 1) < 0.01 && Math.abs(to.x - this.offset.x) + Math.abs(to.y - this.offset.y) < 1) return;
-    this.glide = { began: performance.now(), done: 0, zoom, from: this.offset, to };
+    this.glide = { began: performance.now(), duration: this.morph ? morphMs : 220, done: 0, zoom, from: this.offset, to };
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) this.stepGlide(1);
   }
   private stepGlide(time: number) {
@@ -959,5 +996,5 @@ export class CadRenderer {
     this.clearHighlight(); this.disposeGroup(this.model);
     this.model.clear(); this.meshes = []; this.edges = []; this.originals.clear(); this.measurementFrames.clear(); this.identity = undefined;
   }
-  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.remove(); }
+  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.removeEventListener('dblclick', this.doubleClick); this.renderer.domElement.remove(); }
 }

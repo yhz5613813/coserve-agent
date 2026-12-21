@@ -4,23 +4,38 @@ import type { CadInspectionJob } from '../../shared/cad-inspections';
 /** A published run is the only inspection allowed to supply a verdict for its revision. */
 export type InspectionPin = { run: string; sha256: string; count: number };
 
-/** Preserve the exact authorized row including its drawing region. Never join on a measured value. */
-export function publishedReadings(pin?: InspectionPin, job?: CadInspectionJob) {
-  const readings = new Map<string, string[]>();
-  if (!pin || !job || job.id !== pin.run || job.state !== 'succeeded' || job.stale || job.staleInputs?.length ||
-    job.source.sha256 !== pin.sha256 || job.result?.source.sha256 !== pin.sha256) return readings;
-  const checks = job.result.features?.checks;
-  if (!checks || checks.length !== pin.count || checks.some(c => c.status !== 'pass')) return readings;
-  for (const {request, actual, unit, target} of checks) {
+/** STEP measurements of one confirmed row. `ok` is false when any of its checks failed, else undefined when one could not be judged. */
+export type RowReading = { values: string[]; ok?: boolean; reason?: string };
+
+/**
+ * Verdicts that one finished inspection of `sha256` gives the confirmed rows it quotes verbatim, including the drawing region.
+ * Never join on a measured value.
+ */
+export function inspectionReadings(job: CadInspectionJob | undefined, sha256: string | undefined) {
+  const readings = new Map<string, RowReading>();
+  if (!job || !sha256 || job.state !== 'succeeded' || job.stale || job.staleInputs?.length ||
+    job.source.sha256 !== sha256 || job.result?.source.sha256 !== sha256) return readings;
+  for (const {request, actual, unit, target, status, reason} of job.result.features?.checks ?? []) {
     const row = request.evidence;
     if (typeof row !== 'string' || row.startsWith('【参考】') || request.toleranceSource !== row ||
-      actual == null || !Number.isFinite(actual) || !Number.isFinite(target) || target !== request.target ||
-      typeof request.tolerance !== 'number' || !unit) continue;
-    const values = readings.get(row) ?? [];
-    values.push(Number(actual.toFixed(5)) + (unit === 'deg' ? '°' : ' mm'));
-    readings.set(row, values);
+      typeof request.tolerance !== 'number' || target !== request.target) continue;
+    const reading = readings.get(row) ?? { values: [], ok: true };
+    readings.set(row, reading);
+    if (status === 'unknown' || actual == null || !Number.isFinite(actual) || !unit) {
+      if (reading.ok !== false) reading.ok = undefined;
+      reading.reason ??= reason;
+      continue;
+    }
+    reading.values.push(Number(actual.toFixed(5)) + (unit === 'deg' ? '°' : ' mm'));
+    if (status === 'fail') reading.ok = false;
   }
   return readings;
+}
+
+/** Readings of the inspection a publication was gated on; that gate admits only runs whose judged checks all passed. */
+export function publishedReadings(pin?: InspectionPin, job?: CadInspectionJob) {
+  if (!pin || job?.id !== pin.run || job.result?.features?.checks.length !== pin.count) return new Map<string, RowReading>();
+  return inspectionReadings(job, pin.sha256);
 }
 
 /** Bind an edited scalar independently of any candidate geometry. Compound or ambiguous rows stay open. */

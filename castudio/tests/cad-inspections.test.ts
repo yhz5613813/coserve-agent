@@ -9,7 +9,7 @@ import { Store, jsonWrite } from '../server/storage.js';
 import { History } from '../server/history.js';
 import { cadInspectionRoutes } from '../server/cad-inspections.js';
 import { checkedPublication, requireResolvedChecks } from '../server/builds.js';
-import { publishedReadings } from '../src/scene/measurements';
+import { inspectionReadings, publishedReadings } from '../src/scene/measurements';
 import { verify } from '../src/scene/requirements';
 import type { CadInspectionJob, CadInspectionResult, CadInspectionSummary } from '../shared/cad-inspections.js';
 import type { runProcess } from '../server/process.js';
@@ -26,7 +26,7 @@ test('checked publication requires matching fresh STEP evidence and all checks p
   const job: CadInspectionJob = { id:'check', state:'succeeded', createdAt:'', log:'', outputPath:'',
     source:{build:'candidate',path:model,sha256}, result:{schema_version:1,method:'occt-brep-v1',summary:summary(),
       source:{name:'source.step',sha256,input_units:['mm']},units:{length:'mm',area:'mm2',volume:'mm3'},
-      features:{faces:[],checks:[{request:{},status:'pass'}]}} };
+      features:{faces:[],checks:[{request:{target:1},status:'pass'}]}} };
   const publish = (record=job) => checkedPublication(record,'candidate',model,sha256);
   assert.deepEqual(publish(),{run:'check',sha256,count:1});
   const guard = (build='candidate') => requireResolvedChecks([job],build,model,sha256);
@@ -37,17 +37,25 @@ test('checked publication requires matching fresh STEP evidence and all checks p
   job.result!.features!.checks[0].actual = 18;
   guard();
   assert.throws(()=>publish());
-  job.result!.features!.checks[0] = {request:{},status:'fail'};
+  job.result!.features!.checks[0] = {request:{target:1},status:'fail'};
   assert.throws(()=>guard(),/偏差/);
   job.result!.features!.checks[0].status = 'pass';
   assert.throws(()=>publish({...job,stale:true}));
   assert.throws(()=>checkedPublication(job,'other',model,sha256));
   assert.throws(()=>checkedPublication(job,'candidate','b.step',sha256));
   assert.throws(()=>checkedPublication(job,'candidate',model,hash('changed')));
+  // A measurement without a target gives no verdict: it neither blocks nor alone admits a publication.
+  job.result!.features!.checks.push({request:{kind:'alignment'},status:'unknown',actual:0});
+  assert.deepEqual(publish(),{run:'check',sha256,count:2});
+  job.result!.features!.checks[1].status = 'fail';
+  assert.throws(()=>publish());
+  job.result!.features!.checks.splice(1);
   for (const status of ['fail','unknown'] as const) {
     job.result!.features!.checks[0].status = status;
     assert.throws(()=>publish());
   }
+  job.result!.features!.checks = [{request:{kind:'alignment'},status:'unknown'}];
+  assert.throws(()=>publish());
   job.result!.features!.checks = [];
   assert.throws(()=>publish());
 });
@@ -325,4 +333,18 @@ test('a publication verifies only the immutable confirmed row and matching run',
   assert.equal(publishedReadings(pin,{...job,stale:true}).size,0);
   assert.equal(publishedReadings({...pin,run:'b'},job).size,0);
   assert.equal(publishedReadings({...pin,sha256:'old'},job).size,0);
+});
+test('an inspection of the current STEP turns a violated confirmed row red and keeps an unjudged row open', () => {
+  const row = '主腹板 · 宽度 120 mm', open = '板件 · 厚度 2 mm';
+  const check = (evidence: string, actual: number, target: number, status: 'pass' | 'fail' | 'unknown') =>
+    ({request:{evidence,toleranceSource:evidence,target,tolerance:0.0001},target,actual,unit:'mm' as const,status,
+      ...(status === 'unknown' ? {reason:'Face numbering changed since the checked version'} : {})});
+  const job: CadInspectionJob = {id:'re',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'next'},
+    result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},
+      source:{name:'part.step',sha256:'next',input_units:['mm']},features:{faces:[],checks:[check(row,130,120,'fail'),check(open,2,2,'unknown')]}}};
+  const readings = inspectionReadings(job,'next');
+  assert.deepEqual(readings.get(row),{values:['130 mm'],ok:false});
+  assert.deepEqual(verify([row,open],undefined,undefined,[],readings).map(c=>[c.status,c.actual]),
+    [['fail','STEP 实测 · 130 mm'],['unknown','模型结构已变化，原检测面无法对应，需重新检查']]);
+  assert.equal(inspectionReadings(job,'other').size,0);
 });

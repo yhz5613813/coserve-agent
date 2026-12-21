@@ -35,15 +35,24 @@
 .studio .pi-subhead>strong{flex:1;font-weight:600}
 .pi-check-list{max-height:min(30vh,242px);overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .part-inspector .pi-checks .pi-row>small{font-size:12px;text-align:right}
-.pi-constraint{display:flex;align-items:center;border-radius:8px}
-.pi-constraint>.pi-row{flex:1;min-width:0}
-.pi-constraint-actions{display:flex;flex-shrink:0;width:0;overflow:hidden;opacity:0}
-.pi-constraint:is(:hover,:focus-within)>.pi-constraint-actions{width:auto;overflow:visible;opacity:1}
-.part-inspector .pi-constraint-actions button{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--wb-muted);cursor:pointer}
-.part-inspector .pi-constraint-actions button:is(:hover,:focus-visible):enabled{background:var(--embed-hover,var(--hover));color:var(--wb-text)}
+/* Header and rows share one grid: a 24px lead slot (icon or kind), the title, and a status flush with the header count.
+   An editable row is one surface; its edit button takes the status place while hovered or focused. */
+.part-inspector .pi-checks>.pi-subhead{min-height:34px;cursor:default}
+.part-inspector :is(.pi-checks>.pi-subhead,.tree-scroll>.pi-row)>svg:first-child{flex:none;width:16px;height:16px;margin-right:8px}
+.part-inspector .pi-checks>.pi-subhead>strong{flex:1;font-size:14px}
+.part-inspector .pi-checks>.pi-subhead>small{font-size:13px;color:var(--pi-tone,var(--wb-muted));font-variant-numeric:tabular-nums}
+.pi-constraint{position:relative;display:flex;align-items:center;border-radius:8px}
+.part-inspector .pi-check-list .pi-constraint>button.pi-row{flex:1;min-width:0;background:transparent}
+.part-inspector .pi-constraint:hover{background:var(--embed-hover,var(--hover))}
+.part-inspector .pi-constraint:is([data-tone=busy],[data-tone=fail]){background:color-mix(in srgb,var(--pi-tone) 11%,transparent)}
+.part-inspector .pi-constraint[data-pressed]{background:color-mix(in srgb,var(--pi-info) 13%,transparent)}
+.pi-constraint-actions{position:absolute;right:4px;top:50%;display:flex;translate:0 -50%;opacity:0;pointer-events:none;transition:opacity 120ms}
+.pi-constraint:is(:hover,:focus-within)>.pi-constraint-actions{opacity:1;pointer-events:auto}
+.pi-constraint:is(:hover,:focus-within)>.pi-row>small{opacity:0}
+.part-inspector .pi-constraint-actions button{display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--wb-muted);cursor:pointer}
+.part-inspector .pi-constraint-actions button:is(:hover,:focus-visible):enabled{background:color-mix(in srgb,var(--wb-text) 9%,transparent);color:var(--wb-text)}
 .part-inspector .pi-constraint-actions button:disabled{opacity:.45;cursor:default}
-.part-inspector .pi-constraint-actions svg{width:15px;height:15px}
-@media(hover:none){.pi-constraint>.pi-constraint-actions{width:auto;overflow:visible;opacity:1}}
+.part-inspector .pi-constraint-actions svg{width:14px;height:14px}
 .pi-constraint-edit{display:flex;flex-direction:column;gap:6px;padding:8px;container-type:inline-size}
 .part-inspector .pi-constraint-edit textarea{
   box-sizing:border-box;width:100%;min-height:36px;max-height:6em;line-height:1.5;
@@ -60,12 +69,11 @@
 }
 .pi-constraint-note:empty{display:none}
 .part-inspector .pi-constraint-note{padding:4px 8px}
-.pi-check-list .pi-kind{flex-shrink:0;color:var(--wb-muted);font-size:11px;font-style:normal}
+.pi-check-list .pi-kind{flex:none;width:24px;color:var(--wb-muted);font-size:11px;font-style:normal;white-space:nowrap}
 .part-inspector .pi-row[data-review=different]>small{color:#b47724}
 .studio[data-theme=dark] .part-inspector .pi-row[data-review=different]>small{color:#edb861}
 .part-inspector .pi-checks .pi-subhead>strong{white-space:nowrap}
-.part-inspector .pi-checks .pi-note{padding-left:36px;display:block}
-.part-inspector .pi-checks summary{cursor:pointer}
+.part-inspector .pi-checks .pi-note{display:block}
 .part-inspector .pi-go{width:16px;height:16px}
 .pi-detail{display:flex;flex-direction:column;gap:6px;padding:4px 8px 10px 36px}
 

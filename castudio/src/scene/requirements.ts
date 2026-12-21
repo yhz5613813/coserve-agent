@@ -1,5 +1,5 @@
 import type { Face, Surface } from './changes';
-import { dimension } from './measurements';
+import { dimension, type RowReading } from './measurements';
 
 type Cylinder = Face & { surface: Extract<Surface, { kind: 'cylinder' }> };
 type Reading = ReturnType<typeof requirement> & { status: 'pass' | 'fail' | 'unknown'; actual: string; faces: Face[] };
@@ -234,16 +234,24 @@ function steppedBody(faces: Face[]) {
 }
 
 export function verify(rows: string[], current: ReturnType<typeof plate>, prior?: ReturnType<typeof plate>, faces: Face[] = [],
-  published?: ReadonlyMap<string, string[]>): Reading[] {
+  published?: ReadonlyMap<string, RowReading>): Reading[] {
   const shaft = !current && shaftSegments(faces);
   const stepped = !current && !shaft && rows.length ? steppedBody(faces) : undefined;
   const box = !current && !shaft && planarEnvelope(faces);
   return rows.map(row => {
+    const inspected = published?.get(row);
+    if (inspected?.ok !== undefined) {
+      const { title, evidence } = requirement(row);
+      return { title, evidence, actual: 'STEP 实测 · ' + inspected.values.join(' / '), status: inspected.ok ? 'pass' : 'fail', faces: [] };
+    }
+    const reading = recognize(row);
+    // An inspection that could not judge the row keeps its reason when the face recognizers know no more.
+    return inspected && reading.status === 'unknown' ? { ...reading, actual: unjudged(inspected.reason) } : reading;
+  });
+  function recognize(row: string): Reading {
     const { title, evidence } = requirement(row);
     const result = (actual: string, ok?: boolean, faces: Face[] = []): Reading =>
       ({ title, evidence, actual, status: ok === undefined ? 'unknown' : ok ? 'pass' : 'fail', faces });
-    const inspected = published?.get(row);
-    if (inspected?.length) return result('STEP 实测 · ' + inspected.join(' / '), true);
     // Only a whole-part span with an explicit world axis can use the end planes.
     // A local feature's length or a tessellated curved extremum is not that measurement.
     const span = /^(?:(?:整体|整件|零件|外形|模型|整机|工件|零件整体)·?)?(?:沿)?([XYZ])轴?(?:方向|向)?(?:整体|外形)?(?:总长度?|总宽度?|总高度?|整体长度|外形尺寸)(?:为|=|：)?(\d+(?:\.\d+)?)(mm|毫米|cm|厘米)$/i.exec(title.replace(/\s/g,'').replace(/。$/,''));
@@ -427,5 +435,10 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
         ring.length === Number(holes[2]) && ring.every(h => same(h.diameter, Number(holes[3]))) && (!holes[1] || even), bolts);
     }
     return result('需指定测量对象和判定条件');
-  });
+  }
+}
+
+/** The inspector's reason for an unjudged row, in the user's terms. */
+function unjudged(reason?: string) {
+  return reason?.startsWith('Face numbering changed') ? '模型结构已变化，原检测面无法对应，需重新检查' : '检测未能判定，需重新检查';
 }

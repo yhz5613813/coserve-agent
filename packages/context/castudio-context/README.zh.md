@@ -37,7 +37,7 @@ kind: "package-reference"
 
 在已绑定的 CAD 工作区，本轮用户消息可以提及多个只读零件。每条引用保留零件标识、稳定 ID 和发布修订。引用格式错误、会话或项目不匹配时，本轮禁用写入目标。未发布的引用没有可检查的几何模型。
 
-在 CAStudio 状态发生变化的每一轮，模型会收到一条带来源标记的上下文消息，列出服务来源、每个受管项目的名称、id、workspace 路径与绝对 castudio skill 指南路径（上限为 `maxProjects`）、`/api/projects/<id>` 下供参数化编辑、构建、测量与仿真使用的逐项目 HTTP API 模式、一行参数化 CAD 环境是否已配置的状态，以及用户当前打开的每个 CAD 工作台的稳定摘要。读数只发生在每轮的第一个步骤；轮次中途新增、重命名或删除的项目会在下一轮反映。
+在 CAStudio 状态发生变化的每一轮，模型会收到一条带来源标记的上下文消息，列出服务来源、每个受管项目的名称、id、workspace 路径与绝对 castudio skill 指南路径（上限为 `maxProjects`）；会话工作区不是 CAD 项目时，附一条只读指令，要求模型在建模、构建、发布或仿真前请用户选择或新建项目；一行参数化 CAD 环境是否已安装的状态，以及用户当前打开的每个 CAD 工作台的稳定摘要。读数只发生在每轮的第一个步骤；轮次中途新增、重命名或删除的项目会在下一轮反映。
 
 ### 配置
 
@@ -122,7 +122,7 @@ pre-step 监听器在等待投影注册完成之前安装。激活期间到达�
 CAStudio CAD service (turn <turn>):
 A local CAStudio CAD service is running at <origin>. It manages these CAD projects:
 <project-list>
-Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
+This conversation is not in a CAD project, so CAD work here is read only: you may read published project files, but do not build, publish, edit parameters, run simulations, or write project files, and do not call the service API. When the user asks to design, model, modify, or simulate a part, ask them in one short sentence to pick a project in the project menu above the message box, or create one with 新建项目 in the CAD workbench, and then send the request again. The parametric CAD environment is installed.
 
 The user currently has these CAD workbenches open:
 <workbench-list>

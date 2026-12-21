@@ -168,6 +168,20 @@ export function stagePart(input: SessionInput, pin: Choice, readOnlyLabel?: stri
   }, { start: readOnlyLabel ? end : 0, end, draftRev })
 }
 
+/**
+ * Remove the read-only reference chip of one part from the draft.
+ * @param remove - replaces a captured span with plain text in the session's input; empty text drops the chip.
+ * @returns whether a chip was found and removed.
+ */
+export function unstageReference(input: SessionInput, remove: (span: TokenSpan) => boolean, projectId: string, part: string): boolean {
+  const { occurrences, draftRev } = input.state.getSnapshot()
+  const chip = occurrences.find(item => {
+    const ref = item.source === 'castudio-reference' ? readPartReference(item.ref) : undefined
+    return ref?.projectId === projectId && ref.part === part
+  })
+  return !!chip && remove({ start: chip.offset, end: chip.offset + 1, draftRev })
+}
+
 export function partSource(target: boolean, project: (id: SessionId) => CadProject | undefined,
   parts: (id: string) => Promise<CadPart[]>, bind: (pin: Choice) => Promise<void>,
   labels: { section: string; empty: string; stale: string; readOnly?: string }): InputTriggerSource {

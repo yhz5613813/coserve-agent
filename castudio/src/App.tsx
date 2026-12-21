@@ -262,13 +262,16 @@ export default function App() {
         if (embedding.enabled && !requested) throw new Error('未找到指定项目，请在桌面端重新选择项目。');
         const selected = requested || list[0] || await api.createProject('我的第一个设计');
         if (!live) return;
-        const previous = savedView?.partId && (await api.parts(selected.id)).find(p => p.partId === savedView.partId);
+        // A conversation opens on the part it modifies; the last viewed part keeps its file and camera.
+        const binding = embedding.client ? await apiRequest<{ partId: string } | null>(`api/projects/${selected.id}/target?selection=1&client=${encodeURIComponent(embedding.client)}`) : null;
+        const rows = binding || savedView?.partId ? await api.parts(selected.id) : [];
         if (!live) return;
+        const saved = rows.find(p => p.partId === savedView?.partId), previous = rows.find(p => p.partId === binding?.partId) ?? saved;
         openProject(selected); setProjects(list.length ? list : [selected]);
         if (previous && !latest.current) {
           setProject(partRecord(selected, previous));
-          if (savedView?.path) pendingOpen.current = { projectId: previous.id, path: savedView.path };
-          if (savedView?.stance) viewMemory.current.restored = { part: previous.id, stance: savedView.stance };
+          if (previous === saved && savedView?.path) pendingOpen.current = { projectId: previous.id, path: savedView.path };
+          if (previous === saved && savedView?.stance) viewMemory.current.restored = { part: previous.id, stance: savedView.stance };
         }
         await refreshGlobal();
       } catch (e) { if (live) { const message = (e as Error).message; setProjectError(message); notify(message); } }
@@ -495,12 +498,15 @@ export default function App() {
     if (!embedding.nativeHarness) setBusy(false);
     let live = true, operationTimer: ReturnType<typeof setTimeout>;
     setReplay(undefined);
-    let replayed = '';
+    let replayed = '', features = '';
     const showBuild = (run: BuildRun) => {
       if (run.state !== 'succeeded') setReplay(undefined);
       else if (run.featurePreview && replayed !== run.id && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         replayed = run.id;
-        setReplay({ id: run.id, names: run.featurePreview, first: !view.current?.engine()?.size(), hashes: run.artifacts.map(file => file.hash) });
+        const first = !view.current?.engine()?.size(), names = run.featurePreview.join('\n');
+        // A change that keeps every feature, such as a parameter edit, grows out of the model on screen instead of replaying its construction.
+        if (first || names !== features) setReplay({ id: run.id, names: run.featurePreview, first, hashes: run.artifacts.map(file => file.hash) });
+        features = names;
       }
       // A published build stays the running change until its model is on screen; the file event may come later.
       if (run.publishedRevision || ['failed', 'interrupted', 'cancelled'].includes(run.state)) setDoneBuild(run);
@@ -508,7 +514,10 @@ export default function App() {
       else { setDoneBuild(null); setLiveBuild(run); }
     };
     void refreshFiles(id).catch(e => notify(e.message));
-    void api.builds(id).then(runs => { const run = runs.find(r => r.state === 'running' || r.state === 'preparing'); if (live && run) showBuild(run); }, () => {});
+    void api.builds(id).then(runs => {
+      features ||= runs.find(r => r.state === 'succeeded' && r.featurePreview)?.featurePreview?.join('\n') ?? '';
+      const run = runs.find(r => r.state === 'running' || r.state === 'preparing'); if (live && run) showBuild(run);
+    }, () => {});
     const events = new EventSource(`api/projects/${id}/events`);
     events.onmessage = event => {
       if (!live) return; const payload = JSON.parse(event.data) as StudioEvent, data = payload.data;

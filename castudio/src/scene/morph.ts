@@ -22,18 +22,27 @@ export function morphStarts(before: MorphShape, after: MorphShape): Float32Array
     for (const id of ids) { const v = shape.positions[id * 3 + axis]; low = Math.min(low, v); high = Math.max(high, v); }
     return [low, high];
   };
+  // Vertices of an exactly matched face rank first, then those of smaller faces.
+  const rank = new Float64Array(starts.length / 3).fill(Infinity);
   next.forEach((face, i) => {
     const from = vertices(before, old[i]), to = vertices(after, face);
     if (!from.length || !to.length) return;
     if (from.length === to.length) {
-      to.forEach((id, k) => { for (let axis = 0; axis < 3; axis++) starts[id * 3 + axis] = before.positions[from[k] * 3 + axis]; });
+      to.forEach((id, k) => { rank[id] = -1; for (let axis = 0; axis < 3; axis++) starts[id * 3 + axis] = before.positions[from[k] * 3 + axis]; });
       return;
     }
+    let size = 0;
     for (let axis = 0; axis < 3; axis++) {
       const [a, b] = range(before, from, axis), [c, d] = range(after, to, axis);
+      size += (d - c) ** 2;
       for (const id of to) starts[id * 3 + axis] = d - c < 1e-9 ? a : a + (after.positions[id * 3 + axis] - c) / (d - c) * (b - a);
     }
+    for (const id of to) rank[id] = Math.min(rank[id], size);
   });
+  // Faces meet at duplicate vertices; each group starts where its best-matched member does, so seams stay closed and the rim of a hole in a plate follows the hole's wall.
+  const best = new Map<string, number>(), key = (id: number) => `${after.positions[id * 3]},${after.positions[id * 3 + 1]},${after.positions[id * 3 + 2]}`;
+  for (let id = 0; id < rank.length; id++) { const k = key(id), b = best.get(k); if (b === undefined || rank[id] < rank[b]) best.set(k, id); }
+  for (let id = 0; id < rank.length; id++) { const b = best.get(key(id))!; if (b !== id) starts.copyWithin(id * 3, b * 3, b * 3 + 3); }
   return starts;
 }
 

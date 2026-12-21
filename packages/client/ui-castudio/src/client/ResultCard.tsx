@@ -236,6 +236,8 @@ export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & P
     [props.sessionId, props.turn.turn, project?.id, results, props.requirementsAt])
   if (project === undefined || results === undefined || results.length === 0) return null
   const cacheScope = JSON.stringify([props.sessionId, project.id, props.turn.turn])
-  return <>{results.map(source => <Card key={cacheScope+source.kind+source.request} source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }} projectId={project.id} sessionId={props.sessionId} t={props.t}
+  // A published model card already carries its constraint verdicts, so the turn's geometry check would repeat it.
+  const shown = results.some(r => r.kind === 'revision') ? results.filter(r => r.kind !== 'check') : results
+  return <>{shown.map(source => <Card key={cacheScope+source.kind+source.request} source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }} projectId={project.id} sessionId={props.sessionId} t={props.t}
     loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings} draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
 }

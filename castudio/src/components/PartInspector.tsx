@@ -2,10 +2,11 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { featureRegions, featureTree, localFeatures, type Feature } from '../scene/feature-regions';
 import { offsetStatus } from '../../shared/offset-status';
 import { orientationReview, plate, sourceChecks, splitConfirmed, verify } from '../scene/requirements';
-import { linkDimension, publishedReadings, type InspectionPin } from '../scene/measurements';
+import { inspectionReadings, linkDimension, publishedReadings, type InspectionPin } from '../scene/measurements';
 import { projections } from '../scene/reference-projections';
 import { importStep } from '../scene/step';
 import { Mesh } from 'three';
+import { constraintSymbols } from '../../shared/constraint-symbols';
 import { parameterLabel } from './parameter-label';
 import { downloadBlob } from './ExportMenu';
 import { strToU8, zipSync } from 'fflate';
@@ -14,7 +15,7 @@ import { useMorphing } from '../scene/morph';
 import { Box, ChevronRight, Eye, EyeOff, FlaskConical, History, Link2, ListTree, Lock, MoveHorizontal, Pencil, ScanLine, Shapes, SlidersHorizontal, Thermometer, X } from 'lucide-react';
 import type { MeshInfo } from '../scene/renderer';
 import type { Artifact, Part, Project } from '../../shared/types';
-import type { CadInspectionJob } from '../../shared/cad-inspections';
+import { judgedCheck, type CadInspectionJob } from '../../shared/cad-inspections';
 import { parameterRule, sourceParameters, type ParameterEdit } from '../../shared/source-parameters';
 import { api, request } from '../api';
 import { ParameterControls, type Rebuild } from './ParameterControls';
@@ -126,6 +127,15 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     }).catch(fail);
     return () => controller.abort();
   }, [base, files]);
+  // A check that finishes without a file change sends no event this card sees; read the list again until none is pending.
+  const pendingJobs = jobs.some(j => j.state === 'queued' || j.state === 'running');
+  useEffect(() => {
+    if (!pendingJobs) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => request<CadInspectionJob[]>(base + '/cad-inspections', { signal: controller.signal })
+      .then(rows => { if (!controller.signal.aborted) setJobs(rows); }).catch(() => { /* the next file change reads the list again */ }), 2000);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [base, jobs, pendingJobs]);
 
   useEffect(() => {
     if (!current) return;
@@ -331,8 +341,38 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const pending = checkRows.filter(text => !verified.some(c => c.title === text));
   // With a confirmed checklist, unmeasurable source annotations belong to
   // the feature tree. Keep every user row, including unresolved requirements.
-  const pin = canRead && matching && current?.inspection?.sha256 === hash?.replace(/^sha256:/, '') ? current?.inspection : undefined;
-  const evidenceMap = publishedReadings(pin, jobs.find(j => j.id === pin?.run));
+  const sha = hash?.replace(/^sha256:/, '');
+  const pin = canRead && matching && current?.inspection?.sha256 === sha ? current?.inspection : undefined;
+  // The inspection a publication was gated on decides. Otherwise the newest finished inspection of this
+  // exact STEP that quotes confirmed rows decides, such as the automatic re-check below, failures included.
+  const ownJobs = canRead && matching ? jobs.filter(j => j.source.sha256 === sha) : [];
+  const pinned = publishedReadings(pin, jobs.find(j => j.id === pin?.run));
+  const evidenceJob = pinned.size ? jobs.find(j => j.id === pin?.run) : ownJobs.find(j => inspectionReadings(j, sha).size);
+  const evidenceMap = pinned.size ? pinned : inspectionReadings(evidenceJob, sha);
+  const rechecking = ownJobs.some(j => j.state === 'queued' || j.state === 'running');
+  // A later version, from the model or from the sliders, keeps the confirmed numeric rows checked: re-run the newest
+  // row-quoting checks of an earlier STEP on this one. Face numbers carry over only while the surfaces they name match.
+  const recheck = useMemo(() => {
+    const rows = new Set(checkRows);
+    for (const job of jobs) {
+      const faces = job.result?.features?.faces;
+      if (job.state !== 'succeeded' || job.source.sha256 === sha || !faces) continue;
+      const checks = job.result!.features!.checks.filter(c => judgedCheck(c) && typeof c.request.evidence === 'string'
+        && c.request.toleranceSource === c.request.evidence && rows.has(c.request.evidence));
+      if (!checks.length) continue;
+      return checks.map(({ request }) => ({ ...request, expect: { faces: faces.length, surfaces: Object.fromEntries(['a', 'b']
+        .flatMap(name => typeof request[name] === 'number' ? [[name, faces[request[name] as number]?.surface]] : [])) } }));
+    }
+  }, [jobs, sha, JSON.stringify(checkRows)]);
+  const rechecked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!recheck || !sha || !path || !current || pin || agent || evidenceJob || rechecking || rechecked.current.has(sha)) return;
+    rechecked.current.add(sha);
+    request<CadInspectionJob>(base + '/cad-inspections', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: { path, revision: current.id }, expected_source_hash: sha, checks: recheck }) })
+      .then(job => setJobs(rows => [job, ...rows]))
+      .catch(() => { rechecked.current.delete(sha); /* the project was busy; the next refresh tries again */ });
+  }, [recheck, sha, path, current?.id, !!pin, agent, !!evidenceJob, rechecking, base]);
   const readings = verify(pending, geometry, baseline?.id === previous?.id ? baseline?.value : undefined, surfaces, evidenceMap);
   const failed = [...new Set(readings.filter(row => row.status === 'fail').flatMap(row => row.faces))];
   const failedIds = failed.map(f => f.mesh + ':' + f.face).join(',');
@@ -343,11 +383,11 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const numericRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [] : [i]);
   const referenceRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [i] : []);
   const requirements = readings.map(({ title, actual, status, faces, evidence }, index): Constraint => {
-    const waiting = loading || morphing || (current && graph?.revision !== current.id && !error) || (priorPath && title.includes('不变') && baseline?.id !== previous?.id);
+    const waiting = loading || morphing || rechecking || (current && graph?.revision !== current.id && !error) || (priorPath && title.includes('不变') && baseline?.id !== previous?.id);
     const state = building ? '重建中' : waiting ? '校验中' : !path ? '待校验' : status === 'pass' ? '标称吻合' : status === 'unknown' ? '未验证' : '不满足';
     const ready = !waiting && !building && canRead && !!matching && !assemblyPanel && index < numeric.length;
     const binding = ready && graph?.parameterLinks ? linkDimension(title, graph.parameterLinks) : undefined;
-    const measuredBy = ready && evidenceMap.has(pending[index]) ? '发布检测 ' + pin!.run.slice(0, 8)
+    const measuredBy = ready && evidenceJob && evidenceMap.has(pending[index]) ? (pin ? '发布检测 ' : 'STEP 检测 ') + evidenceJob.id.slice(0, 8)
       : !waiting && !building && status !== 'unknown' ? '当前 STEP 几何' : undefined;
     return { binding, measuredBy, key: JSON.stringify([project.id, current?.id, path, index, pending[index]]), title, state, row: numericRows[index], tone: building || waiting ? 'busy' : !path || status === 'unknown' ? undefined : status,
       rows: [['实测', waiting || building || !path ? null : actual], ['版本', current && matching ? current.id.slice(0, 8) : '当前预览']],
@@ -401,8 +441,8 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
         setFocus(drawing !== undefined || focus === c.key ? '' : c.key);
         if (drawing !== undefined) window.parent.postMessage({...reviewRequest(),open:drawing},host==='null'?'*':host);
       }}>
-      <i className="pi-kind">{c.reference ? '参考' : '数值'}</i><span title={c.reference ? [c.title, c.evidence, c.detail].filter(Boolean).join(' · ') : c.title}>{c.title}</span><small data-verdict={c.state}>{c.state}</small></button>;
-    return row === undefined ? line : <div className="pi-constraint" key={c.key}>{line}
+      <i className="pi-kind">{c.reference ? '参考' : '数值'}</i><span title={c.reference ? [c.title, c.evidence, c.detail].filter(Boolean).join(' · ') : c.title}>{constraintSymbols(c.title)}</span><small data-verdict={c.state}>{c.state}</small></button>;
+    return row === undefined ? line : <div className="pi-constraint" key={c.key} data-tone={c.tone} data-pressed={focus === c.key || undefined}>{line}
       <span className="pi-constraint-actions">
         <button type="button" title="修改约束" aria-label={'修改约束 ' + c.title} data-edit-row={row} disabled={agent || building}
           onClick={() => { setNotice(undefined); setFocus(''); setEditing({ scope: rowScope, row, value: c.title }); }}><Pencil/></button>
@@ -541,13 +581,14 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
       </div>)}{meshSearch && !filtered.length && <p>没有匹配的部件</p>}</div>
       {hasAssembly && <button className="pi-row" onClick={assembly}><MoveHorizontal/><span>打开总成</span><ChevronRight className="pi-go"/></button>}
       </>}
-      {constraints.length > 0 && <details className="pi-checks" open>
-      <summary className="pi-row pi-subhead" data-tone={violations ? 'fail' : busy ? 'busy' : satisfied === constraints.length ? 'pass' : undefined}><ChevronRight className="pi-chevron"/><strong>约束 · {constraints.length}</strong><small>{summary}</small></summary>
+      {constraints.length > 0 && <div className="pi-checks">
+      <div className="pi-row pi-subhead" title={summary}><Link2/><strong>约束</strong>
+        <small data-tone={violations ? 'fail' : busy ? 'busy' : undefined}>{violations ? `${violations} 不满足` : busy ? `${busy} 处理中` : constraints.length}</small></div>
       <div className="pi-check-list" ref={checkList}>
       {actionable && <p className="pi-constraint-note" role="status">{notice?.scope === rowScope ? notice.text : ''}</p>}
       {review && <p className="pi-note">{review}</p>}
       {constraints.map(constraintRow)}
-      </div></details>}
+      </div></div>}
     </Section>}
 
     {!assemblyPanel && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title="参数" count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>

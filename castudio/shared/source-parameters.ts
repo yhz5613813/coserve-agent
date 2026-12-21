@@ -4,6 +4,8 @@ export type SourceParameter = {
   /** Zero-based line of the assignment and the column range of its literal. */
   line: number; start: number; end: number;
   min?: number; max?: number; step?: number;
+  /** The literal is written without a decimal point, as counts are. */
+  integer: boolean;
 };
 /** `min` and `max` are the range the source declares for the value. */
 export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string; min?: number; max?: number; step?: number };
@@ -11,6 +13,13 @@ export type ParameterEdit = { name: string; label: string; from?: number; to: nu
 const assignment = /^(\s*([A-Za-z_]\w*)\s*=\s*(?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=\s*(?:$|#|,|\)))(.*)$/;
 const option = (text: string, key: string) => new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([-+.\\deE]+))`).exec(text)?.slice(1).find(v => v !== undefined);
 const numeric = (text: string | undefined) => text === undefined || !text.trim() || !Number.isFinite(Number(text)) ? undefined : Number(text);
+const units: Record<string, string> = { mm: 'mm', 毫米: 'mm', cm: 'cm', m: 'm', '°': '°', deg: '°', 度: '°', n: 'N', kn: 'kN', mpa: 'MPa', kg: 'kg' };
+/** The first clause of a plain comment as the label, with a leading unit such as `mm, X 向长度，未提供调整范围` split off. */
+function noteLabel(note: string) {
+  const parts = note.split(/[，,；;。（(]/).map(part => part.trim()).filter(Boolean);
+  const unit = parts.length > 1 ? units[parts[0].toLowerCase()] : undefined;
+  return { label: parts[unit ? 1 : 0], unit };
+}
 
 /** Reads editable parameters without running the source; computed values and strings are left out. */
 export function sourceParameters(text: string): SourceParameter[] {
@@ -25,11 +34,12 @@ export function sourceParameters(text: string): SourceParameter[] {
     const [, head, name, literal, rest] = match, ui = /#\s*ui:\s*(.+)$/.exec(rest)?.[1];
     if (!inParams && !ui) continue;
     const range = ui ? /^(?:slider|number)\(\s*([-+.\deE]+)\s*,\s*([-+.\deE]+)/.exec(ui) : null;
-    const note = ui ? undefined : /#\s*(.+)$/.exec(rest)?.[1];
+    const comment = ui ? undefined : /#\s*(.+)$/.exec(rest)?.[1], note = comment ? noteLabel(comment) : undefined;
     found.push({
-      name, label: (ui && option(ui, 'label')) || note || name, value: Number(literal), unit: (ui && option(ui, 'unit')) || option(rest.split('#')[0], 'unit'),
+      name, label: (ui && option(ui, 'label')) || note?.label || name, value: Number(literal), unit: (ui && option(ui, 'unit')) || option(rest.split('#')[0], 'unit') || note?.unit,
       line, start: head.length, end: head.length + literal.length,
       min: numeric(range?.[1] ?? (ui && option(ui, 'min'))), max: numeric(range?.[2] ?? (ui && option(ui, 'max'))), step: numeric(ui && option(ui, 'step')),
+      integer: !/[.eE]/.test(literal),
     });
   }
   return found;

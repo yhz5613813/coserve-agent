@@ -1687,6 +1687,10 @@ async function main(): Promise<void> {
   publishUpdate(updateState)
 }
 
+// Windows "Adjust for best performance" turns off client-area animation, which Chromium reports as reduced motion and
+// which would remove every panel and model transition; the Windows client keeps them.
+if (process.platform === 'win32') app.commandLine.appendSwitch('force-prefers-no-reduced-motion')
+
 const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })
 
 if (ownsDesktopInstance) void app.whenReady().then(main).catch(async (error: unknown) => {

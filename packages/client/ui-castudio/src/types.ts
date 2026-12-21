@@ -26,9 +26,5 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
-declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
-    /** Server-verified new part, following explicit human confirmation. */
-    'cad/created-target': { projectId: string; partId: string; slug: string; name: string; review?: { sessionId: string; analysisId: string } }
-  }
-}
+// The `cad/created-target` Session event is declared once, by its writer's package.
+import type {} from '@deepseek-ai/dsh-castudio-context/events'

@@ -13,7 +13,7 @@ kind: "package-reference"
 
 用 `cad_part files` 查找 Python 入口。已有入口需提供保存的完整源码，无入口时指定根目录文件名和候选源码。多个 STEP 产物需通过 `primaryModel` 指定相对路径。工作区的 castudio 技能列出了参数化、仿真和装配操作。外部文件覆盖冲突需用户确认。
 
-选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。
+选定零件后，`cad_part features` 读取已发布的 Python 标注。`inspect` 读取工作区 STEP 或 `run` 指定的构建产物。用 `inspection` 和检查编号查询结果。复测时传回 SHA-256，面号只对应这份文件。有确认清单时，引用不带 ± 的行的检查须在 0.0001 内等于标称值；不带目标值的检查只测量，不阻止发布。有确认清单时发布构建，`inspectionRun` 须检查清单中每条长度和角度行；数量、范围和文字行除外。
 
 `dsh-tool-castudio` 为 agent 提供 `cad_workbench` 工具，用于操作用户在 CAStudio 中打开的 CAD 工作台。该工具读取哪些工作台在线，查看三维视口状态（模型、零件、选择、显示选项、相机），框选模型视角，按 id 或精确名称选择零件与 CAD 面，切换零件显隐，修改显示选项与工作区标签，并保存一张真实的视口 PNG，供 agent 再用 `read_image` 查看。它只与回环 CAStudio 服务通信并修改视图状态；唯一可能产生的文件是服务自身写入的快照 PNG。
 
