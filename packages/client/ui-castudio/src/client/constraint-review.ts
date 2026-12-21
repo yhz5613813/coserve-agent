@@ -29,9 +29,10 @@ export function conflictingDimensions(rows:string[]) {
     if (row.startsWith('【参考】')) continue
     const match = requirementKey(row.replace(location,'')).match(/^(.+·.+?)\s*([+-]?\d+(?:\.\d+)?)(mm|°)$/)
     if (!match) continue
-    const key = match[1]!.trim()+match[3]
-    if (seen.has(key) && seen.get(key)!==match[2]) return true
-    seen.set(key,match[2]!)
+    const [, subject, value, unit] = match as [string, string, string, string]
+    const key = subject.trim()+unit
+    if (seen.has(key) && seen.get(key)!==value) return true
+    seen.set(key,value)
   }
   return false
 }
@@ -44,16 +45,19 @@ export function conflictingDimensions(rows:string[]) {
 export function proposalRows(text: string) {
   const section = text.split(/^#{1,4}\s*待确认约束[：:]?\s*$/m)
   if (section.length !== 2) return
-  const lines = section[1]!.trim().split(/\r?\n/).filter(line => line.trim())
+  const lines = (section[1] as string).trim().split(/\r?\n/).filter(line => line.trim())
   // A courtesy request to confirm the list is not another requirement. Keep
   // rejecting open questions, missing tolerances and other trailing prose.
   const closing = lines.at(-1)?.trim() ?? ''
-  if (/^请确认(?:以上|上述)(?:建模)?(?:约束|条目|清单|各项)(?:[；，,。]\s*确认后我?(?:再|将)?[^。！？?!]*)?[。！!]?$/.test(closing)
-    && !/[0-9]|是否|还需|补充|缺少|公差|待定|不确定|冲突|另请|如果|除非|尚未/.test(closing)) lines.pop()
+  if ((/^请确认(?:以上|上述)(?:建模)?(?:约束|条目|清单|各项)(?:[；，,。]\s*确认后我?(?:再|将)?[^。！？?!]*)?[。！!]?$/.test(closing)
+    && !/[0-9]|是否|还需|补充|缺少|公差|待定|不确定|冲突|另请|如果|除非|尚未/.test(closing))
+    || /^please confirm (?:the )?(?:above|these|this|listed) (?:modeling )?(?:constraints|items|list)(?: above)?[.!]?$/i.test(closing))
+    lines.pop()
   if (lines.at(-1)?.trim() === '等待用户明确确认。') lines.pop()
-  if (lines.length === 1 && lines[0]!.replace(/^\s*[-*•]?\s*/, '').trim() === noNewConstraints) return []
+  if (lines.length === 1 && (lines[0] as string).replace(/^\s*[-*•]?\s*/, '').trim() === noNewConstraints) return []
   // A detached drawing rectangle has no unambiguous owner.
-  if (lines.at(-1)?.trim().startsWith('【附图') && location.test(lines.at(-1)!.trim())) lines.pop()
+  const detached = lines.at(-1)?.trim()
+  if (detached?.startsWith('【附图') && location.test(detached)) lines.pop()
   if (!lines.length || !lines.every(line => /^\s*(?:[-*•]|\d+[.、])\s*\S/.test(line))) return
   const rows = lines.map(line => line.replace(/^\s*(?:[-*•]|\d+[.、])\s*/, '').replaceAll('**', '').trim())
     .filter(row => !/^【参考】附图\d+\s+左上起/.test(row) && row.replace(/^【参考】/, '').replace(location, '').trim())
@@ -69,7 +73,8 @@ export function proposalRows(text: string) {
     const title = row.replace(location, '').trim()
     // The provider sometimes emits the reference tag between subject and
     // predicate. It must never authorize a measurement wherever it occurs.
-    const relational = title.includes('【参考】') || (!/\d/.test(title) && /(?:沿|平行|垂直|朝向|同轴|对称|排列)/.test(title))
+    const relational = title.includes('【参考】') || (!/\d/.test(title) && (/沿|平行|垂直|朝向|同轴|对称|排列/.test(title)
+      || /\b(?:along|parallel|perpendicular|facing|faces|coaxial|concentric|symmetric(?:al(?:ly)?)?|arranged)\b/i.test(title)))
     const item = relational ? '【参考】' + row.replaceAll('【参考】', '').trim() : row
     const key = requirementKey(item)
     if (!distinct.has(key)) distinct.set(key, item)
@@ -111,7 +116,7 @@ export function constraintHistory(entries: Entries, sessionId?: string) {
       const text = event.data.content.map(b=>b.type==='text'?b.text:'').join('\n')
       const match = text.match(/^CAD review binding (\S+) (.+)$/m)
       if (match) {
-        try { bindings.set(match[1]!, JSON.parse(match[2]!)) } catch { continue }
+        try { bindings.set(match[1] as string, JSON.parse(match[2] as string)) } catch { continue }
       }
     }
     if (event.type === 'user/message' && event.data.source.kind === 'user') {
@@ -150,14 +155,15 @@ export function constraintHistory(entries: Entries, sessionId?: string) {
             const original = same[0]
             if (same.length===1 && original && location.test(original)) {
               inherited = inherited.map(r=>r!==original ? r :
-                (r.startsWith('【参考】')?'【参考】':'')+edit[2]+r.match(location)![0])
+                (r.startsWith('【参考】')?'【参考】':'')+edit[2]+(r.match(location) as RegExpMatchArray)[0])
             }
           }
         }
       }
       const valid = !sessionId || (analysis && binding && binding.sessionId === sessionId && binding.analysisId === analysis.analysisId
         && binding.revision === analysis.revision && binding.projectId === analysis.projectId && binding.partId === analysis.partId)
-      if (part && key && owner === key && valid && (text.trim() === clearReviewedRows || (text.trim() === continueWithoutRows && !confirmed.has(key)))) {
+      if (part && key && owner === key && valid
+        && (text.trim() === clearReviewedRows || (text.trim() === continueWithoutRows && !confirmed.has(key)))) {
         confirmed.set(key, { ...part, rows: [] })
       }
       if (!part || !key || owner !== key || !valid || !text.trimStart().startsWith(confirmedHeader+'\n') || !text.endsWith(confirmedEnd)) {
@@ -171,10 +177,10 @@ export function constraintHistory(entries: Entries, sessionId?: string) {
     }
     if (analyzing && part && event.type === 'assistant/message') {
       const text = event.data.message.content.map(block => block.type === 'text' ? block.text : '').join('\n')
-      const rows = proposalRows(text)?.map(row => {
+      const rows = proposalRows(text)?.map((row) => {
         // Inherit only an unambiguous, unchanged requirement on the same original drawing.
         const matches = inherited.filter(old => old.replace(location,'') === row)
-        return matches.length === 1 ? matches[0]! : row
+        return matches.length === 1 ? matches[0] as string : row
       })
       proposal = rows ? { revision: event.seq, rows } : undefined
     }

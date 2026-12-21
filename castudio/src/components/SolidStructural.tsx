@@ -3,6 +3,7 @@ import {LoaderCircle} from 'lucide-react';
 import {Numeric} from './Numeric';
 import {solidField,type FieldScale,type SolidSurface} from '../scene/solid-field';
 import {StageCard,StageContext,StageScale} from './Stage';
+import {tr} from '../../shared/i18n';
 
 export type SolidGeometry={sourceHash:string;components:{id:number;name:string}[];named_selections:Record<string,number[]>;surfaces:{id:number;name:string;area_m2:number}[];display:SolidSurface};
 /** One support or load row as edited, in mm/N/MPa; `faces` are CAD face ids. */
@@ -32,7 +33,7 @@ function useStageField({surface,scale,factor=0,paint,onPick,active}:{surface?:So
 let nextKey=1;
 const row=(role:SolidRow['role'],name:string):SolidRow=>({key:nextKey++,role,name,faces:[],vector:[0,0,-1000],pressure:1});
 /** A new case starts with one fixed support and one force, both without faces. */
-export const initialSolidRows=()=>[row('support','固定约束'),row('force','集中力')];
+export const initialSolidRows=()=>[row('support',tr('固定约束','Fixed support')),row('force',tr('集中力','Point force'))];
 
 /**
  * Step 2 of a general solid analysis: inspects the STEP, lets the user pick faces in 3D for each support and load,
@@ -51,7 +52,7 @@ export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRu
  useStageField({surface:geometry?.display,paint,onPick:toggle,active:visible});
  const supports=rows.filter(r=>r.role==='support'),loads=rows.filter(r=>r.role!=='support');
  const multi=(geometry?.components.length??0)>1;
- const problem=!geometry?'':!supports.some(r=>r.faces.length)?'至少为一个约束选择固定面':rows.find(r=>!r.faces.length)?`「${rows.find(r=>!r.faces.length)!.name}」还没有选面`:!loads.length?'至少添加一个载荷':'';
+ const problem=!geometry?'':!supports.some(r=>r.faces.length)?tr('至少为一个约束选择固定面','Select fixed faces for at least one support'):rows.find(r=>!r.faces.length)?tr(`「${rows.find(r=>!r.faces.length)!.name}」还没有选面`,`"${rows.find(r=>!r.faces.length)!.name}" has no faces selected`):!loads.length?tr('至少添加一个载荷','Add at least one load'):'';
  const run=()=>{const selection=(r:SolidRow)=>({kind:'faces',face_ids:r.faces});
   const globalMaterial={name:'用户材料',...material};
   const loadCase={name:'结构静力分析',material:globalMaterial,assembly_mode:multi?'independent':'unconfigured',
@@ -61,21 +62,21 @@ export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRu
    mesh:mesh?{size_m:mesh/1000}:{}};
   onRun(loadCase);};
  if(error)return <p role="alert" className="form-error">{error}</p>;
- if(!geometry)return <div className="ui-actions" role="status"><LoaderCircle className="spin" size={14}/><span className="ui-hint">正在识别模型表面…</span></div>;
+ if(!geometry)return <div className="ui-actions" role="status"><LoaderCircle className="spin" size={14}/><span className="ui-hint">{tr('正在识别模型表面…','Detecting model surfaces…')}</span></div>;
  return <div className="ui-stack">
-  <p className="ui-hint">选中条目后点选作用面</p>
+  <p className="ui-hint">{tr('选中条目后点选作用面','Select an entry, then pick the faces it acts on')}</p>
   {rows.map((r,i)=><div key={r.key} className="ui-grid load-row" data-active={i===active||undefined} style={{['--role' as string]:i===active?'#f2b632':roleColor[r.role]}} onClick={()=>setActive(i)} onFocus={()=>setActive(i)}>
-   <label className="ui-field">类型<select value={r.role} onChange={e=>update(i,{role:e.target.value as SolidRow['role']})}><option value="support">固定约束</option><option value="force">集中力</option><option value="pressure">压力</option></select></label>
-   <label className="ui-field">名称<input value={r.name} onChange={e=>update(i,{name:e.target.value})}/></label>
-   <label className="ui-field">快速选面<select value="" onChange={e=>{if(e.target.value)update(i,{faces:geometry.named_selections[e.target.value]});}}><option value="">已选 {r.faces.length} 个面</option>{Object.keys(geometry.named_selections).filter(k=>k!=='全部表面').map(k=><option key={k} value={k}>{k}</option>)}</select></label>
+   <label className="ui-field">{tr('类型','Type')}<select value={r.role} onChange={e=>update(i,{role:e.target.value as SolidRow['role']})}><option value="support">{tr('固定约束','Fixed support')}</option><option value="force">{tr('集中力','Point force')}</option><option value="pressure">{tr('压力','Pressure')}</option></select></label>
+   <label className="ui-field">{tr('名称','Name')}<input value={r.name} onChange={e=>update(i,{name:e.target.value})}/></label>
+   <label className="ui-field">{tr('快速选面','Quick face selection')}<select value="" onChange={e=>{if(e.target.value)update(i,{faces:geometry.named_selections[e.target.value]});}}><option value="">{tr(`已选 ${r.faces.length} 个面`,`${r.faces.length} ${r.faces.length===1?'face':'faces'} selected`)}</option>{Object.keys(geometry.named_selections).filter(k=>k!=='全部表面').map(k=><option key={k} value={k}>{k}</option>)}</select></label>
    {r.role==='force'&&(['x','y','z'] as const).map((a,k)=><Numeric key={a} required label={`F${a}（N）`} value={r.vector[k]} onCommit={v=>{if(v!==undefined){const vector=[...r.vector] as SolidRow['vector'];vector[k]=v;update(i,{vector});}}}/>)}
-   {r.role==='pressure'&&<Numeric required label="压力（MPa，正值压向表面）" step={.01} value={r.pressure} onCommit={v=>{if(v!==undefined)update(i,{pressure:v});}}/>}
-   <div className="ui-actions"><button className="text-button" onClick={e=>{e.stopPropagation();update(i,{faces:[]});}}>清空选面</button>{rows.length>1&&<button className="text-button" onClick={e=>{e.stopPropagation();setRows(v=>v.filter((_,k)=>k!==i));setActive(0);}}>删除</button>}</div>
+   {r.role==='pressure'&&<Numeric required label={tr('压力（MPa，正值压向表面）','Pressure (MPa, positive pushes into the surface)')} step={.01} value={r.pressure} onCommit={v=>{if(v!==undefined)update(i,{pressure:v});}}/>}
+   <div className="ui-actions"><button className="text-button" onClick={e=>{e.stopPropagation();update(i,{faces:[]});}}>{tr('清空选面','Clear faces')}</button>{rows.length>1&&<button className="text-button" onClick={e=>{e.stopPropagation();setRows(v=>v.filter((_,k)=>k!==i));setActive(0);}}>{tr('删除','Delete')}</button>}</div>
   </div>)}
-  <div className="ui-actions"><button className="button" onClick={()=>{setRows(v=>[...v,row('support','固定约束')]);setActive(rows.length);}}>添加约束</button><button className="button" onClick={()=>{setRows(v=>[...v,row('force','集中力')]);setActive(rows.length);}}>添加载荷</button></div>
-  {multi&&<p className="ui-hint warn">模型含 {geometry.components.length} 个实体，将按“各实体独立计算、互不传力”处理，每个实体都需要自己的约束。</p>}
-  <details className="ui-disclosure"><summary>高级</summary><Numeric label="网格尺寸（mm，留空自动）" min={0.1} value={mesh} onCommit={setMesh}/></details>
-  <div className="ui-actions"><button className="button primary" disabled={disabled||!!problem} onClick={run}>运行分析</button>{problem&&<span className="ui-hint">{problem}</span>}</div>
+  <div className="ui-actions"><button className="button" onClick={()=>{setRows(v=>[...v,row('support',tr('固定约束','Fixed support'))]);setActive(rows.length);}}>{tr('添加约束','Add support')}</button><button className="button" onClick={()=>{setRows(v=>[...v,row('force',tr('集中力','Point force'))]);setActive(rows.length);}}>{tr('添加载荷','Add load')}</button></div>
+  {multi&&<p className="ui-hint warn">{tr(`模型含 ${geometry.components.length} 个实体，将按“各实体独立计算、互不传力”处理，每个实体都需要自己的约束。`,`The model has ${geometry.components.length} bodies. Each body is solved independently with no load transfer between them, so each needs its own support.`)}</p>}
+  <details className="ui-disclosure"><summary>{tr('高级','Advanced')}</summary><Numeric label={tr('网格尺寸（mm，留空自动）','Mesh size (mm, blank for automatic)')} min={0.1} value={mesh} onCommit={setMesh}/></details>
+  <div className="ui-actions"><button className="button primary" disabled={disabled||!!problem} onClick={run}>{tr('运行分析','Run analysis')}</button>{problem&&<span className="ui-hint">{problem}</span>}</div>
  </div>;
 }
 
@@ -89,19 +90,19 @@ export function SolidResult({run,file,active}:{run:any;file:(p:string,download?:
   fetch(displayUrl).then(r=>{
    if(!r.ok)throw new Error('HTTP '+r.status);
    return r.json();
-  }).then(d=>{if(live)setDisplay(d);}).catch(e=>{if(live)setError('无法加载结果云图：'+e.message);});
+  }).then(d=>{if(live)setDisplay(d);}).catch(e=>{if(live)setError(tr('无法加载结果云图：','Could not load the result contour: ')+e.message);});
   return()=>{live=false;};
  },[displayUrl]);
  const safety=s.minimum_safety_factor;
  const scale=useMemo(()=>{const values=display?.fields?.[field];return values&&solidFieldScale(values,field);},[display,field]);
  useStageField({surface:scale&&display,scale,factor,active});
  return <>
-  <p className="ui-hint">线弹性小变形{safety==null?' · 缺少屈服强度':''}</p>
-  <div className="ui-actions"><select className="ui-select sm" aria-label="云图变量" value={field} onChange={e=>setField(e.target.value)}><option value="stress">Mises 应力</option><option value="displacement">总位移</option></select><Numeric required label="变形倍率" className="ui-check" inputClassName="ui-input sm" style={{width:56}} min={0} max={1000} step={10} value={factor} onCommit={v=>{if(v!==undefined)setFactor(Math.max(0,v));}}/></div>
+  <p className="ui-hint">{tr('线弹性小变形','Linear elastic, small deformation')}{safety==null?tr(' · 缺少屈服强度',' · yield strength missing'):''}</p>
+  <div className="ui-actions"><select className="ui-select sm" aria-label={tr('云图变量','Contour variable')} value={field} onChange={e=>setField(e.target.value)}><option value="stress">{tr('Mises 应力','Mises stress')}</option><option value="displacement">{tr('总位移','Total displacement')}</option></select><Numeric required label={tr('变形倍率','Deformation scale')} className="ui-check" inputClassName="ui-input sm" style={{width:56}} min={0} max={1000} step={10} value={factor} onCommit={v=>{if(v!==undefined)setFactor(Math.max(0,v));}}/></div>
   {error&&<p className="form-error" role="alert">{error}</p>}
-  {active&&scale&&<StageCard title={field==='stress'?'von Mises 等效应力':'总位移'} aside={<span className="field-meta">表面节点</span>}>
+  {active&&scale&&<StageCard title={field==='stress'?tr('von Mises 等效应力','von Mises stress'):tr('总位移','Total displacement')} aside={<span className="field-meta">{tr('表面节点','Surface nodes')}</span>}>
     <StageScale low={field==='stress'?'0 MPa':'0 mm'} high={scale.label}/>
   </StageCard>}
-  <div className="ui-actions">{s.report_error?<span role="alert" className="form-error">{s.report_error}</span>:<a className="button primary" href={file('static/report.pdf',true)}>下载报告</a>}<a className="button" href={file('static/analysis.inp',true)}>求解输入文件</a></div>
+  <div className="ui-actions">{s.report_error?<span role="alert" className="form-error">{s.report_error}</span>:<a className="button primary" href={file('static/report.pdf',true)}>{tr('下载报告','Download report')}</a>}<a className="button" href={file('static/analysis.inp',true)}>{tr('求解输入文件','Solver input file')}</a></div>
  </>;
 }

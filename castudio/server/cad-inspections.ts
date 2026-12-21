@@ -8,6 +8,8 @@ import { History } from './history.js';
 import type { Builds } from './builds.js';
 import { HttpError, jsonRead, jsonWrite, safePath, Store } from './storage.js';
 import { runProcess } from './process.js';
+import { tr } from '../shared/i18n.js';
+import { outsideRequest } from './locale.js';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../resources/parametric/cad_inspect.py');
 const maxBytes = 128 * 1024 * 1024;
@@ -20,12 +22,12 @@ type Active = { job: CadInspectionJob; abort: AbortController; done: Promise<voi
 
 function reference(value: unknown): CadInspectionSource {
   const ref = value as CadInspectionSource | null;
-  if (!ref || typeof ref !== 'object' || Array.isArray(ref) || typeof ref.path !== 'string' || ref.path.length > 2000) throw new HttpError(400, '需要 STEP 文件引用');
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref) || typeof ref.path !== 'string' || ref.path.length > 2000) throw new HttpError(400, tr('需要 STEP 文件引用', 'A STEP file reference is required'));
   const relative = ref.path.replace(/\\/g, '/');
-  if (!relative || relative.includes('\0') || relative.startsWith('/') || /^[a-z]:/i.test(relative) || /(^|\/)\.\.?($|\/)/.test(relative) || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, '仅支持项目内的 STEP/STP 文件');
-  if (ref.revision !== undefined && (typeof ref.revision !== 'string' || !uuid.test(ref.revision))) throw new HttpError(400, '无效历史版本编号');
+  if (!relative || relative.includes('\0') || relative.startsWith('/') || /^[a-z]:/i.test(relative) || /(^|\/)\.\.?($|\/)/.test(relative) || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, tr('仅支持项目内的 STEP/STP 文件', 'Only STEP/STP files inside the project are supported'));
+  if (ref.revision !== undefined && (typeof ref.revision !== 'string' || !uuid.test(ref.revision))) throw new HttpError(400, tr('无效历史版本编号', 'Invalid history version ID'));
   if (ref.build !== undefined) {
-    if (ref.revision || typeof ref.build !== 'string' || !uuid.test(ref.build)) throw new HttpError(400, '无效构建编号');
+    if (ref.revision || typeof ref.build !== 'string' || !uuid.test(ref.build)) throw new HttpError(400, tr('无效构建编号', 'Invalid build ID'));
     return { path: relative, build: ref.build };
   }
   return { path: relative, ...(ref.revision ? { revision: ref.revision } : {}) };
@@ -67,11 +69,11 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
   const artifactHashes = new Map<string, { signature: string; hash: string }>();
   const base = '/api/projects/:id/cad-inspections';
   let disposed = false;
-  const checkOpen = () => { if (disposed) throw new HttpError(503, 'CAD 检查服务正在关闭'); };
+  const checkOpen = () => { if (disposed) throw new HttpError(503, tr('CAD 检查服务正在关闭', 'The CAD check service is shutting down')); };
   const key = (project: string, run: string) => project + '/' + run;
   const relativeOutput = (run: string) => 'studio/cad-inspections/' + run;
   const location = async (project: string, run: string, file = '', exists = true) => {
-    if (!uuid.test(run)) throw new HttpError(400, '无效检查编号');
+    if (!uuid.test(run)) throw new HttpError(400, tr('无效检查编号', 'Invalid check ID'));
     return safePath(store.workspace(project), relativeOutput(run) + (file ? '/' + file : ''), exists);
   };
   const sanitize = (project: string, output: string, text: string) => {
@@ -82,20 +84,20 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
   async function input(project: string, ref: CadInspectionSource): Promise<Buffer> {
     let bytes: Buffer;
     if (ref.build) {
-      if (!options.builds) throw new HttpError(503, '构建服务不可用');
+      if (!options.builds) throw new HttpError(503, tr('构建服务不可用', 'The build service is unavailable'));
       bytes = await options.builds.file(project, ref.build, ref.path);
     } else if (ref.revision) bytes = await history.file(project, ref.revision, ref.path);
     else {
       const file = await safePath(store.workspace(project), ref.path);
       const before = await fs.stat(file);
-      if (!before.isFile()) throw new HttpError(400, 'STEP 来源必须是普通文件');
-      if (before.size > maxBytes) throw new HttpError(413, 'STEP 文件不能超过 128 MB');
+      if (!before.isFile()) throw new HttpError(400, tr('STEP 来源必须是普通文件', 'The STEP source must be a regular file'));
+      if (before.size > maxBytes) throw new HttpError(413, tr('STEP 文件不能超过 128 MB', 'STEP files cannot exceed 128 MB'));
       bytes = await fs.readFile(file);
       const after = await fs.stat(file);
-      if (before.size !== bytes.length || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new HttpError(409, 'STEP 文件在读取期间发生变化，请重试');
+      if (before.size !== bytes.length || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new HttpError(409, tr('STEP 文件在读取期间发生变化，请重试', 'The STEP file changed while being read; retry'));
     }
-    if (!bytes.length) throw new HttpError(400, 'STEP 文件为空');
-    if (bytes.length > maxBytes) throw new HttpError(413, 'STEP 文件不能超过 128 MB');
+    if (!bytes.length) throw new HttpError(400, tr('STEP 文件为空', 'The STEP file is empty'));
+    if (bytes.length > maxBytes) throw new HttpError(413, tr('STEP 文件不能超过 128 MB', 'STEP files cannot exceed 128 MB'));
     return bytes;
   }
   async function freshness(project: string, job: CadInspectionJob, cache = new Map<string, Promise<string | null>>()) {
@@ -132,7 +134,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       for (const file of files) if (await frozenHash(project, job.id, file.name) !== file.hash) throw new Error('检查文件摘要不匹配');
       return job;
     } catch {
-      const invalid: CadInspectionJob = { ...job, state: 'failed', error: '检查文件完整性校验失败：冻结输入或材料差异文件缺失、发生变化或与记录不符。请重新运行检查。' };
+      const invalid: CadInspectionJob = { ...job, state: 'failed', error: tr('检查文件完整性校验失败：冻结输入或材料差异文件缺失、发生变化或与记录不符。请重新运行检查。', 'Check file integrity verification failed: frozen inputs or material difference files are missing, changed or do not match the record. Run the check again.') };
       delete invalid.result;
       return invalid;
     }
@@ -140,8 +142,8 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
   async function persisted(project: string, run: string): Promise<CadInspectionJob> {
     const file = await location(project, run, 'job.json');
     const job = await jsonRead<CadInspectionJob | null>(file, null);
-    if (!job) throw new HttpError(404, '检查记录不存在');
-    if (job.id !== run || job.outputPath !== relativeOutput(run) || !isHash(job.source?.sha256) || (job.baseline && !isHash(job.baseline.sha256))) throw new HttpError(409, '检查记录损坏');
+    if (!job) throw new HttpError(404, tr('检查记录不存在', 'Check record not found'));
+    if (job.id !== run || job.outputPath !== relativeOutput(run) || !isHash(job.source?.sha256) || (job.baseline && !isHash(job.baseline.sha256))) throw new HttpError(409, tr('检查记录损坏', 'The check record is corrupted'));
     reference(job.source); if (job.baseline) reference(job.baseline);
     return job;
   }
@@ -186,8 +188,8 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     const checks = q.body?.checks;
     if (checks !== undefined) {
       if (!Array.isArray(checks) || checks.length > 128 || JSON.stringify(checks).length > 65536)
-        throw new HttpError(400, '局部检查需为最多 128 项的数组');
-      if (checks.length && !suppliedHash) throw new HttpError(400, '请先读取 STEP 面目录并提供对应摘要');
+        throw new HttpError(400, tr('局部检查需为最多 128 项的数组', 'Local checks must be an array of at most 128 items'));
+      if (checks.length && !suppliedHash) throw new HttpError(400, tr('请先读取 STEP 面目录并提供对应摘要', 'Read the STEP face catalog first and provide its hash'));
       const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
       for (const c of checks) {
         if (!c || !['section','profile','normal_angle','alignment','radius','diameter','plane_distance','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
@@ -201,22 +203,22 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
           || [c.target, c.tolerance].some(n => n !== undefined && !Number.isFinite(n)) || c.tolerance < 0
           || [c.evidence, c.toleranceSource].some(s => s !== undefined && (typeof s !== 'string' || !s.trim()))
           || (['section','profile','tangent','normal_angle'].includes(c.kind) && (!vector(c.origin) || !vector(c.direction))))
-          throw new HttpError(400, '局部检查的面、坐标、依据或公差无效');
+          throw new HttpError(400, tr('局部检查的面、坐标、依据或公差无效', 'A local check has invalid faces, coordinates, evidence or tolerance'));
       }
     }
     const expected = typeof suppliedHash === 'string' && /^sha256:[a-f0-9]{64}$/.test(suppliedHash) ? suppliedHash.slice(7) : suppliedHash;
-    if (density !== undefined && (typeof density !== 'number' || !Number.isFinite(density) || density <= 0 || density > 100000)) throw new HttpError(400, '密度必须为 0–100000 kg/m³ 之间的正数');
-    if (expected !== undefined && !isHash(expected)) throw new HttpError(400, '无效源文件摘要');
+    if (density !== undefined && (typeof density !== 'number' || !Number.isFinite(density) || density <= 0 || density > 100000)) throw new HttpError(400, tr('密度必须为 0–100000 kg/m³ 之间的正数', 'Density must be a positive number up to 100000 kg/m³'));
+    if (expected !== undefined && !isHash(expected)) throw new HttpError(400, tr('无效源文件摘要', 'Invalid source file hash'));
     const release = store.acquire(project), abort = new AbortController();
     let done!: () => void; const preparation = { abort, done: new Promise<void>(resolve => { done = resolve; }) };
     starts.add(preparation); let launched = false;
     try {
       const runtime = await jsonRead<{ python?: string } | null>(path.join(store.root, 'parametric-runtime.json'), null);
-      if (!runtime || typeof runtime.python !== 'string' || !path.isAbsolute(runtime.python)) throw new HttpError(422, '未配置参数化建模 Python 环境');
+      if (!runtime || typeof runtime.python !== 'string' || !path.isAbsolute(runtime.python)) throw new HttpError(422, tr('未配置参数化建模 Python 环境', 'The parametric modeling Python environment is not configured'));
       const sourceBytes = await input(project, source), baselineBytes = baseline ? await input(project, baseline) : undefined;
       abort.signal.throwIfAborted(); checkOpen();
       const sourceHash = sha(sourceBytes), baselineHash = baselineBytes ? sha(baselineBytes) : undefined;
-      if (expected !== undefined && expected !== sourceHash) throw new HttpError(409, 'STEP 模型已更新，请刷新后重新检查');
+      if (expected !== undefined && expected !== sourceHash) throw new HttpError(409, tr('STEP 模型已更新，请刷新后重新检查', 'The STEP model was updated; refresh and check again'));
       const run = randomUUID(), output = await location(project, run, '', false);
       await fs.mkdir(path.dirname(output), { recursive: true, mode: 0o700 }); await fs.mkdir(output, { mode: 0o700 });
       const sourceFile = await location(project, run, 'source.step', false);
@@ -228,7 +230,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       await save(); abort.signal.throwIfAborted(); checkOpen();
       const task: Active = { job, abort, done: Promise.resolve() };
       active.set(key(project, run), task);
-      task.done = (async () => {
+      task.done = outsideRequest(async () => {
         const append = (text: string) => { job.log = (job.log + sanitize(project, output, text)).slice(-64000); };
         try {
           abort.signal.throwIfAborted(); job.state = 'running'; await save();
@@ -264,7 +266,7 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
           await save(failure).catch(error => append('无法保存检查状态：' + (error as Error).message));
           Object.assign(job, failure); delete job.result;
         } finally { active.delete(key(project, run)); release(); }
-      })();
+      });
       launched = true; r.status(202).json(job);
     } finally { starts.delete(preparation); done(); if (!launched) release(); }
   });

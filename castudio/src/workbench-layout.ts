@@ -1,4 +1,5 @@
 import type { ViewportPanel } from '../shared/viewport';
+import { tr } from '../shared/i18n';
 
 /** A panel opened beside the model on the left; the model itself is always visible. */
 export type Drawer = 'files' | 'editor';
@@ -10,7 +11,7 @@ export const initialLayout: StageLayout = { card: true, drawer: null };
 /** Overall size for the card header. The preview mesh cuts curved faces short, so a size that is no plain tenth of a millimetre is rounded and marked 约. */
 export function sizeText(size: number[]): string {
   const exact = size.every(value => Math.abs(value * 10 - Math.round(value * 10)) < 0.01);
-  return `${exact ? '' : '约 '}${size.map(value => String(Number(value.toFixed(exact || value < 100 ? 1 : 0)))).join(' × ')} mm`;
+  return `${exact ? '' : tr('约 ', '~')}${size.map(value => String(Number(value.toFixed(exact || value < 100 ? 1 : 0)))).join(' × ')} mm`;
 }
 
 /** `wide` holds a drawer, 320 px of canvas and the studio card side by side; `medium` does so except with the wider parameter program. */

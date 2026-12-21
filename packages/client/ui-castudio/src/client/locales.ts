@@ -49,6 +49,11 @@ export const zh = {
   suggestDrawing: '按图纸检查模型', suggestDrawingPrompt: '请按我附上的图纸逐项检查当前模型的尺寸和位置，列出不符合的地方：',
   suggestEdit: '修改现有尺寸', suggestEditPrompt: '在当前零件上直接修改尺寸，其他特征保持不变：',
   suggestAnalysis: '做结构分析', suggestAnalysisPrompt: '对当前零件做结构静力分析。固定面、载荷大小和方向、材料：',
+  checkPass: '标称吻合', checkFail: '不满足', checkPending: '未验证', evidenceAt: '附图 {image} · 左上起 X {x}% Y {y}%',
+  builtFailing: '模型已生成，仍有约束未满足', builtUnverified: '已生成，约束待验证', builtReferences: '已生成，参考项待核对',
+  summaryTotal: '约束 · {count} 项', summaryPassed: ' · {count} 吻合', summaryFailed: ' · {count} 不满足', summaryUnknown: ' · {count} 未验证', summaryReferences: ' · {count} 参考', summaryAllPassed: ' · 数值全部吻合',
+  sourceLocate: '原图定位', sourceTitle: '附图 {image} · {title}', close: '关闭', sourceMissingRegion: '未关联图纸区域', sourceMissingImage: '找不到原始附图', sourceReadFailed: '原图读取失败，无法复核',
+  referenceSimilar: '轮廓相近 · 待核对', referenceDifferent: '需对照原图', referencePending: '待核对', referenceChecking: '核对中', referenceViewMark: '附图 {image} · 查看标记', drawingImageFailed: '附图 {image} 读取失败',
 } as const
 /** Every message key of the workbench dictionaries. */
 export type StudioKey = keyof typeof zh
@@ -103,4 +108,9 @@ export const en: Record<StudioKey, string> = {
   suggestDrawing: 'Check against a drawing', suggestDrawingPrompt: 'Check the sizes and positions of the current model against the attached drawing and list every mismatch: ',
   suggestEdit: 'Change a dimension', suggestEditPrompt: 'Change dimensions on the current part in place and keep every other feature: ',
   suggestAnalysis: 'Run a structural analysis', suggestAnalysisPrompt: 'Run a static structural analysis of the current part. Fixed faces, load size and direction, material: ',
+  checkPass: 'Nominal match', checkFail: 'Not met', checkPending: 'Unverified', evidenceAt: 'Drawing {image} · from top left X {x}% Y {y}%',
+  builtFailing: 'Model generated; some constraints are not met', builtUnverified: 'Generated; constraints await verification', builtReferences: 'Generated; reference items pending review',
+  summaryTotal: 'Constraints · {count} items', summaryPassed: ' · {count} match', summaryFailed: ' · {count} not met', summaryUnknown: ' · {count} unverified', summaryReferences: ' · {count} reference', summaryAllPassed: ' · all numeric match',
+  sourceLocate: 'Locate in drawing', sourceTitle: 'Drawing {image} · {title}', close: 'Close', sourceMissingRegion: 'No drawing region linked', sourceMissingImage: 'Original drawing not found', sourceReadFailed: 'Could not read the drawing to review',
+  referenceSimilar: 'Similar outline · pending review', referenceDifferent: 'Compare with the drawing', referencePending: 'Pending review', referenceChecking: 'Checking', referenceViewMark: 'Drawing {image} · view mark', drawingImageFailed: 'Drawing {image} failed to load',
 }

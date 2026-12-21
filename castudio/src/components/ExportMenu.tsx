@@ -8,6 +8,7 @@ import { readFaces, type Face } from '../scene/changes';
 import type { MeshInfo } from '../scene/renderer';
 import type { ViewportHandle } from './Viewport';
 import { exportOptions, type ExportId, type ExportOption } from './export-state';
+import { tr } from '../../shared/i18n';
 import './ExportMenu.css';
 
 type Mode = 'download' | 'save';
@@ -49,20 +50,20 @@ export function ExportMenu({ projectId, asset, files, url, viewport, meshes }: P
     if (!asset) return;
     setBusy(`${id}:${mode}`); setMessage(null);
     try {
-      if (id === 'original') { download(url ?? api.fileUrl(projectId, asset.path), asset.name); setMessage({ text: `已下载 ${asset.name}` }); }
+      if (id === 'original') { download(url ?? api.fileUrl(projectId, asset.path), asset.name); setMessage({ text: tr(`已下载 ${asset.name}`, `Downloaded ${asset.name}`) }); }
       else if (id === 'CATProduct') return;
       else if (id === 'CATPart' || id === 'FCStd') {
         const result = await api.nativeExport(projectId,step!.path,id,geometry?'geometry':ready?.catiaKind), href = api.fileUrl(projectId,result.path);
         if (mode === 'download') download(href, result.name);
-        setMessage({ text: `已保存到项目：${result.path}`, href, name: result.name });
+        setMessage({ text: tr(`已保存到项目：${result.path}`, `Saved to project: ${result.path}`), href, name: result.name });
       } else {
         const name = `${stemOf(id === 'step' && step ? step.name : asset.name)}.${id}`;
         const blob = id === 'step' ? await fetch(`api/projects/${projectId}/export-step?path=${encodeURIComponent(step?.path ?? asset.path)}`).then(async r => {
-          if (!r.ok) throw new Error((await r.json()).error || 'STEP 导出失败');
+          if (!r.ok) throw new Error((await r.json()).error || tr('STEP 导出失败', 'STEP export failed'));
           return r.blob();
         }) : await viewport.current!.exportModel(id);
-        if (mode === 'download') { downloadBlob(blob, name); setMessage({ text: `已下载 ${name}` }); }
-        else { const saved = await api.saveExport(projectId, id, stemOf(name), blob); setMessage({ text: `已保存到项目：${saved.path}` }); }
+        if (mode === 'download') { downloadBlob(blob, name); setMessage({ text: tr(`已下载 ${name}`, `Downloaded ${name}`) }); }
+        else { const saved = await api.saveExport(projectId, id, stemOf(name), blob); setMessage({ text: tr(`已保存到项目：${saved.path}`, `Saved to project: ${saved.path}`) }); }
       }
     } catch (e) {
       setMessage({ text: (e as Error).message, error: true });
@@ -76,21 +77,21 @@ export function ExportMenu({ projectId, asset, files, url, viewport, meshes }: P
     const act = (mode: Mode, text: string) => <button className="text-button" disabled={off} onClick={() => void run(o.id, mode)}>{busy === `${o.id}:${mode}` ? <LoaderCircle className="spin" size={12}/> : text}</button>;
     return <div className="export-row" key={o.id}>
       <span><strong>{o.label}</strong>{o.reason && <small>{o.reason}</small>}</span>
-      {act('download', '下载')}{o.save && act('save', '保存到项目')}
+      {act('download', tr('下载', 'Download'))}{o.save && act('save', tr('保存到项目', 'Save to project'))}
     </div>;
   };
-  return <Popover label={asset ? `导出 ${asset.name}` : '导出'} icon={<Download size={14}/>} text="导出" kind="dialog" width={380} className="tool-button export-trigger" onOpen={probe}>
+  return <Popover label={asset ? tr(`导出 ${asset.name}`, `Export ${asset.name}`) : tr('导出', 'Export')} icon={<Download size={14}/>} text={tr('导出', 'Export')} kind="dialog" width={380} className="tool-button export-trigger" onOpen={probe}>
     <div className="export-body">
       {options.slice(0, 5).map(row)}
-      {asset?.path === 'assembly.json' && <div className="export-row"><span><strong>组件与面清单 · JSON</strong><small>当前载入的组件及面编号</small></span><button className="text-button" disabled={!meshes.length} onClick={exportAssemblyTree}>导出清单</button></div>}
-      {ready?.freecad && row({id:'FCStd',label:'FreeCAD · 可编辑工作树（.FCStd）',enabled:true,save:true})}
-      {ready?.catia && row({id:'CATPart',label:ready.catiaKind==='geometry' ? 'CATIA · 几何模型（.CATPart）' : 'CATIA · 可编辑特征（.CATPart）',
-        reason:ready.catiaKind==='geometry' ? '实体或曲面，不含原始建模历史' : ready.catiaKind==='surface' ? '尝试重建放样或扫掠截面，需 CATIA 曲面设计能力' : ready.catiaKind==='history' ? '按构建记录生成可编辑的草图、拉伸和布尔运算' : '从板件或圆盘重建轮廓、拉伸与通孔，不含原始建模历史',enabled:true,save:true})}
+      {asset?.path === 'assembly.json' && <div className="export-row"><span><strong>{tr('组件与面清单 · JSON', 'Components and faces · JSON')}</strong><small>{tr('当前载入的组件及面编号', 'Loaded components and their face numbers')}</small></span><button className="text-button" disabled={!meshes.length} onClick={exportAssemblyTree}>{tr('导出清单', 'Export list')}</button></div>}
+      {ready?.freecad && row({id:'FCStd',label:tr('FreeCAD · 可编辑工作树（.FCStd）', 'FreeCAD · editable feature tree (.FCStd)'),enabled:true,save:true})}
+      {ready?.catia && row({id:'CATPart',label:ready.catiaKind==='geometry' ? tr('CATIA · 几何模型（.CATPart）', 'CATIA · geometry (.CATPart)') : tr('CATIA · 可编辑特征（.CATPart）', 'CATIA · editable features (.CATPart)'),
+        reason:ready.catiaKind==='geometry' ? tr('实体或曲面，不含原始建模历史', 'Solids or surfaces, without the original modeling history') : ready.catiaKind==='surface' ? tr('尝试重建放样或扫掠截面，需 CATIA 曲面设计能力', 'Tries to rebuild loft or sweep sections; needs CATIA surface design') : ready.catiaKind==='history' ? tr('按构建记录生成可编辑的草图、拉伸和布尔运算', 'Generates editable sketches, extrusions and booleans from the build record') : tr('从板件或圆盘重建轮廓、拉伸与通孔，不含原始建模历史', 'Rebuilds profiles, extrusions and through holes from a plate or disc, without the original modeling history'),enabled:true,save:true})}
       {ready?.catia && ready.catiaKind!=='geometry' && <div className="export-row">
-        <span><strong>CATIA · 仅几何（.CATPart）</strong><small>无建模树，重建失败时用</small></span>
-        <button className="text-button" disabled={!!busy} onClick={() => void run('CATPart','download',true)}>下载</button>
+        <span><strong>{tr('CATIA · 仅几何（.CATPart）', 'CATIA · geometry only (.CATPart)')}</strong><small>{tr('无建模树，重建失败时用', 'No feature tree; use when the rebuild fails')}</small></span>
+        <button className="text-button" disabled={!!busy} onClick={() => void run('CATPart','download',true)}>{tr('下载', 'Download')}</button>
       </div>}
-      {message && <div className={`export-message ${message.error ? 'error' : ''}`} role="status"><span>{message.text}</span>{message.href && <a href={message.href} download={message.name}>下载</a>}</div>}
+      {message && <div className={`export-message ${message.error ? 'error' : ''}`} role="status"><span>{message.text}</span>{message.href && <a href={message.href} download={message.name}>{tr('下载', 'Download')}</a>}</div>}
     </div>
   </Popover>;
 }

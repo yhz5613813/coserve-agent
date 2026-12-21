@@ -8,6 +8,7 @@ import type { Assembly } from '../shared/types.js';
 import type { History } from './history.js';
 import { HttpError, jsonRead, jsonWrite, rootOf, safePath, Store } from './storage.js';
 import { runProcess } from './process.js';
+import { tr } from '../shared/i18n.js';
 
 type XYZ = [number, number, number];
 type Anchor = { name: string; point: XYZ; direction?: XYZ; component?: string; partId?: string; revision?: string; path?: string };
@@ -20,7 +21,7 @@ export type Binding = { baseline?: number; partId: string; relations?: Plans; re
 export function switchBinding(previous: Binding | null, partId: string, expectedVersion?: number | null): Binding {
   const version = previous ? previous.relationVersion ?? 0 : null;
   if (expectedVersion !== undefined ? expectedVersion !== version : previous && previous.partId !== partId)
-    throw new HttpError(409, '修改目标或约束已变化，请重新选择');
+    throw new HttpError(409, tr('修改目标或约束已变化，请重新选择', 'The edit target or constraints have changed; select again'));
   if (!previous) return { partId };
   if (previous.partId === partId) return previous;
   const inactive = { ...previous.inactive };
@@ -41,22 +42,22 @@ const label = (s: unknown) => typeof s === 'string' && s.trim() && s.length <= 5
 export function validateRelations(plan: Relations) {
   if (!Array.isArray(plan?.anchors) || !Array.isArray(plan.offsets) || !plan.offsets.length
     || plan.anchors.length > 128 || plan.offsets.length > 128 || JSON.stringify(plan).length > 32768)
-    throw new HttpError(400, '需要具名基准与偏移约束，最多各 128 项');
+    throw new HttpError(400, tr('需要具名基准与偏移约束，最多各 128 项', 'Named datums and offset constraints are required, at most 128 of each'));
   const names = new Map<string, Anchor>();
   for (const a of plan.anchors) {
     if (!label(a?.name) || names.has(a.name) || !vector(a.point)
       || (a.component !== undefined
         ? ![a.component, a.partId, a.revision, a.path].every(label) || a.direction !== undefined
-        : !vector(a.direction) || !a.direction.some(Boolean))) throw new HttpError(400, '基准名称重复、射线无效或装配引用不完整');
+        : !vector(a.direction) || !a.direction.some(Boolean))) throw new HttpError(400, tr('基准名称重复、射线无效或装配引用不完整', 'Duplicate datum name, invalid ray, or incomplete assembly reference'));
     names.set(a.name, a);
   }
   for (const r of plan.offsets) {
     if (!names.has(r?.a) || !names.has(r.b) || r.a === r.b || !['x','y','z'].includes(r.axis)
       || !Number.isFinite(r.mm) || !Number.isFinite(r.tolerance) || r.tolerance < 0
-      || !label(r.evidence) || !label(r.toleranceSource)) throw new HttpError(400, '偏移需要两个已知基准、方向、毫米数、公差与来源');
+      || !label(r.evidence) || !label(r.toleranceSource)) throw new HttpError(400, tr('偏移需要两个已知基准、方向、毫米数、公差与来源', 'An offset needs two known datums, an axis, a distance in mm, a tolerance, and its source'));
     const axis = 'xyz'.indexOf(r.axis);
     if ([names.get(r.a), names.get(r.b)].some(anchor => anchor?.direction?.[axis] === 0))
-      throw new HttpError(400, '射线垂直于测量轴，读到的是输入位置而非表面位置：' + r.evidence);
+      throw new HttpError(400, tr('射线垂直于测量轴，读到的是输入位置而非表面位置：', 'The ray is perpendicular to the measuring axis, so it reads the input position rather than the surface: ') + r.evidence);
   }
   for (const axis of ['x','y','z']) {
     const edges = plan.offsets.filter(r => r.axis === axis);
@@ -67,7 +68,7 @@ export function validateRelations(plan: Relations) {
         for (const [a,b,d] of [[r.a,r.b,r.mm], [r.b,r.a,-r.mm]] as const) {
           const bound = upper.get(a)! + d + r.tolerance;
           if (upper.get(b)! <= bound + 1e-9) continue;
-          if (i === names.size - 1) throw new HttpError(409, axis + ' 方向约束冲突，请核对 ' + edges.map(e => e.evidence).join('、'));
+          if (i === names.size - 1) throw new HttpError(409, tr(axis + ' 方向约束冲突，请核对 ' + edges.map(e => e.evidence).join('、'), 'Conflicting constraints along ' + axis + '; check ' + edges.map(e => e.evidence).join(', ')));
           upper.set(b, bound);
           changed = true;
         }
@@ -76,7 +77,7 @@ export function validateRelations(plan: Relations) {
     }
   }
   const assembly = !!plan.anchors[0].component;
-  if (plan.anchors.some(a => !!a.component !== assembly)) throw new HttpError(400, '零件与装配基准不能混用');
+  if (plan.anchors.some(a => !!a.component !== assembly)) throw new HttpError(400, tr('零件与装配基准不能混用', 'Part and assembly datums cannot be mixed'));
   return assembly ? 'assembly' : 'step';
 }
 
@@ -103,7 +104,7 @@ async function shared(store:Store,id:string,partId:string):Promise<Shared> {
       const plan = previous?.[mode];
       if (!plan) continue;
       if (plans[mode] && JSON.stringify(plans[mode])!==JSON.stringify(plan))
-        throw new HttpError(409,'多个旧会话的约束不同，请先核对并合并');
+        throw new HttpError(409,tr('多个旧会话的约束不同，请先核对并合并', 'Earlier sessions have different constraints; review and merge them first'));
       plans[mode] = plan;
     }
   }
@@ -139,10 +140,10 @@ export async function saveRelations(store:Store,id:string,binding:Binding,relati
 async function pinnedRelations(store: Store, id: string, pin?: RelationPin) {
   const partId = (await store.project(id)).partId!;
   if (pin === undefined) return (await shared(store,id,partId)).relations;
-  if (!label(pin?.sessionId)) throw new HttpError(400, '缺少约束会话');
+  if (!label(pin?.sessionId)) throw new HttpError(400, tr('缺少约束会话', 'Constraint session is missing'));
   const binding = await activeBinding(store,id,pin.sessionId);
   if (!binding || binding.partId !== partId || binding.relationVersion !== pin.version)
-    throw new HttpError(409, '零件或约束已更新，请重新读取');
+    throw new HttpError(409, tr('零件或约束已更新，请重新读取', 'The part or constraints were updated; reload them'));
   return binding.relations;
 }
 
@@ -150,7 +151,7 @@ function verify(plan: Relations, points: Map<string, Vector3>) {
   return plan.offsets.map(r => {
     const actual = points.get(r.b)![r.axis] - points.get(r.a)![r.axis];
     if (offsetStatus(actual, r.mm, r.tolerance) !== 'pass')
-      throw new HttpError(409, `${r.a} → ${r.b} 沿 ${r.axis} 实测 ${actual} mm，要求 ${r.mm} ± ${r.tolerance} mm（${r.evidence}）`);
+      throw new HttpError(409, tr(`${r.a} → ${r.b} 沿 ${r.axis} 实测 ${actual} mm，要求 ${r.mm} ± ${r.tolerance} mm（${r.evidence}）`, `${r.a} → ${r.b} along ${r.axis} measures ${actual} mm; required ${r.mm} ± ${r.tolerance} mm (${r.evidence})`));
     return { ...r, actual };
   });
 }
@@ -165,17 +166,17 @@ export async function checkAssembly(history: History, id: string, assembly: Asse
   for (const a of plan.anchors) {
     const c = assembly.components.find(c => c.id === a.component);
     const part = parts.find(p => p.partId === a.partId);
-    if (!c || !part || c.part !== part.slug || c.path !== a.path) throw new HttpError(409, '装配引用已变化：' + a.name);
-    if (c.revision && (c.partId !== a.partId || c.revision !== a.revision)) throw new HttpError(409, '装配零件修订已变化：' + a.name);
+    if (!c || !part || c.part !== part.slug || c.path !== a.path) throw new HttpError(409, tr('装配引用已变化：', 'Assembly reference has changed: ') + a.name);
+    if (c.revision && (c.partId !== a.partId || c.revision !== a.revision)) throw new HttpError(409, tr('装配零件修订已变化：', 'Assembly part version has changed: ') + a.name);
     const key = JSON.stringify([part.id, a.revision, c.path, c.revision]);
     if (!verified.has(key)) {
       const releases = await history.publications(part.id);
       const current = c.revision ? releases.find(r => r.id === c.revision) : releases[0];
-      if (!current || current.id !== a.revision || !current.formats.includes(c.path)) throw new HttpError(409, '装配零件修订已变化：' + a.name);
+      if (!current || current.id !== a.revision || !current.formats.includes(c.path)) throw new HttpError(409, tr('装配零件修订已变化：', 'Assembly part version has changed: ') + a.name);
       const saved = await history.file(part.id, current.id, c.path);
       if (!c.revision) {
         const disk = await fs.readFile(await safePath(store.workspace(part.id), c.path));
-        if (!saved.equals(disk)) throw new HttpError(409, '装配模型在发布后已变化：' + a.name);
+        if (!saved.equals(disk)) throw new HttpError(409, tr('装配模型在发布后已变化：', 'Assembly model changed after publishing: ') + a.name);
       }
       verified.add(key);
     }
@@ -189,9 +190,9 @@ export async function checkStep(store: Store, id: string, outputs: Map<string, B
   const plan = (await pinnedRelations(store, id, pin))?.step;
   if (!plan) return;
   const step = [...outputs].find(([name]) => /\.ste?p$/i.test(name));
-  if (!step) throw new HttpError(409, '当前关系需要 STEP 回读，未生成 STEP');
+  if (!step) throw new HttpError(409, tr('当前关系需要 STEP 回读，未生成 STEP', 'The current relations need a STEP readback, but no STEP was generated'));
   const runtime = await jsonRead<{ python?: string }>(path.join(store.root, 'parametric-runtime.json'), {});
-  if (!runtime.python || !path.isAbsolute(runtime.python)) throw new HttpError(422, '关系复测需要参数化 Python 环境');
+  if (!runtime.python || !path.isAbsolute(runtime.python)) throw new HttpError(422, tr('关系复测需要参数化 Python 环境', 'Re-measuring relations needs the parametric Python environment'));
   const dir = await fs.mkdtemp(path.join(store.projectRoot(id), 'relation-'));
   try {
     await fs.writeFile(path.join(dir, 'candidate.step'), step[1]);
@@ -200,11 +201,11 @@ export async function checkStep(store: Store, id: string, outputs: Map<string, B
     let log = '';
     const result = await runProcess(runtime.python, ['-u', script, 'candidate.step', '--output', '.', '--anchors', 'anchors.json'],
       { cwd: dir, timeout: 120000, output: text => { log = (log + text).slice(-1500); } });
-    if (result.code !== 0 || result.timedOut) throw new HttpError(409, 'STEP 基准复测失败：' + log);
+    if (result.code !== 0 || result.timedOut) throw new HttpError(409, tr('STEP 基准复测失败：', 'STEP datum re-measurement failed: ') + log);
     const hits = await jsonRead<XYZ[]>(path.join(dir, 'anchors-out.json'), []);
     const points = new Map<string, Vector3>();
     plan.anchors.forEach((a,i) => {
-      if (!vector(hits[i])) throw new HttpError(409, '未定位到基准：' + a.name);
+      if (!vector(hits[i])) throw new HttpError(409, tr('未定位到基准：', 'Datum not found: ') + a.name);
       points.set(a.name, new Vector3(...hits[i]));
     });
     return { anchors: plan.anchors, offsets: verify(plan, points) };

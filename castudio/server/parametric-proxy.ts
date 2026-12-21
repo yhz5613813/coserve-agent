@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Express } from 'express';
 import { projectIdPattern } from './storage.js';
+import { tr } from '../shared/i18n.js';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const hostname = (host: string | undefined) => (host ?? '').replace(/:\d+$/, '').toLowerCase();
@@ -26,9 +27,9 @@ const allowed = (req: IncomingMessage) => LOOPBACK.has(hostname(req.headers.host
  */
 export function mountParametricProxy(app: Express, workerPort: (id: string) => number | null) {
   app.use('/pm/:id', (req, res, next) => {
-    if (!allowed(req)) { res.status(403).send('仅允许本机同源访问'); return; }
+    if (!allowed(req)) { res.status(403).send(tr('仅允许本机同源访问', 'Only same-origin local access is allowed')); return; }
     const port = workerPort(String(req.params.id));
-    if (!port) { res.status(502).send('参数化编辑器尚未就绪'); return; }
+    if (!port) { res.status(502).send(tr('参数化编辑器尚未就绪', 'The parametric editor is not ready yet')); return; }
     const upstream = http.request({
       host: '127.0.0.1', port, path: req.url || '/', method: req.method,
       headers: { ...req.headers, host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` },

@@ -649,6 +649,12 @@
     radial-gradient(circle, var(--hero-dot) 0.9px, transparent 1.3px) 50% 50% / 32px 32px;
 }
 
+/* A frame layer that paints its own dot field marks its canvas `data-hero-field`; the scroll body's background
+   would paint over that negative-z-index canvas, so it steps aside. */
+.root[data-phase='hero']:has([data-hero-field]) .scrollBody {
+  background: none;
+}
+
 /* Hero: the composer sits inside the session scroll body; center there so
    the tree seat matches active (sticky footer) without a Root remount. */
 .root[data-phase='hero'] .scrollBody,

@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import type { History } from './history.js';
 import { HttpError } from './storage.js';
 import type { CadInspectionJob } from '../shared/cad-inspections.js';
+import { canonicalRow } from '../shared/constraint-rows.js';
 
 type Check = { title: string; actual: string; status: 'pass' | 'fail' | 'unknown' };
 function measure(workerData: object): Promise<Check[]> {
@@ -36,7 +37,7 @@ export async function reviewPublication(history: History, project: string, reque
       const pin = current.inspection?.sha256 === sha256 ? current.inspection : undefined;
       const inspection = pin && await inspect(pin.run).catch(() => undefined);
       const old = prior?.formats.filter(path => /\.st(?:ep|p)$/i.test(path));
-      const previous = old?.length === 1 && numeric.some(row => row.includes('不变'))
+      const previous = old?.length === 1 && numeric.some(row => canonicalRow(row).includes('不变'))
         ? await history.file(project, prior.id, old[0]).catch(() => undefined) : undefined;
       checks = await measure({ bytes, rows: numeric, pin, inspection, previous });
     } catch (error) {

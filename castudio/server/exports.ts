@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { Express, NextFunction, Request, Response } from 'express';
 import express from 'express';
 import type { Events } from './events.js';
+import { tr } from '../shared/i18n.js';
 import type { History } from './history.js';
 import { HttpError, jsonRead, safePath, type Store } from './storage.js';
 import { nativeExport, nativeStatus } from './native-export.js';
@@ -38,7 +39,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     const {id} = req.params;
     await store.project(id);
     const source = String(req.query.path || '');
-    if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400,'请选择 STEP 源文件');
+    if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400,tr('请选择 STEP 源文件', 'Choose a STEP source file'));
     await safePath(store.workspace(id),source);
     res.json(await nativeStatus(store.workspace(id),source,await archiveFor(id,source),await python()));
   });
@@ -46,7 +47,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     const {id} = req.params;
     const {path:source,format} = req.body ?? {};
     if (typeof source !== 'string' || !/\.(step|stp)$/i.test(source) || !['FCStd','CATPart'].includes(format))
-      throw new HttpError(400,'请选择 STEP 源文件和有效的工作树格式');
+      throw new HttpError(400,tr('请选择 STEP 源文件和有效的工作树格式', 'Choose a STEP source file and a valid feature tree format'));
     await store.project(id);
     const name = path.parse(source).name+'.'+format;
     const relative = 'exports/'+format+'/'+Date.now()+'/'+name;
@@ -65,13 +66,13 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     res.status(201).json({path:relative,name});
   });
   const body = express.raw({ type: 'application/octet-stream', limit });
-  const tooLarge = (error: Error & { type?: string }, _req: Request, _res: Response, next: NextFunction) => next(error.type === 'entity.too.large' ? new HttpError(413, `导出文件不能超过 ${Math.round(limit / 1024 / 1024)} MB`) : error);
+  const tooLarge = (error: Error & { type?: string }, _req: Request, _res: Response, next: NextFunction) => next(error.type === 'entity.too.large' ? new HttpError(413, tr(`导出文件不能超过 ${Math.round(limit / 1024 / 1024)} MB`, `Export file cannot exceed ${Math.round(limit / 1024 / 1024)} MB`)) : error);
   app.post('/api/projects/:id/exports', body, tooLarge, async (req: Request, res: Response) => {
     const id = String(req.params.id), format = String(req.query.format);
-    if (!(exportFormats as readonly string[]).includes(format)) throw new HttpError(400, '不支持这个导出格式');
+    if (!(exportFormats as readonly string[]).includes(format)) throw new HttpError(400, tr('不支持这个导出格式', 'This export format is not supported'));
     const bytes = req.body;
-    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new HttpError(400, '需要导出文件内容（application/octet-stream）');
-    if (signatures[format] && !signatures[format](bytes)) throw new HttpError(400, `文件内容不是有效的 ${format.toUpperCase()}`);
+    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new HttpError(400, tr('需要导出文件内容（application/octet-stream）', 'Export file content is required (application/octet-stream)'));
+    if (signatures[format] && !signatures[format](bytes)) throw new HttpError(400, tr(`文件内容不是有效的 ${format.toUpperCase()}`, `File content is not a valid ${format.toUpperCase()}`));
     const stem = path.basename(String(req.query.name || '')).replace(new RegExp(`\\.${format}$`, 'i'), '').replace(/[^\p{L}\p{N}._ -]/gu, '_').replace(/^[. ]+/, '').slice(0, 100) || 'model';
     const name = `${stem}.${format}`, relative = `exports/${format}/${new Date().toISOString().replace(/[-:.]/g, '')}/${name}`;
     await store.project(id);

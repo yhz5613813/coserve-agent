@@ -3,6 +3,7 @@ import { Box3 } from 'three';
 import { CadRenderer, type ViewOptions } from '../scene/renderer';
 import { loadModel } from '../scene/loaders';
 import { StageCard, StageContext } from './Stage';
+import { tr } from '../../shared/i18n';
 
 type Props = {
   project: string; run: string; names: string[]; published: boolean; finish: () => void;
@@ -80,10 +81,10 @@ export function FeatureReplay({ project, run, names, options, appearance, publis
   }, [appearance.background, appearance.dark, options]);
   return <>
     <div ref={host} className="feature-replay" style={{ visibility: index < 0 && !first ? 'hidden' : 'visible' }}/>
-    <StageCard title={reached.published ? '特征回放' : '候选件回放'} badge={`${index + 1} / ${names.length}`} tone="info"
-      aside={<button className="text-button" onClick={leave}>跳过</button>}>
-      <div className="feature-name">{names[index] ?? '正在载入'}</div>
-      <progress aria-label="特征回放进度" max={names.length} value={index + 1}/>
+    <StageCard title={reached.published ? tr('特征回放', 'Feature replay') : tr('候选件回放', 'Candidate replay')} badge={`${index + 1} / ${names.length}`} tone="info"
+      aside={<button className="text-button" onClick={leave}>{tr('跳过', 'Skip')}</button>}>
+      <div className="feature-name">{names[index] ?? tr('正在载入', 'Loading')}</div>
+      <progress aria-label={tr('特征回放进度', 'Feature replay progress')} max={names.length} value={index + 1}/>
     </StageCard>
   </>;
 }

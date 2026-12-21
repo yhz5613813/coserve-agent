@@ -7,8 +7,16 @@ import type { MarkdownFileMentions, MarkdownPathImages } from '@deepseek-ai/dsh-
 import type { ChatNodeOwnerProps, ChatViewSlotProps, UseDisclosure, UsePresentation, UseGroupAction } from '../contract/slots.ts'
 import type { AssistantBlock } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
+import { localizeConstraintMarkers } from './constraint-markers.ts'
 import { ReasoningRow } from './ReasoningRow.tsx'
 import css from './AssistantMarkdown.module.css'
+
+// A trailing constraint proposal, optionally followed by a courtesy confirmation request.
+const proposalPattern = new RegExp(
+  String.raw`(?:^|\n)### 待确认约束\s*\n((?:[-*] [^\n]+\n?)+)`
+  + String.raw`(?:\n*请确认(?:以上|上述)(?:建模)?约束(?:[；，,。]\s*确认后我?(?:再|将)?(?:按(?:该|以上|上述)约束)?(?:开始)?建模(?:并发布)?)?[。！!]?`
+  + String.raw`|\n*Please confirm (?:the )?(?:above|these|this|listed) (?:modeling )?(?:constraints|items|list)(?: above)?[.!]?)?$`,
+)
 
 /**
  * Standalone fallback for image destinations (query/fragment suffixes are ignored).
@@ -83,13 +91,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     switch (block.kind) {
       case 'text': {
         // Keep the original proposal available without repeating the editable review sheet.
-        const proposal = !streaming && /(?:^|\n)### 待确认约束\s*\n((?:[-*] [^\n]+\n?)+)(?:\n*请确认(?:以上|上述)(?:建模)?约束(?:[；，,。]\s*确认后我?(?:再|将)?(?:按(?:该|以上|上述)约束)?(?:开始)?建模(?:并发布)?)?[。！!]?)?$/.exec(block.text.trimEnd())
+        const proposal = !streaming && proposalPattern.exec(block.text.trimEnd())
         // While the opening bold lead is still arriving, show its words without raw delimiters.
         const pendingLead = streaming && i === last && /^\*\*([^*\n]*)\*?$/.exec(block.text)
         rendered.push(
           <MarkdownText
             key={i}
-            text={proposal ? block.text.slice(0, proposal.index) : pendingLead ? pendingLead[1]! : block.text}
+            text={localizeConstraintMarkers(
+              proposal ? block.text.slice(0, proposal.index) : pendingLead ? pendingLead[1] as string : block.text, t,
+            )}
             streaming={streaming}
             labels={labels}
             fileMentions={mentions}
@@ -99,8 +109,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         )
         if (proposal) rendered.push(
           <details key={'constraints-' + i} className={css.proposal}>
-            <summary>建模建议 · {proposal[1]!.trim().split('\n').length} 项约束</summary>
-            <MarkdownText text={proposal[1]!} labels={labels} streaming={false} />
+            <summary>{t('message.constraintProposal', { count: (proposal[1] as string).trim().split('\n').length })}</summary>
+            <MarkdownText text={localizeConstraintMarkers(proposal[1] as string, t)} labels={labels} streaming={false} />
           </details>,
         )
         break

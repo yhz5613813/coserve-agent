@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { safePath, HttpError } from './storage.js';
+import { tr } from '../shared/i18n.js';
 
 const run = promisify(execFile);
 const resources = fileURLToPath(new URL('../resources/parametric/', import.meta.url));
@@ -188,31 +189,31 @@ export async function nativeStatus(root:string, source:string, archive?:string, 
 
 export async function nativeExport(root:string, source:string, format:'FCStd'|'CATPart', archive?:string, python?:string, expectedKind?:string) {
   const file = await safePath(root,source);
-  if ((await fs.stat(file)).size > 128*1024*1024) throw new HttpError(413,'STEP 文件超过 128 MB');
+  if ((await fs.stat(file)).size > 128*1024*1024) throw new HttpError(413,tr('STEP 文件超过 128 MB', 'STEP file exceeds 128 MB'));
   const bytes = await fs.readFile(file);
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'coserve-native-'));
   const options = {cwd, windowsHide:true, timeout:120000, maxBuffer:4*1024*1024};
   try {
     if (format==='FCStd') {
       const exe = await freecad().catch(()=>undefined);
-      if (!exe) throw new HttpError(409,'未找到本机 FreeCADCmd');
+      if (!exe) throw new HttpError(409,tr('未找到本机 FreeCADCmd', 'FreeCADCmd was not found on this computer'));
       await fs.writeFile(path.join(cwd,'input.step'),bytes);
       const nodes = validateTree(await historyRecord(root,source,bytes,archive));
       if (nodes) await fs.writeFile(path.join(cwd,'tree.json'),JSON.stringify(nodes));
       await run(exe,[path.join(resources,'freecad_tree.py')],options);
-      if (await fs.stat(path.join(cwd,'unsupported')).catch(()=>null)) throw new HttpError(422,'无法等效重建此模型。支持带构建记录的长方体、圆柱和布尔运算，以及板件、圆盘、轴向通孔和三圆截面放样，请改用 STEP。');
+      if (await fs.stat(path.join(cwd,'unsupported')).catch(()=>null)) throw new HttpError(422,tr('无法等效重建此模型。支持带构建记录的长方体、圆柱和布尔运算，以及板件、圆盘、轴向通孔和三圆截面放样，请改用 STEP。', 'This model cannot be rebuilt equivalently. Supported: boxes, cylinders and Boolean operations with a build record, plus plates, discs, axial through holes and three-section lofts. Use STEP instead.'));
     } else {
-      if (!await activeCatia().catch(()=>false)) throw new HttpError(409,'CATIA 不可用');
+      if (!await activeCatia().catch(()=>false)) throw new HttpError(409,tr('CATIA 不可用', 'CATIA is not available'));
       const plate = await catiaSpec(root,source,bytes,archive,python,cwd,expectedKind==='geometry');
-      if (!plate) throw new HttpError(422,'请选择包含有效实体或曲面的 STEP 模型');
+      if (!plate) throw new HttpError(422,tr('请选择包含有效实体或曲面的 STEP 模型', 'Choose a STEP model that contains a valid solid or surface'));
       if ((expectedKind || plate.kind==='geometry') && expectedKind!==plate.kind)
-        throw new HttpError(409,'可用的 CATIA 导出类型已变化，请重新打开导出菜单');
+        throw new HttpError(409,tr('可用的 CATIA 导出类型已变化，请重新打开导出菜单', 'The available CATIA export type has changed; reopen the export menu'));
       const partName = path.parse(source).name.replace(/[^\p{L}\p{N}_ -]/gu, '_').slice(0,80);
       await fs.writeFile(path.join(cwd,'plate.json'),JSON.stringify({...plate,partName}));
       await run(powershell,[...catia,'-ExportPlate'],options);
       if (['geometry','history','surface'].includes(plate.kind)) {
         await run(python!,['-I',path.join(resources,'catia_spec.py'),'--verify',...(plate.kind==='history'?['--history']:[])],options)
-          .catch(()=>{ throw new HttpError(422,'CATIA 回读未通过几何校验，请导出原始 STEP'); });
+          .catch(()=>{ throw new HttpError(422,tr('CATIA 回读未通过几何校验，请导出原始 STEP', 'CATIA readback failed the geometry check; export the original STEP')); });
       }
     }
     const output = await fs.readFile(path.join(cwd,'model.'+format));
@@ -220,7 +221,7 @@ export async function nativeExport(root:string, source:string, format:'FCStd'|'C
     return output;
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    throw new HttpError(502,format+' 工作树生成失败，请检查本机 CAD 能力和源几何');
+    throw new HttpError(502,tr(format+' 工作树生成失败，请检查本机 CAD 能力和源几何', format+' feature tree generation failed; check the local CAD tools and the source geometry'));
   } finally {
     await fs.rm(cwd,{recursive:true,force:true});
   }

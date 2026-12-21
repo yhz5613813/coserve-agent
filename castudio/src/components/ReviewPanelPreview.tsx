@@ -5,6 +5,7 @@ import type { PreviewIdentity } from '../scene/review-selection';
 import { faceOptions } from './CadInspectionPanelPreview';
 import { sameTarget } from './face-feedback';
 import { Viewport, type ViewportHandle } from './Viewport';
+import { tr } from '../../shared/i18n';
 
 const priority = { important: '#da5141', normal: '#e89a23', resolved: '#15956c' };
 const category = (n: ReviewNote) => n.status === 'resolved' ? 'resolved' : n.priority;
@@ -28,8 +29,8 @@ export function ReviewPreview({ project, file, notes, target, choose }: {
       return <button key={kind} disabled={!rows.length} aria-pressed={index >= 0} onClick={() => {
         const next = targets[(index + 1) % targets.length];
         if (view.current?.locateReview(next).meshId) view.current.engine()?.focusFaces([{ mesh: Number(next.meshKey.slice(5)), face: next.faceIndex! }]);
-      }}><i style={{ background: priority[kind] }}/>{{ important: '重要', normal: '待处理', resolved: '已解决' }[kind]} {rows.length}</button>;
-    })}<button onClick={() => { view.current?.select(null); choose(null); }}>清除选择</button></div>
-    <small>点状态定位，点模型切换</small>
+      }}><i style={{ background: priority[kind] }}/>{{ important: tr('重要', 'Important'), normal: tr('待处理', 'Open'), resolved: tr('已解决', 'Resolved') }[kind]} {rows.length}</button>;
+    })}<button onClick={() => { view.current?.select(null); choose(null); }}>{tr('清除选择', 'Clear selection')}</button></div>
+    <small>{tr('点状态定位，点模型切换', 'Click a status to locate; click the model to switch')}</small>
   </>;
 }
