@@ -25,6 +25,9 @@
     },
     {
       "path": "../castudio-context"
+    },
+    {
+      "path": "../../settings/settings"
     }
   ]
 }

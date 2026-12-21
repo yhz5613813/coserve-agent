@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-user-questions'
+import type {} from '@deepseek-ai/dsh-settings'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
@@ -545,14 +546,14 @@ function projectState(state: CAStudioViewportState): ProjectedState {
     (mesh): mesh is CAStudioViewportMesh & { id: string; name: string } =>
       typeof mesh.id === 'string' && typeof mesh.name === 'string',
   )
-  const hidden = meshes.filter(mesh => mesh.visible === false).length
+  const hidden = meshes.filter(mesh => ! mesh.visible).length
   const face = [describeCadFace(state.selection?.cadFace), describeRegion(state.selection?.regionContext)].filter(Boolean).join(' · ')
   const selection = state.selection
   const options = state.options
   const camera = state.camera
   const model: ProjectedModel = {
     path: typeof state.model.path === 'string' ? state.model.path : null,
-    demo: state.model.demo === true,
+    demo:  state.model.demo,
     status: state.model.status,
     ...(typeof state.model.error === 'string' ? { error: state.model.error } : {}),
   }
@@ -562,7 +563,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
     parts: meshes.slice(0, MAX_PART_ROWS).map(mesh => ({
       id: mesh.id,
       name: mesh.name,
-      visible: mesh.visible === true,
+      visible:  mesh.visible,
     })),
     totalParts: state.meshes.length,
     hiddenParts: hidden,
@@ -574,9 +575,9 @@ function projectState(state: CAStudioViewportState): ProjectedState {
         ...(face ? { face } : {}),
       },
     options: {
-      edges: options.edges === true,
-      grid: options.grid === true,
-      ortho: options.ortho === true,
+      edges:  options.edges,
+      grid:  options.grid,
+      ortho:  options.ortho,
       section: typeof options.section === 'number' ? options.section : 100,
       explode: typeof options.explode === 'number' ? options.explode : 0,
       mode: options.mode === 'face' ? 'face' : 'component',
@@ -773,7 +774,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       if (args.reference !== undefined) throw new Error('References are read only. Use action reference.')
       if (args.action === 'create') {
-        if (!session || !exec.agent || !scope?.project || !scope.canCreate || scope.target || (scope.reviewing && !scope.creationAnalysisId))
+        if (!session || !exec.agent || !scope?.project || !scope.canCreate || scope.target
+          || (scope.reviewing && !scope.creationAnalysisId))
           throw new Error('Cannot create here. Keep the current target and respect read-only mode.')
         const label = args.name?.trim()
         if (!label || label.length > 60 || /[\p{Cc}\p{Cf}<>]/u.test(label)) throw new Error('Provide a short plain part name.')
@@ -781,12 +783,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         if (!questions) throw new Error('No confirmation UI. Ask the user to create a part in the CAD workbench.')
         // Reserve the prompt synchronously. Parallel calls and retries must not prompt twice.
         scope.canCreate = false
-        const approve = '创建并继续'
+        // The card follows the interface language the user picked (Settings > General); the result stays Chinese for the model.
+        const locale = ctx.get('settings')?.describe().find(item => item.ns === 'locale')?.value
+        const preference = typeof locale === 'object' && locale !== null && 'preference' in locale ? locale.preference : undefined
+        const english = typeof preference === 'string' && !/^zh/i.test(preference)
+        const approve = english ? 'Create and continue' : '创建并继续'
         const result = await questions.ask({
           agent: exec.agent, signal: exec.signal,
-          questions: [{ id: 'cad-create', header: '新建零件',
-            question: '新建「' + label + '」作为本次建模目标？已有零件保持不变。',
-            options: [{ label: approve }, { label: '保持只读' }],
+          questions: [{ id: 'cad-create', header: english ? 'New part' : '新建零件',
+            question: english
+              ? 'Create "' + label + '" as the modeling target? Existing parts stay unchanged.'
+              : '新建「' + label + '」作为本次建模目标？已有零件保持不变。',
+            options: [{ label: approve }, { label: english ? 'Keep read-only' : '保持只读' }],
           }],
         })
         const answer = result.answers.find(item => item.id === 'cad-create')
@@ -829,7 +837,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const baseline = { partId: target.partId, baseRevision: target.revision }
       const version = 'relationVersion' in live ? live.relationVersion : undefined
       const plans = (live as { relations?: Record<string,{ offsets: unknown[]; anchors: unknown[] }> }).relations
-      const withdrawn = (item:unknown) => scope.withdrawn?.includes((item as {toleranceSource:string}).toleranceSource)
+      const withdrawn = (item:unknown) => scope.withdrawn?.includes((item as { toleranceSource:string }).toleranceSource)
       const publishMode = ['publish','publish_parametric'].includes(args.action) ? 'step'
         : ['save_assembly','restore_assembly'].includes(args.action) ? 'assembly' : undefined
       if (publishMode && plans?.[publishMode]?.offsets.some(withdrawn))
@@ -864,10 +872,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               throw new Error('只能移除已在当前零件确认撤销的偏移，请先核对清单。')
             if (removed.length && !plan.changeReason) plan.changeReason = '已确认清单移除或替换对应要求'
             if (prior && prior.anchors.some(a => !plan.anchors.some((b: unknown) => isDeepStrictEqual(a,b))
-              && plan.offsets.some((r: {a:string;b:string}) => [r.a,r.b].includes((a as {name:string}).name))))
+              && plan.offsets.some((r: { a:string;b:string }) => [r.a,r.b].includes((a as { name:string }).name))))
               throw new Error('请保留仍在使用的基准。')
             plan.offsets = plan.offsets.map((entry: Record<string, unknown>) =>
-              previous.some(old => isDeepStrictEqual(old,entry)) ? entry : confirmedCheck(entry, scope.confirmed!, true))
+              previous.some(old => isDeepStrictEqual(old,entry)) ? entry : confirmedCheck(entry, scope.confirmed ?? [], true))
           }
           route = 'relations'
           body = {
