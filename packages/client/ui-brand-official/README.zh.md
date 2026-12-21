@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## CoServe AI 品牌适配
 
-本地 fork 在每个构建 profile 中使用公司原有图形填充侧栏和首页的品牌插槽。紧凑标志显示字标中的 C，不挂载鲸鱼动画。`conversation.hero.frame` 层改为绘制点阵（[`src/client/hero-field/`](src/client/hero-field/)）：光标停留、急停或在空白处按下时，从该点泛起圆形水波；只在波纹运动时逐帧绘制，减少动态效果偏好下只显示静态点阵，并通过 Canvas 的 `data-hero-field` 标记让滚动区去掉 CSS 点阵背景。
+本地 fork 在每个构建 profile 中使用公司原有图形填充侧栏和首页的品牌插槽。紧凑标志显示字标中的 C，不挂载鲸鱼动画。`conversation.hero.frame` 层改为绘制点阵（[`src/client/hero-field/`](src/client/hero-field/)）：光标停留、急停或在空白处按下时，从该点泛起圆形水波，输入区和其他控件上方不起波纹；Canvas 只在空白首页存在，进入对话后没有水波；只在波纹运动时逐帧绘制，减少动态效果偏好下只显示静态点阵，并通过 Canvas 的 `data-hero-field` 标记让滚动区去掉 CSS 点阵背景。
 
 ## 概述
 

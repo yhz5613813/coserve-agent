@@ -35,7 +35,8 @@ const REST_DWELL = 90 // ms the cursor must rest
 const REST_SLOP = 4 // px of hand jitter that still counts as resting
 const REST_MOVE = 14 // px the cursor must be from the last ripple's spot
 const REST_INTERVAL = 320 // ms at least after the previous ripple
-const CONTROLS = 'button, a, input, textarea, select, label, [contenteditable], [role="button"], [role="dialog"], [role="menu"], [role="listbox"], [data-composer-card]'
+// The composer seat (workspace row, input box, suggestions) and other controls are dry: no ripple starts over them.
+const CONTROLS = 'button, a, input, textarea, select, label, [contenteditable], [role="button"], [role="dialog"], [role="menu"], [role="listbox"], [data-composer-card], [data-composer-seat]'
 const CLICK_INTERVAL = 120
 const CLICK_GAIN = 1.25
 const CLICK_LIFE = 5000
@@ -99,7 +100,8 @@ interface Ripple {
 
 /**
  * Bind the field to a noninteractive canvas that covers the home. A ripple starts under the cursor when it comes to
- * rest, brakes sharply, or a button is pressed inside the canvas rectangle; the frame loop runs only while something
+ * rest, brakes sharply, or a button is pressed inside the canvas rectangle, except over the composer seat and other
+ * controls; the frame loop runs only while something
  * moves and stops when the field settles or the page is hidden. Reduced motion keeps the static dots. Missing Canvas
  * support returns a no-op handle.
  * @param canvas - presentation-owned output; its CSS `color` is the dot color.
@@ -425,6 +427,10 @@ export function attachHeroField(canvas: HTMLCanvasElement): HeroFieldHandle {
   // Pointer events record positions, measure speed, and arm the rest timer; layout is read once per frame in paint.
   function onMove(event: PointerEvent): void {
     if (reduced.matches) return
+    if (event.target instanceof Element && event.target.closest(CONTROLS) !== null) {
+      onLeave()
+      return
+    }
     const elapsed = event.timeStamp - movedAt
     const travelled = Math.hypot(event.clientX - clientX, event.clientY - clientY)
     const tracked = hasPointer
