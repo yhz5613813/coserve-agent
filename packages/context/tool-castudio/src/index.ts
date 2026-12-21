@@ -546,14 +546,14 @@ function projectState(state: CAStudioViewportState): ProjectedState {
     (mesh): mesh is CAStudioViewportMesh & { id: string; name: string } =>
       typeof mesh.id === 'string' && typeof mesh.name === 'string',
   )
-  const hidden = meshes.filter(mesh => ! mesh.visible).length
+  const hidden = meshes.filter(mesh => mesh.visible === false).length
   const face = [describeCadFace(state.selection?.cadFace), describeRegion(state.selection?.regionContext)].filter(Boolean).join(' · ')
   const selection = state.selection
   const options = state.options
   const camera = state.camera
   const model: ProjectedModel = {
     path: typeof state.model.path === 'string' ? state.model.path : null,
-    demo:  state.model.demo,
+    demo: state.model.demo === true,
     status: state.model.status,
     ...(typeof state.model.error === 'string' ? { error: state.model.error } : {}),
   }
@@ -563,7 +563,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
     parts: meshes.slice(0, MAX_PART_ROWS).map(mesh => ({
       id: mesh.id,
       name: mesh.name,
-      visible:  mesh.visible,
+      visible: mesh.visible === true,
     })),
     totalParts: state.meshes.length,
     hiddenParts: hidden,
@@ -575,9 +575,9 @@ function projectState(state: CAStudioViewportState): ProjectedState {
         ...(face ? { face } : {}),
       },
     options: {
-      edges:  options.edges,
-      grid:  options.grid,
-      ortho:  options.ortho,
+      edges: options.edges === true,
+      grid: options.grid === true,
+      ortho: options.ortho === true,
       section: typeof options.section === 'number' ? options.section : 100,
       explode: typeof options.explode === 'number' ? options.explode : 0,
       mode: options.mode === 'face' ? 'face' : 'component',
