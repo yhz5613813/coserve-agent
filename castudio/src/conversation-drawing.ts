@@ -12,6 +12,7 @@ import { projections } from './scene/reference-projections';
 import { loadModel } from './scene/loaders';
 import { CadRenderer, type Stance } from './scene/renderer';
 import { solidField, type SolidSurface } from './scene/solid-field';
+import { tr } from '../shared/i18n';
 
 type Publication = { id: string; requestId: string; primarySource: string; formats: string[]; inspection?: InspectionPin };
 type Loose = Drawing['loose'][number];
@@ -33,7 +34,7 @@ class DrawingRoom {
   }
   private async load(view: CadRenderer, url: string, name: string) {
     const response = await fetch(url);
-    if (!response.ok) throw new Error('模型文件读取失败');
+    if (!response.ok) throw new Error(tr('模型文件读取失败', 'Failed to read the model file'));
     view.setModel(await loadModel(name, await response.arrayBuffer()));
     view.fit(closer);
   }
@@ -44,7 +45,7 @@ class DrawingRoom {
       const found = await find(part);
       if (found !== undefined) return { part, found };
     }
-    throw new Error('这次结果的零件或记录已不在项目中');
+    throw new Error(tr('这次结果的零件或记录已不在项目中', 'The part or record for this result is no longer in the project'));
   }
 
   async draw(project: string, source: DrawingSource, dark: boolean): Promise<Drawing> {
@@ -60,7 +61,7 @@ class DrawingRoom {
     const at = list.findIndex(p => p.requestId === requestId), first = list.findIndex(p => p.requestId === since);
     const current = list[at], previous = list[Math.max(at, first) + 1];
     const path = modelFile(current.formats), old = previous && modelFile(previous.formats);
-    if (!path) throw new Error('这次发布没有可预览的模型');
+    if (!path) throw new Error(tr('这次发布没有可预览的模型', 'This publication has no model to preview'));
     const file = (revision: string, name: string) => `api/projects/${encodeURIComponent(part.id)}/history/${revision}/file?path=${encodeURIComponent(name)}`;
     const text = async (row: Publication) => { const response = await fetch(file(row.id, row.primarySource)); return response.ok ? response.text() : ''; };
     const after = this.view(0, old ? halfSize : wideSize, dark);
@@ -122,7 +123,7 @@ class DrawingRoom {
   private async check(project: string, run: string, dark: boolean): Promise<Drawing> {
     const { part, found: job } = await this.owner(project, row => request<CadInspectionJob>(`api/projects/${encodeURIComponent(row.id)}/cad-inspections/${run}`).catch(() => undefined));
     const features = job.result?.features;
-    if (!features) throw new Error(job.error || '检查尚未给出结果');
+    if (!features) throw new Error(job.error || tr('检查尚未给出结果', 'The check has no result yet'));
     const view = this.view(0, wideSize, dark);
     await this.load(view, `api/projects/${encodeURIComponent(part.id)}/file?path=${encodeURIComponent(job.outputPath + '/source.step')}`, 'source.step');
     const faces = readFaces(view.faceMeshes() ?? []), drawing: Drawing = {
@@ -146,10 +147,10 @@ class DrawingRoom {
 
   private async structural(project: string, run: string, dark: boolean): Promise<Drawing> {
     const { part, found: job } = await this.owner(project, row => request<StructuralRecord>(`api/projects/${encodeURIComponent(row.id)}/structural/${run}`).catch(() => undefined));
-    if (job.state !== 'succeeded') throw new Error(job.error || '计算尚未完成');
+    if (job.state !== 'succeeded') throw new Error(job.error || tr('计算尚未完成', 'The analysis has not finished'));
     const surface = await request<SolidSurface>(`api/projects/${encodeURIComponent(part.id)}/structural/${run}/file?path=static/display.json`);
     const stress = surface.fields?.stress;
-    if (!stress) throw new Error('计算结果没有应力场');
+    if (!stress) throw new Error(tr('计算结果没有应力场', 'The analysis result has no stress field'));
     const view = this.view(0, wideSize, dark), peak = stress.reduce((best, v, i) => Math.abs(v) > Math.abs(stress[best]) ? i : best, 0);
     view.setField(solidField(surface, { values: stress, maximum: Math.abs(stress[peak]), label: '' }).group); view.fit(closer);
     const drawing: Drawing = { part: { slug: part.slug, name: part.name, partId: part.partId }, file: job.source.split('/').pop()!, size: null, images: [], notes: [], loose: [] };

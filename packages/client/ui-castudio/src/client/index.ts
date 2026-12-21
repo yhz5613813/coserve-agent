@@ -140,7 +140,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => () => controller.dispose(), 'castudio.controller')
   const face: CadFace = {
     loadDrawing: (id,image) => ctx.uiConversation.imageUrl(id,image),
-    reviewSource: id => reviewFor(ctx.sessions.binding(id)!.ctx, id),
+    reviewSource: id => reviewFor(boundSession(id).ctx, id),
     chooseAppearance: preference => ctx.theme.setTheme(preference),
     hooks: { cad: controller.snapshot },
     refresh: () => { void controller.load() },
@@ -243,7 +243,12 @@ export function apply(ctx: Context): void {
   }, CadOpenButton)), 'castudio.composer')
   // A finished Turn shows what it published, checked or analysed as a picture card.
   ctx.uiConversation.events.register(cadResultsDefinition)
-  const drawings = new CadDrawingRoom(id => bridge.workspaceUrl(id))
+  // The hidden frame reports drawing failures in the language the shell had when it opened.
+  const drawings = new CadDrawingRoom(async (id) => {
+    const url = new URL(await bridge.workspaceUrl(id))
+    url.searchParams.set('locale', controller.snapshot.getSnapshot().locale)
+    return url.href
+  })
   ctx.effect(() => () => { drawings.dispose() }, 'castudio.drawings')
   const resultFace: CadResultFace = {
     loadDrawing: face.loadDrawing,
@@ -281,7 +286,7 @@ export function apply(ctx: Context): void {
   const declinedParts = createSnapshotStore<{ declined: SessionId[] }>({ declined: [] })
   const partChoiceFace = (sessionId: SessionId): PartChoiceFace => ({
     hooks: { cad: controller.snapshot, partDeclined: declinedParts },
-    showProjects: id => {
+    showProjects: (id) => {
       openCad()
       if (id !== undefined) void controller.open(id)
     },
@@ -315,6 +320,11 @@ export function apply(ctx: Context): void {
     },
     decline: () => declinedParts.update((state) => { if (!state.declined.includes(sessionId)) state.declined.push(sessionId) }),
   })
+  const boundSession = (id: SessionId) => {
+    const binding = ctx.sessions.binding(id)
+    if (!binding) throw new Error(`CAD review requested for unbound Session ${id}`)
+    return binding
+  }
   const newReview = () => createSnapshotStore<ReviewState>({ enabled: false, sheet: null })
   const reviews = new WeakMap<Context, ReturnType<typeof newReview>>()
   const reviewFor = (scope: Context, id: SessionId) => {
@@ -322,7 +332,7 @@ export function apply(ctx: Context): void {
     if (existing) return existing
     const store = newReview()
     reviews.set(scope, store)
-    const events = ctx.sessions.binding(id)!.eventSource
+    const events = boundSession(id).eventSource
     const sync = (initial = false) => {
       const { entries, change } = events.getSnapshot()
       if (!initial && change.kind === 'append') {
@@ -343,9 +353,9 @@ export function apply(ctx: Context): void {
         drawings: sheet && images.length && sheet === state.sheet ? state.drawings ?? [] : [] })
       if (sheet && images.length && sheet.revision !== state.sheet?.revision) {
         const version = sheet.revision
-        void Promise.all(images.map(image => ctx.uiConversation.imageUrl(id,image).catch(() => ''))).then(urls => {
+        void Promise.all(images.map(image => ctx.uiConversation.imageUrl(id,image).catch(() => ''))).then((urls) => {
           const latest = store.getSnapshot()
-          if (latest.sheet?.revision === version) store.set({...latest,drawings:urls})
+          if (latest.sheet?.revision === version) store.set({ ...latest,drawings:urls })
         })
       }
     }
@@ -404,7 +414,7 @@ export function apply(ctx: Context): void {
     return attempt.draftSnapshot + '\n' + (targeted ? analysisRequest : newPartAnalysisRequest)
   })
   const reviewFace = (id: SessionId): ReviewFace => {
-    const scope = ctx.sessions.binding(id)!.ctx
+    const scope = boundSession(id).ctx
     const review = reviewFor(scope, id)
     return {
       hooks: { review },

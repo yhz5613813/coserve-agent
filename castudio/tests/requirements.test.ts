@@ -209,3 +209,43 @@ test('STEP on a stepped mounting body verifies local geometry without matching b
   const hole = faces.find(f => f.surface.kind === 'cylinder' && f.surface.inward && f.high[2] === 7)!;
   assert.equal(check([...faces,hole])[1], 'unknown');
 });
+
+test('English rows verify like their Chinese counterparts and keep their wording', () => {
+  const english = ['Keep flange outer diameter and plate thickness unchanged', 'Center hole · diameter 80 mm', 'Bolt circle · diameter 125 mm', 'Evenly spaced 8 × Ø18 mm mounting holes'];
+  assert.deepEqual(verify(english, flange(), flange(4)).map(r => r.status), ['pass','pass','pass','pass']);
+  assert.deepEqual(verify(english, flange(8, 0.04)).map(r => r.status), ['unknown','pass','pass','fail']);
+  assert.deepEqual(verify(english, flange()).map(r => r.title), english);
+  const rows = ['Center through hole · diameter 80 mm ±0.1 mm', 'Flange body · outer diameter 165 mm', 'Flange body · thickness 20 mm',
+    'Mounting holes · count 8', 'Mounting holes · hole diameter 18 mm ±0.2 mm', '8 mounting holes through full thickness',
+    'First hole center · at +X', 'Center hole to mounting holes · minimum clearance ≥ 13.5 mm', 'Outer diameter unchanged'];
+  assert.deepEqual(verify(rows, flange(), flange()).map(r => r.status), rows.map(() => 'pass'));
+  assert.deepEqual(verify(['Mounting holes · count 6', 'First hole center · 1° clockwise from +X', 'Center hole to mounting holes · minimum clearance ≥ 14 mm',
+    'Flange body · thickness 21 mm'], flange()).map(r => r.status), ['fail','fail','fail','fail']);
+  assert.deepEqual(verify(['Solid cylinder', 'Diameter 165 mm', 'Height 20 mm'], flange(0)).map(r => r.status), ['pass','pass','pass']);
+  assert.match(orientationReview(english, flange())!, /角向未指定/);
+  assert.equal(orientationReview([...english, 'First hole center · at +X'], flange()), undefined);
+  assert.deepEqual(sourceChecks(['center_hole | Z axis | Center hole · diameter 80 mm | user confirmed | confirmed',
+    'Mounting holes evenly spaced, basis: user drawing, status: confirmed', 'Outer diameter unchanged, status: confirmed'], []),
+  ['Center hole · diameter 80 mm', 'Outer diameter unchanged']);
+});
+
+test('English rows on a stepped body and a shaft bind the same features', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { createRequire } = await import('node:module');
+  const { readFaces } = await import('../src/scene/changes');
+  const occt = await createRequire(import.meta.url)('occt-import-js')();
+  const model = occt.ReadStepFile(await readFile(new URL('./fixtures/stepped-boss.step', import.meta.url)), null);
+  const faces = readFaces(model.meshes.map((m: any) => ({ positions: m.attributes.position.array,
+    normals: m.attributes.normal.array, index: m.index.array, faces: m.brep_faces })));
+  const rows = ['Center hole · through diameter 12 mm', 'Mounting hole pattern · hole center distance 72 mm', 'Center round step · outer circle diameter 28 mm',
+    'Base and mounting ears · thickness 7 mm', 'Mounting holes · count 2', 'Center boss · height 11 mm', 'Mounting holes · diameter 9 mm'];
+  assert.deepEqual(verify(rows, plate(faces), undefined, faces).map(r => r.status), ['pass','pass','pass','pass','pass','pass','fail']);
+  const shaft: Face[] = [];
+  for (const x of [-42,-30,-15,15,30,42]) shaft.push({mesh:0,face:shaft.length,low:[x,-10,-10],high:[x,10,10],surface:{kind:'plane',normal:[1,0,0],offset:x}});
+  for (const [x,end,r] of [[-42,-30,4],[-30,-15,6],[-15,15,10],[15,30,6],[30,42,5]])
+    shaft.push({mesh:0,face:shaft.length,low:[x,-r,-r],high:[end,r,r],surface:{kind:'cylinder',axis:[1,0,0],point:[0,0,0],center:[(x+end)/2,0,0],radius:r,inward:false}});
+  assert.deepEqual(verify(['Middle shaft segment · radius 10 mm', 'Middle segment · length 31 mm', 'Axis along X', 'Shaft segments axis along Y axis'],
+    undefined, undefined, shaft).map(r => r.status), ['pass','fail','pass','fail']);
+  const box: Face[] = [0,23,70].map((x,face) => ({mesh:0,face,low:[x,0,0],high:[x,90,20],surface:{kind:'plane',normal:[1,0,0],offset:x}}));
+  assert.deepEqual(verify(['Overall · total length along X 70 mm', 'Overall · total length along X 8 cm'], undefined, undefined, box).map(r => r.status), ['pass','fail']);
+});

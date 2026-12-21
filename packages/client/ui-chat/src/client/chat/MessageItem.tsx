@@ -9,6 +9,7 @@ import type {
 } from '../contract/slots.ts'
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
 import { CompactionItem } from './CompactionItem.tsx'
+import { localizeConstraintMarkers } from './constraint-markers.ts'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
 import css from './MessageItem.module.css'
@@ -180,9 +181,11 @@ const NO_MESSAGE_SOURCE: PropsRenderSlots<'conversation.chat.user.before'>['rend
 function UserStyleBubble({
   node, renderSlotChain, content, loadImage, renderFactorySlot, actions,
   pending = false, echo = false, batchStart = false,
-  referenceLabels, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false,
+  referenceLabels, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false, t,
 }: {
   content: readonly unknown[]
+  /** Chat locale seat for the confirmed constraint markers. */
+  t: ChatViewSlotProps['t']
   renderFactorySlot: PropsRenderFactories['renderFactorySlot']
   /** Optional IconActions (or similar) below the bubble; receives the joined text. */
   actions?: (text: string) => ReactNode
@@ -214,9 +217,9 @@ function UserStyleBubble({
   }), [parts, previewAttachments, referenceLabels])
   // Preserve the full submitted prompt for history and copy. Only shorten the generated CAD wrapper in the bubble.
   const displayed = useMemo(() => {
-    const text = prepared.text.replace(/\n【约束建模 · 先分析】[^\n]+等待用户明确确认。$/, '').replace(/(^|\n)已确认的建模要求（仅以下条目，附图作为参考）：\n(• [\s\S]*?)\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。$/, '$1$2')
+    const text = prepared.text.replace(/\n【约束建模 · 先分析】[^\n]+等待用户明确确认。$/, '').replace(/(^|\n)已确认的建模要求（仅以下条目，附图作为参考）：\n(• [\s\S]*?)\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。$/, (_, lead: string, rows: string) => lead + localizeConstraintMarkers(rows, t))
     return text === prepared.text ? prepared : { ...prepared, text }
-  }, [prepared])
+  }, [prepared, t])
   const facts = useMemo<Readonly<Partial<UserTextFacts>>>(() => ({
     ...inputFacts,
     ...(referenceLabels === undefined ? {} : { sessionLabels: referenceLabels }),
@@ -262,6 +265,7 @@ export function PendingSteeringBubble({ content, loadImage, renderFactorySlot, t
       content={content}
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
+      t={t}
       pending
       actions={text => (
         <MessageIconActions
@@ -316,6 +320,7 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
       previewAttachments={previewAttachments}
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
+      t={t}
       pending={submission.placement === 'steering'}
       echo
       actions={text => (
@@ -353,6 +358,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       interactive
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
+      t={t}
       batchStart={node.kind === 'steering' && node.data.batchStart === true}
       {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
       {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}

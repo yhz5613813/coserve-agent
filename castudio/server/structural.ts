@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Store, HttpError, jsonRead, jsonWrite, safePath } from './storage.js';
 import { runProcess } from './process.js';
 import type { Express } from 'express';
+import { tr } from '../shared/i18n.js';
+import { outsideRequest } from './locale.js';
 /** Only `solid_static` runs are produced; records without `analysis` or with the legacy shell type are listed but their results are no longer supported. */
 type Run = { id:string; state:string; createdAt:string; analysis?:string; source:string; sourceHash:string; material?:{E_MPa:number;nu:number}; log:string; output?:string; error?:string; summary?:any; progress?:any };
 /** `changed(id)` runs when a run of project `id` starts and after it has recorded its final state. */
@@ -11,7 +13,7 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
   const active=new Map<string,{abort:AbortController;done:Promise<void>}>();
   let preparing=false;
   const root=(id:string)=>path.join(store.workspace(id),'structural');
-  const valid=(id:string)=>{if(!/^[a-f0-9-]{36}$/.test(id))throw new HttpError(400,'无效任务编号');return id;};
+  const valid=(id:string)=>{if(!/^[a-f0-9-]{36}$/.test(id))throw new HttpError(400,tr('无效任务编号', 'Invalid job ID'));return id;};
   const config=()=>jsonRead<any>(path.join(store.root,'structural-runtime.json'),null);
   const workRoot=(runtime:any)=>runtime?.workRoot||path.join(store.root,'structural-work');
   // run.json keeps the absolute output folder of the install that ran it; after the data moves (another drive)
@@ -24,7 +26,7 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
   const read=async(id:string,rid:string)=> {
     await store.project(id);
     const folder=path.join(root(id),valid(rid));let r=await jsonRead<Run|null>(path.join(folder,'run.json'),null);
-    if(!r)throw new HttpError(404,'任务不存在');
+    if(!r)throw new HttpError(404,tr('任务不存在', 'Job does not exist'));
     if(['queued','running'].includes(r.state)&&!active.has(rid)){
       // A worker can finish between the first disk read and the active-map check.
       const latest=await jsonRead<Run|null>(path.join(folder,'run.json'),null);
@@ -44,15 +46,15 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
       let log='';
       const result=await runProcess(runtime.python,['-u','-m','structural_sim','inspect',src,'--output',folder],{cwd:runtime.packageRoot,timeout:10*60*1000,output:t=>{log=(log+t).slice(-8000);}});
       geometry=await jsonRead<any>(path.join(folder,'geometry.json'),null);
-      if(result.code!==0||!geometry)throw new HttpError(422,'模型检查失败：'+(log.trim().split('\n').pop()||'未知错误'));
+      if(result.code!==0||!geometry)throw new HttpError(422,tr('模型检查失败：', 'Model check failed: ')+(log.trim().split('\n').pop()||tr('未知错误', 'Unknown error')));
     }
     return {geometry,folder};
   };
   app.post('/api/projects/:id/structural/inspect',async(req,res)=>{
     const id=String(req.params.id);await store.project(id);
-    const runtime=await config();if(!runtime)throw new HttpError(422,'尚未配置结构求解环境');
+    const runtime=await config();if(!runtime)throw new HttpError(422,tr('尚未配置结构求解环境', 'The structural solver environment is not configured'));
     const src=await safePath(store.workspace(id),String(req.body.source||''));
-    if(!/\.(step|stp)$/i.test(src))throw new HttpError(400,'请选择 STEP 文件');
+    if(!/\.(step|stp)$/i.test(src))throw new HttpError(400,tr('请选择 STEP 文件', 'Choose a STEP file'));
     const hash=createHash('sha256').update(await fs.readFile(src)).digest('hex');
     const {geometry,folder}=await inspectGeometry(runtime,src,hash);
     const display=await jsonRead<any>(path.join(folder,'display.json'),null);
@@ -67,17 +69,17 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
   app.get('/api/projects/:id/structural/:run',async(req,res)=>res.json(await read(req.params.id,req.params.run)));
   app.post('/api/projects/:id/structural',async(req,res)=>{
     const id=String(req.params.id);await store.project(id);
-    if(active.size||preparing)throw new HttpError(409,'已有结构分析正在运行');
+    if(active.size||preparing)throw new HttpError(409,tr('已有结构分析正在运行', 'A structural analysis is already running'));
     preparing=true;
     try {
-    const runtime=await config();if(!runtime)throw new HttpError(422,'尚未配置结构求解环境');
+    const runtime=await config();if(!runtime)throw new HttpError(422,tr('尚未配置结构求解环境', 'The structural solver environment is not configured'));
     const source=String(req.body.source||'');const src=await safePath(store.workspace(id),source);
-    if(!/\.(step|stp)$/i.test(src))throw new HttpError(400,'请选择 STEP 文件');
-    if(req.body.analysis!=='solid_static')throw new HttpError(400,'仅支持通用实体分析（analysis: solid_static）');
-    if(typeof req.body.case!=='object'||req.body.case===null)throw new HttpError(400,'通用实体分析需要约束与载荷设置');
+    if(!/\.(step|stp)$/i.test(src))throw new HttpError(400,tr('请选择 STEP 文件', 'Choose a STEP file'));
+    if(req.body.analysis!=='solid_static')throw new HttpError(400,tr('仅支持通用实体分析（analysis: solid_static）', 'Only general solid analysis is supported (analysis: solid_static)'));
+    if(typeof req.body.case!=='object'||req.body.case===null)throw new HttpError(400,tr('通用实体分析需要约束与载荷设置', 'General solid analysis needs supports and loads'));
     const E_MPa=req.body.case.material?.young_modulus_Pa/1e6,nu=req.body.case.material?.poisson_ratio;
-    if(!(typeof E_MPa==='number'&&E_MPa>0&&E_MPa<=1e6))throw new HttpError(400,'弹性模量 E 应为 0 到 1000000 MPa 之间的正数');
-    if(!(typeof nu==='number'&&nu>=0&&nu<.49))throw new HttpError(400,'泊松比 ν 应大于等于 0 且小于 0.49');
+    if(!(typeof E_MPa==='number'&&E_MPa>0&&E_MPa<=1e6))throw new HttpError(400,tr('弹性模量 E 应为 0 到 1000000 MPa 之间的正数', "Young's modulus E must be a positive number up to 1000000 MPa"));
+    if(!(typeof nu==='number'&&nu>=0&&nu<.49))throw new HttpError(400,tr('泊松比 ν 应大于等于 0 且小于 0.49', "Poisson's ratio ν must be at least 0 and less than 0.49"));
     const release=store.acquire(id,'运行结构仿真');const rid=randomUUID(),folder=path.join(root(id),rid);
     const r:Run={id:rid,state:'running',createdAt:new Date().toISOString(),analysis:'solid_static',source,sourceHash:'',material:{E_MPa,nu},log:''};
     let handedOff=false;
@@ -91,13 +93,13 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
       if(loadCase.assembly_mode==='independent'){
         const {geometry}=await inspectGeometry(runtime,snapshot,r.sourceHash);
         const overrides=loadCase.component_materials;
-        if(overrides!==undefined&&(overrides===null||typeof overrides!=='object'||Array.isArray(overrides)))throw new HttpError(400,'组件材料应按组件编号指定');
+        if(overrides!==undefined&&(overrides===null||typeof overrides!=='object'||Array.isArray(overrides)))throw new HttpError(400,tr('组件材料应按组件编号指定', 'Component materials must be keyed by component ID'));
         loadCase.component_materials={...Object.fromEntries(geometry.components.map((c:{id:number})=>[c.id,loadCase.material])),...overrides};
       }
       const request={analysis:'solid_static',geometry:snapshot,geometry_sha256:r.sourceHash,units:'mm',case:loadCase};
       await jsonWrite(path.join(folder,'request.json'),request);await jsonWrite(path.join(folder,'run.json'),r);
       const abort=new AbortController();
-      const done=Promise.resolve().then(async()=>{
+      const done=outsideRequest(()=>Promise.resolve().then(async()=>{
         try {
           const result=await runProcess(runtime.python,['-u','-m','structural_sim','run',path.join(folder,'request.json'),'--output',r.output!,'--solver',runtime.solver],
             {cwd:runtime.packageRoot,signal:abort.signal,timeout:12*60*60*1000,output:t=>{r.log=(r.log+t).slice(-64000);}});
@@ -108,7 +110,7 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
           r.summary=manifest.summary;r.state='succeeded';
         }catch(e){r.state=abort.signal.aborted?'cancelled':'failed';r.error=(e as Error).message;}
         finally{await jsonWrite(path.join(folder,'run.json'),r);active.delete(rid);release();changed(id);}
-      });
+      }));
       active.set(rid,{abort,done});handedOff=true;changed(id);res.status(202).json(r);
     }finally{if(!handedOff)release();}
     }finally{preparing=false;}
@@ -118,7 +120,7 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
   });
   app.get('/api/projects/:id/structural/:run/file',async(req,res)=>{
     const r=await read(req.params.id,req.params.run);
-    if(r.state!=='succeeded')throw new HttpError(409,'计算尚未成功');
+    if(r.state!=='succeeded')throw new HttpError(409,tr('计算尚未成功', 'The analysis has not succeeded yet'));
     const file=await safePath(r.output||path.join(root(req.params.id),r.id,'result'),String(req.query.path||''));
     if(req.query.download==='1')res.download(file);else res.sendFile(file);
   });

@@ -5,6 +5,7 @@ import { api } from '../api';
 import { Numeric } from './Numeric';
 import { fileLabel } from './FilePanel';
 import { Box, ChevronRight, Plus, Pencil, Check, Play, SkipForward } from 'lucide-react';
+import { tr } from '../../shared/i18n';
 
 const axes = ['X', 'Y', 'Z'] as const;
 const componentFile = (f: Artifact) => f.category === 'cad' && /\.(step|stp|glb|stl)$/i.test(f.name);
@@ -80,56 +81,56 @@ export function AssemblyPanel({ projectId, parts, revision, ready, active, treeR
   };
   return <div className="assembly-root">
     <div className="assembly-tools">
-      {working ? <small role="status">保存中</small> : saved && <small role="status" data-tone="pass"><Check/>已保存</small>}
+      {working ? <small role="status">{tr('保存中', 'Saving')}</small> : saved && <small role="status" data-tone="pass"><Check/>{tr('已保存', 'Saved')}</small>}
       {components.filter(c => c.visible !== false && !c.missing).length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches &&
-        <button className="text-button" aria-label={playing ? '跳过' : '回放装配'} disabled={!ready} onClick={playing ? () => stop.current?.() : play}>{playing ? <><SkipForward/>跳过</> : <><Play/>回放</>}</button>}
-      <button className="text-button" aria-label="添加组件" aria-expanded={adding || !components.length} onClick={() => { setExpanded(true); setAdding(!adding); }}><Plus/>添加</button>
+        <button className="text-button" aria-label={playing ? tr('跳过', 'Skip') : tr('回放装配', 'Replay assembly')} disabled={!ready} onClick={playing ? () => stop.current?.() : play}>{playing ? <><SkipForward/>{tr('跳过', 'Skip')}</> : <><Play/>{tr('回放', 'Replay')}</>}</button>}
+      <button className="text-button" aria-label={tr('添加组件', 'Add component')} aria-expanded={adding || !components.length} onClick={() => { setExpanded(true); setAdding(!adding); }}><Plus/>{tr('添加', 'Add')}</button>
     </div>
     <details className="pi-section" open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
-      <summary><ChevronRight className="pi-chevron"/><Box/><strong>装配树</strong><small>{components.length}</small></summary>
+      <summary><ChevronRight className="pi-chevron"/><Box/><strong>{tr('装配树', 'Assembly tree')}</strong><small>{components.length}</small></summary>
       <div className="assembly-panel ui-stack">
     {error && <p role="alert" className="form-error">{error}</p>}
-    {(components.length > 6 || query) && <input type="search" aria-label="搜索组件" placeholder="组件名、零件或路径" value={query} onChange={e => setQuery(e.target.value)}/>}
+    {(components.length > 6 || query) && <input type="search" aria-label={tr('搜索组件', 'Search components')} placeholder={tr('组件名、零件或路径', 'Component name, part or path')} value={query} onChange={e => setQuery(e.target.value)}/>}
     <div className="component-tree" ref={list}>
     {shown.map(c => <details key={c.id} className="pi-item" data-selected={c.id === selected || undefined} data-playing={playing === c.id || undefined} open={opened === c.id}>
       <summary className="pi-row" onClick={e => {
         e.preventDefault();
         setOpened(opened === c.id ? '' : c.id);
-      }}><ChevronRight className="pi-chevron"/><span title={c.path}>{c.name || c.path.split('/').pop()}</span><small data-tone={c.missing ? 'fail' : undefined}>{c.missing ? '缺失' : c.visible === false ? '隐藏' : !c.revision ? '工作区' : ''}</small></summary>
+      }}><ChevronRight className="pi-chevron"/><span title={c.path}>{c.name || c.path.split('/').pop()}</span><small data-tone={c.missing ? 'fail' : undefined}>{c.missing ? tr('缺失', 'Missing') : c.visible === false ? tr('隐藏', 'Hidden') : !c.revision ? tr('工作区', 'Workspace') : ''}</small></summary>
       {opened === c.id && <div className="ui-stack component-fields">
         {meshes?.filter(m => m.componentId === c.id && m.visible && m.faceCount).map(m =>
-          <details key={m.id}><summary>{m.name} · {m.faceCount} 面</summary>
+          <details key={m.id}><summary>{m.name} · {m.faceCount}{tr(' 面', ' faces')}</summary>
             <div className="feature-faces">{Array.from({ length: m.faceCount! }, (_, face) =>
               <button key={face} aria-pressed={selection?.meshId === m.id && selection.cadFace?.index === face}
-                onClick={() => viewport.current?.selectFace(m.id, face)}>面 {face}</button>)}</div>
+                onClick={() => viewport.current?.selectFace(m.id, face)}>{tr('面 ', 'Face ')}{face}</button>)}</div>
           </details>)}
         <div className="placement-summary">
-          {editing === c.id ? <span>位置与旋转 · 自动保存</span> :
-            <span title={'X / Y / Z · 旋转 ' + c.rotation.join(', ') + '°'}>位置 {c.position.join(' / ')} mm{c.rotation.some(Boolean) ? ' · 已旋转' : ''}</span>}
+          {editing === c.id ? <span>{tr('位置与旋转 · 自动保存', 'Position and rotation · saved automatically')}</span> :
+            <span title={tr('X / Y / Z · 旋转 ', 'X / Y / Z · rotation ') + c.rotation.join(', ') + '°'}>{tr('位置 ', 'Position ')}{c.position.join(' / ')} mm{c.rotation.some(Boolean) ? tr(' · 已旋转', ' · rotated') : ''}</span>}
           <button className="text-button" aria-expanded={editing === c.id} onClick={() => setEditing(editing === c.id ? '' : c.id)}>
-            {editing === c.id ? <><Check/>完成</> : <><Pencil/>编辑位置</>}
+            {editing === c.id ? <><Check/>{tr('完成', 'Done')}</> : <><Pencil/>{tr('编辑位置', 'Edit position')}</>}
           </button>
         </div>
         {editing === c.id && <div className="ui-stack transform-inputs">
-        {c.revision && parts.find(p => p.partId === c.partId)?.currentRevision && parts.find(p => p.partId === c.partId)?.currentRevision !== c.revision && <span className="ui-chip">有新版本，仍使用原版本</span>}
+        {c.revision && parts.find(p => p.partId === c.partId)?.currentRevision && parts.find(p => p.partId === c.partId)?.currentRevision !== c.revision && <span className="ui-chip">{tr('有新版本，仍使用原版本', 'A newer version exists; still using the pinned version')}</span>}
         <div className="assembly-vector">{axes.map((axis, i) => <Numeric key={axis} required label={`${axis}（mm）`} disabled={working} value={c.position[i]} onCommit={v => { if (v !== undefined && v !== c.position[i]) change(c.id, { position: c.position.map((old, j) => j === i ? v : old) as AssemblyComponent['position'] }); }}/>)}</div>
-        <div className="assembly-vector">{axes.map((axis, i) => <Numeric key={axis} required label={`绕 ${axis}（°）`} disabled={working} value={c.rotation[i]} onCommit={v => { if (v !== undefined && v !== c.rotation[i]) change(c.id, { rotation: c.rotation.map((old, j) => j === i ? v : old) as AssemblyComponent['rotation'] }); }}/>)}</div>
+        <div className="assembly-vector">{axes.map((axis, i) => <Numeric key={axis} required label={tr(`绕 ${axis}（°）`, `About ${axis} (°)`)} disabled={working} value={c.rotation[i]} onCommit={v => { if (v !== undefined && v !== c.rotation[i]) change(c.id, { rotation: c.rotation.map((old, j) => j === i ? v : old) as AssemblyComponent['rotation'] }); }}/>)}</div>
         </div>}
         {c.missing && <p className="ui-hint warn">{c.missing}</p>}
-        <details className="pi-item component-info"><summary className="pi-row"><ChevronRight className="pi-chevron"/>来源与管理</summary>
-          <p>{c.path} · {c.revision ? '固定版本 ' + c.revision.slice(0, 8) : '工作区文件'}</p>
-          <div className="ui-actions"><label className="ui-check"><input type="checkbox" checked={c.visible !== false} disabled={working} onChange={e => change(c.id, { visible: e.target.checked ? undefined : false })}/>显示</label><span className="ui-spacer"/><button className="text-button" disabled={working} onClick={() => void save(components.filter(item => item.id !== c.id))}>移除</button></div>
+        <details className="pi-item component-info"><summary className="pi-row"><ChevronRight className="pi-chevron"/>{tr('来源与管理', 'Source and management')}</summary>
+          <p>{c.path} · {c.revision ? tr('固定版本 ', 'Pinned version ') + c.revision.slice(0, 8) : tr('工作区文件', 'Workspace file')}</p>
+          <div className="ui-actions"><label className="ui-check"><input type="checkbox" checked={c.visible !== false} disabled={working} onChange={e => change(c.id, { visible: e.target.checked ? undefined : false })}/>{tr('显示', 'Show')}</label><span className="ui-spacer"/><button className="text-button" disabled={working} onClick={() => void save(components.filter(item => item.id !== c.id))}>{tr('移除', 'Remove')}</button></div>
         </details>
       </div>}
     </details>)}
-    {query && !shown.length && <p>没有匹配的组件</p>}
+    {query && !shown.length && <p>{tr('没有匹配的组件', 'No matching components')}</p>}
     </div>
     {(adding || !components.length) && <div className="add-component">
       <div className="ui-stack component-fields">
-      <label className="ui-field">零件<select value={addPart} onChange={e => setAddPart(e.target.value)}>{parts.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}</select></label>
-      {candidates.length > 6 && <input type="search" aria-label="搜索 CAD 文件" placeholder="文件名或路径" value={fileQuery} onChange={e => setFileQuery(e.target.value)}/>}
-      <label className="ui-field">CAD 文件<select value={chosen ?? ''} disabled={!matches.length} onChange={e => setAddPath(e.target.value)}>{matches.length ? matches.map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>) : <option value="">{fileQuery ? '没有匹配的文件' : '该零件没有 STEP、GLB 或 STL'}</option>}</select></label>
-      <div className="ui-actions"><button className="button" disabled={!view || !chosen || working} onClick={add}>添加到总成</button></div>
+      <label className="ui-field">{tr('零件', 'Part')}<select value={addPart} onChange={e => setAddPart(e.target.value)}>{parts.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}</select></label>
+      {candidates.length > 6 && <input type="search" aria-label={tr('搜索 CAD 文件', 'Search CAD files')} placeholder={tr('文件名或路径', 'File name or path')} value={fileQuery} onChange={e => setFileQuery(e.target.value)}/>}
+      <label className="ui-field">{tr('CAD 文件', 'CAD file')}<select value={chosen ?? ''} disabled={!matches.length} onChange={e => setAddPath(e.target.value)}>{matches.length ? matches.map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>) : <option value="">{fileQuery ? tr('没有匹配的文件', 'No matching files') : tr('该零件没有 STEP、GLB 或 STL', 'This part has no STEP, GLB or STL')}</option>}</select></label>
+      <div className="ui-actions"><button className="button" disabled={!view || !chosen || working} onClick={add}>{tr('添加到总成', 'Add to assembly')}</button></div>
       </div>
     </div>}
     </div>

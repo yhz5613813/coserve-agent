@@ -6,6 +6,7 @@ import {TransformControls} from 'three/addons/controls/TransformControls.js';
 import type {MutableRefObject} from 'react';
 import type {ThermalSelection,ThermalSurface,SurfacePatch,Vec3} from '../../shared/thermal';
 import {StageContext} from './Stage';
+import {tr} from '../../shared/i18n';
 import {coveredArea} from '../scene/free-area';
 import {fieldColor} from '../scene/solid-field';
 import {StudioGrid} from '../scene/studio-look';
@@ -27,7 +28,7 @@ export function ThermalScene(props:Props){
     const target=host.current;if(!target)return;let disposed=false;let cleanup=()=>{};
     try{
       const {surface}=latest.current,vertices=surface.points.length/3;
-      if(!vertices||surface.points.length%3||!surface.points.every(Number.isFinite)||!surface.faces.length||surface.faces.length%3||!surface.faces.every(v=>Number.isInteger(v)&&v>=0&&v<vertices))throw new Error('热表面网格无效');
+      if(!vertices||surface.points.length%3||!surface.points.every(Number.isFinite)||!surface.faces.length||surface.faces.length%3||!surface.faces.every(v=>Number.isInteger(v)&&v>=0&&v<vertices))throw new Error(tr('热表面网格无效','Invalid thermal surface mesh'));
       const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(surface.points,3));geometry.setIndex(surface.faces);geometry.computeVertexNormals();geometry.computeBoundingBox();
       const colors=new Float32Array(vertices*3);geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
       // A case being edited is lit like a solid; a temperature field keeps its exact colours.
@@ -83,7 +84,7 @@ export function ThermalScene(props:Props){
       };
       const paint=()=>{
         const field=latest.current.field;
-        if(field&&field.values.length!==vertices)throw new Error('温度场与热表面顶点数量不一致');
+        if(field&&field.values.length!==vertices)throw new Error(tr('温度场与热表面顶点数量不一致','Temperature field and thermal surface vertex counts differ'));
         for(let i=0;i<vertices;i++){
           if(field){const fraction=Math.max(0,Math.min(1,(field.values[i]-field.min)/Math.max(field.max-field.min,1e-8)));fieldColor(fraction,color);}else color.set('#c9cbc8');
           color.toArray(colors,i*3);
@@ -162,7 +163,7 @@ export function ThermalScene(props:Props){
   },[props.identity,layer]);
   useEffect(()=>{try{engine.current?.paint();}catch(error){props.onError?.((error as Error).message);}},[props.field,ready]);
   useEffect(()=>{engine.current?.overlays();},[props.overlays,props.activeId,props.disabled,props.tool,ready]);
-  return layer&&createPortal(<div className="thermal-stage" data-picking={props.tool === 'place' && !props.disabled || undefined}><div className="thermal-canvas" ref={host} aria-label="热分析三维视口"/>
-    <div className="stage-tools" role="toolbar" aria-label="热模型视角">{[['fit','适应'],['top','俯视'],['bottom','底视'],['front','前视']].map(([direction,label])=><button className="tool-button" key={direction} onClick={()=>engine.current?.view(direction)}><span>{label}</span></button>)}</div>
+  return layer&&createPortal(<div className="thermal-stage" data-picking={props.tool === 'place' && !props.disabled || undefined}><div className="thermal-canvas" ref={host} aria-label={tr('热分析三维视口','Thermal analysis 3D viewport')}/>
+    <div className="stage-tools" role="toolbar" aria-label={tr('热模型视角','Thermal model views')}>{[['fit',tr('适应','Fit view')],['top',tr('俯视','Top')],['bottom',tr('底视','Bottom')],['front',tr('前视','Front')]].map(([direction,label])=><button className="tool-button" key={direction} onClick={()=>engine.current?.view(direction)}><span>{label}</span></button>)}</div>
   </div>,layer);
 }

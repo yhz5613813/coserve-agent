@@ -1,6 +1,7 @@
 import type { BuildRun } from '../../shared/types';
 import { faceInBox, type Face } from './changes';
 import { sourceParameters } from '../../shared/source-parameters';
+import { tr } from '../../shared/i18n';
 
 export type Feature = { name: string; kind: string; line: number; source: string; inputs: string[]; parameters: string[]; constraints: string[] };
 
@@ -10,9 +11,9 @@ export function featureTree(operations: Feature[], regions: Map<string, (Pick<Fa
   for (const { name } of operations) counts.set(name, (counts.get(name) ?? 0) + 1);
   const refs = (name: string) => (regions.get(name) ?? []).map(({ mesh, face, surface, low, high }) => {
     const round = (v: number) => Number(v.toFixed(3)) + 0;
-    if (surface?.kind !== 'cylinder') return { mesh, face, label: '面 ' + face, boundsMm: low && high && [...low, ...high].map(round) };
+    if (surface?.kind !== 'cylinder') return { mesh, face, label: tr('面 ', 'Face ') + face, boundsMm: low && high && [...low, ...high].map(round) };
     const diameterMm = round(surface.radius * 2), centerMm = surface.center.map(round);
-    const label = (surface.partial ? '圆弧面 R' + round(surface.radius) : (surface.inward ? '孔壁' : '外圆面') + ' Ø' + diameterMm) + ' · 面 ' + face;
+    const label = (surface.partial ? tr('圆弧面 R', 'Arc face R') + round(surface.radius) : (surface.inward ? tr('孔壁', 'Hole wall') : tr('外圆面', 'Outer cylinder')) + ' Ø' + diameterMm) + tr(' · 面 ', ' · Face ') + face;
     return { mesh, face, label, radiusMm: round(surface.radius), diameterMm: surface.partial ? undefined : diameterMm, centerMm, axis: surface.axis.map(round) };
   });
   const steps = operations.map((node, i) => ({
@@ -50,6 +51,9 @@ export function localFeatures(rows: ReturnType<typeof featureTree>, nodes: Featu
   });
   return { revision, faceCount: picked.size, groupCount: groups.length, groups: groups.slice(0, 8) };
 }
+
+/** Display text for a region name: the fallback surface-kind groups of `featureRegions` keep Chinese keys and show in the UI language. */
+export const regionLabel = (name: string) => name === '平面' ? tr('平面', 'Plane') : name === '圆柱面' ? tr('圆柱面', 'Cylinder') : name === '其他曲面' ? tr('其他曲面', 'Other surface') : name;
 
 export function featureRegions(faces: Face[], regions: BuildRun['featureRegions']) {
   const groups = new Map<string, Face[]>();

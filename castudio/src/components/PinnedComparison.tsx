@@ -6,6 +6,7 @@ import type { MeshInfo, Selection, ViewOptions } from '../scene/renderer';
 import { pickedColor, pickedFace, sameFace, surfaceLegend } from './face-feedback';
 import { Viewport, type ViewportHandle } from './Viewport';
 import { plate } from '../scene/requirements';
+import { tr } from '../../shared/i18n';
 
 type Side = { url: string; name: string; label: string };
 export const changeColor = '#d87942';
@@ -23,11 +24,11 @@ function Guides({ model, other, view, moving }: { model: Plate; other: Plate; vi
       const next = [];
       if (model.bore && other.bore && Math.abs(model.bore.diameter - other.bore.diameter) > 0.0001) {
         const face = model.bore.face, pos = engine.spot(face.mesh, face.face);
-        if (pos) next.push({ ...pos, text: '中心孔  Ø' + Number(model.bore.diameter.toFixed(3)) + ' mm', ring: false });
+        if (pos) next.push({ ...pos, text: tr('中心孔  Ø', 'Center bore  Ø') + Number(model.bore.diameter.toFixed(3)) + ' mm', ring: false });
       }
       if (model.circle && model.ring.length !== other.ring.length) {
         const spots = model.ring.slice(0, 16).flatMap(({ face }) => engine.spot(face.mesh, face.face) ?? []).sort((a,b) => b.y - a.y);
-        if (spots.length) next.push({ ...spots[0], text: '安装孔  × ' + model.ring.length, ring: true });
+        if (spots.length) next.push({ ...spots[0], text: tr('安装孔  × ', 'Mounting holes  × ') + model.ring.length, ring: true });
       }
       setLabels(next);
     };
@@ -108,16 +109,16 @@ export function PinnedComparison({ before, after, options, appearance, shown, wo
       onPreview={state => {
         if (side === 'after') workspace?.preview(state);
         if (state.status === 'ready') loaded(side);
-        else { ready.current.delete(side); setDiff(undefined); if (state.status === 'error') shown?.(state.error || '版本预览失败'); }
+        else { ready.current.delete(side); setDiff(undefined); if (state.status === 'error') shown?.(state.error || tr('版本预览失败', 'Version preview failed')); }
       }}>{diff && visible && <Guides moving={moving} view={ref} model={plates.current[side]} other={plates.current[side === 'before' ? 'after' : 'before']}/>}</Viewport>)}
-    {diff !== undefined && <div className="face-legend face-diff" aria-label="版本曲面差异">
-      {diff ? <>{sides.map(side => <button key={side} title="依次选择该版本特有的曲面，不代表材料体积变化" disabled={!diff[side].length}
+    {diff !== undefined && <div className="face-legend face-diff" aria-label={tr('版本曲面差异', 'Surface differences between versions')}>
+      {diff ? <>{sides.map(side => <button key={side} title={tr('依次选择该版本特有的曲面，不代表材料体积变化', 'Select the surfaces unique to this version one by one; this does not indicate a change in material volume')} disabled={!diff[side].length}
         aria-pressed={picked?.side === side && !!current} onClick={() => cycle(side)}>
         <i style={{background:changeColor}}/>{diff[side].some(f => plates.current[side]?.ring.some(h => h.face === f)) && <i style={{background:patternColor}}/>}
-        {side === 'before' ? '旧版' : '新版'}变化面 {diff[side].length}</button>)}
-        <button aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? '隐藏着色' : '显示着色'}</button>
-        {picked && <output className="face-key"><i style={{ background: pickedColor }}/>{picked.side === 'before' ? before.label : after.label} · #{picked.face} · {current ? surfaceLegend[current.surface.kind].label : '未检出曲面变化'}</output>}
-      </> : <output>缺少 STEP 面数据，无法比较曲面</output>}
+        {tr(`${side === 'before' ? '旧版' : '新版'}变化面 ${diff[side].length}`, `${side === 'before' ? 'Previous' : 'New'} version · changed faces ${diff[side].length}`)}</button>)}
+        <button aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? tr('隐藏着色', 'Hide shading') : tr('显示着色', 'Show shading')}</button>
+        {picked && <output className="face-key"><i style={{ background: pickedColor }}/>{picked.side === 'before' ? before.label : after.label} · #{picked.face} · {current ? surfaceLegend[current.surface.kind].label : tr('未检出曲面变化', 'No surface change detected')}</output>}
+      </> : <output>{tr('缺少 STEP 面数据，无法比较曲面', 'No STEP face data; surfaces cannot be compared')}</output>}
     </div>}
   </div>;
 }

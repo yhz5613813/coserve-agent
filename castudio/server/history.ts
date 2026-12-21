@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { FileChange, Revision, RevisionComparison, RevisionFileDiff, RevisionKind } from '../shared/types.js';
 import { foreignTopLevel, HttpError, jsonRead, jsonWrite, safePath, Store } from './storage.js';
 import { checkStep, type RelationPin } from './relations.js';
+import { tr } from '../shared/i18n.js';
 
 type Entry = { path: string; hash: string; size: number };
 type Snapshot = Revision & { entries: Entry[] };
@@ -157,7 +158,7 @@ export class History {
   /** Source annotations in the frozen revision, never inferred from imported STEP topology. */
   async features(id: string, revision: string) {
     const publication = (await this.publications(id)).find(p => p.id === revision);
-    if (!publication) throw new HttpError(404, '发布修订不存在');
+    if (!publication) throw new HttpError(404, tr('发布修订不存在', 'Published revision not found'));
     type Node = { source: string; line: number; kind: string; name: string; inputs: string[]; parameters: string[]; constraints: string[] };
     const nodes: Node[] = [];
     for (const source of publication.sources.filter(name => name.endsWith('.py'))) {
@@ -260,33 +261,33 @@ export class History {
     const list = await this.publications(id), current = list[0], target = list.find(p => p.id === revision);
     const duplicate = list.find(p => p.requestId === requestId);
     if (duplicate) {
-      if (duplicate.restoredFrom !== revision) throw new HttpError(409, '请求编号已用于其他修订');
+      if (duplicate.restoredFrom !== revision) throw new HttpError(409, tr('请求编号已用于其他修订', 'This request ID was already used for another revision'));
       return duplicate;
     }
-    if (!target) throw new HttpError(404, '发布修订不存在');
+    if (!target) throw new HttpError(404, tr('发布修订不存在', 'Published revision not found'));
     const edits = new Map<string, Buffer>(), outputs = new Map<string, Buffer>();
     for (const name of target.formats) outputs.set(name, await this.file(id, revision, name));
     for (const name of target.sources) edits.set(name, await this.file(id, revision, name));
     if (target.archive.startsWith('parametric/')) edits.set('parametric/published.json', await this.file(id, revision, 'parametric/published.json'));
     return this.publish(id, { requestId, restoredFrom: revision, archive: target.archive, primarySource: target.primarySource, sources: target.sources }, outputs, base, edits, async () => {
       const { changes } = await this.compare(id, current.id);
-      if (changes.some(c => current.sources.includes(c.path) || edits.has(c.path))) throw new HttpError(409, '存在未发布源码，请先保存并发布');
+      if (changes.some(c => current.sources.includes(c.path) || edits.has(c.path))) throw new HttpError(409, tr('存在未发布源码，请先保存并发布', 'There is unpublished source; save and publish it first'));
     }, confirmation);
   }
   async restore(id: string, revision: string, expectedFingerprint: string, confirmation?: string) {
     await this.recover(id);
     const target = await this.read(id, revision), comparison = await this.compare(id, revision);
     await this.checkDrafts?.(id);
-    if (comparison.fingerprint !== expectedFingerprint) throw new HttpError(409, '项目已发生变化，请刷新差异后再恢复');
+    if (comparison.fingerprint !== expectedFingerprint) throw new HttpError(409, tr('项目已发生变化，请刷新差异后再恢复', 'The project has changed; refresh the differences before restoring'));
     const releases = await this.publications(id);
     if (releases.length) {
-      if (!releases.some(p => p.id === revision)) throw new HttpError(409, '请从发布历史恢复，内部检查点可单独读取文件');
+      if (!releases.some(p => p.id === revision)) throw new HttpError(409, tr('请从发布历史恢复，内部检查点可单独读取文件', 'Restore from publish history; files in internal checkpoints can be read individually'));
       const backup = await this.snapshot(id, '恢复发布前', 'before-restore');
       await this.restorePublication(id, revision, releases[0].id, randomUUID(), confirmation);
       return { backup, restored: metadata(target) };
     }
     const backup = await this.snapshot(id, `恢复前 · ${target.label}`, 'before-restore');
-    if (backup.fingerprint !== expectedFingerprint) throw new HttpError(409, '项目在备份期间发生变化，请刷新差异后再恢复');
+    if (backup.fingerprint !== expectedFingerprint) throw new HttpError(409, tr('项目在备份期间发生变化，请刷新差异后再恢复', 'The project changed during backup; refresh the differences before restoring'));
     const journal = path.join(this.root(id), 'pending.json');
     await jsonWrite(journal, { backup: backup.id });
     try {
@@ -296,7 +297,7 @@ export class History {
       return { backup, restored: metadata(target) };
     } catch (error) {
       try { await this.recover(id); }
-      catch { throw new HttpError(500, '恢复中断，原项目已保存在恢复前版本中；请检查磁盘后重启以恢复原文件'); }
+      catch { throw new HttpError(500, tr('恢复中断，原项目已保存在恢复前版本中；请检查磁盘后重启以恢复原文件', 'Restore was interrupted; the original project is saved in the pre-restore version. Check the disk, then restart to recover the original files')); }
       throw error;
     }
   }

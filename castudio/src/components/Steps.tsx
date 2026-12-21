@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
+import { tr } from '../../shared/i18n';
 
 /** `current` shows its body; `done` and `open` collapse to a one-line summary and can be reopened; `locked` shows why it is not available yet. */
 export type StepState = 'current' | 'done' | 'open' | 'locked';
@@ -16,7 +17,7 @@ export function Step({ n, title, state, summary, onOpen, children }: { n: number
       <span className="ui-step-num" aria-hidden="true">{state === 'done' ? <Check size={12}/> : n}</span>
       <strong>{title}</strong>
       {!current && summary !== undefined && <span className="ui-step-summary">{summary}</span>}
-      {state === 'done' && <span className="ui-step-edit">修改</span>}
+      {state === 'done' && <span className="ui-step-edit">{tr('修改', 'Edit')}</span>}
       {state === 'open' && <ChevronRight className="ui-step-edit" size={14}/>}
     </button>
     {current && <div className="ui-step-body">{children}</div>}

@@ -2,11 +2,12 @@ import {DEFAULT_OPTIMIZATION_POLICY} from '../shared/optimization.js';
 import type {OptimizationPolicy,OptimizationMetrics} from '../shared/optimization.js';
 import type {ThermalConfig,ThermalSurface,ThermalSelection,ThermalSelectionResult} from '../shared/thermal.js';
 import {HttpError} from './storage.js';
+import {tr} from '../shared/i18n.js';
 export function resolvePolicy(input:Partial<OptimizationPolicy>={}):OptimizationPolicy{
  const p={...DEFAULT_OPTIMIZATION_POLICY,...input};
- for(const [key,value] of Object.entries(p))if(typeof value!=='number'||!Number.isFinite(value)||value<=(key==='maxRepairsPerCandidate'? -1:0))throw new HttpError(400,`无效优化限制 ${key}`);
- for(const k of ['maxAttempts','maxRepairsPerCandidate','stagnationCandidates'] as const)if(!Number.isInteger(p[k]))throw new HttpError(400,`无效优化限制 ${k}`);
- if(p.verificationMeshFactor>=1)throw new HttpError(400,'复核网格比例必须小于1');return p;
+ for(const [key,value] of Object.entries(p))if(typeof value!=='number'||!Number.isFinite(value)||value<=(key==='maxRepairsPerCandidate'? -1:0))throw new HttpError(400,tr(`无效优化限制 ${key}`,`Invalid optimization limit ${key}`));
+ for(const k of ['maxAttempts','maxRepairsPerCandidate','stagnationCandidates'] as const)if(!Number.isInteger(p[k]))throw new HttpError(400,tr(`无效优化限制 ${k}`,`Invalid optimization limit ${k}`));
+ if(p.verificationMeshFactor>=1)throw new HttpError(400,tr('复核网格比例必须小于1','Verification mesh factor must be less than 1'));return p;
 }
 export function rankCandidate(value:OptimizationMetrics,best:OptimizationMetrics,baselineMass:number,policy:OptimizationPolicy){return Number.isFinite(value.maximumC)&&Number.isFinite(value.massKg)&&value.massKg>0&&value.massKg<=baselineMass*policy.massRatio&&(value.maximumC<best.maximumC-1e-6||(Math.abs(value.maximumC-best.maximumC)<=1e-6&&value.massKg<best.massKg));}
 /** A coarse improvement is only verified when the fine mesh confirms its threshold. */

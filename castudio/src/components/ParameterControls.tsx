@@ -6,6 +6,7 @@ import { parameterLabel } from './parameter-label';
 import { api } from '../api';
 import { editValue } from './ChangePill';
 import { useMorph } from '../scene/morph';
+import { tr } from '../../shared/i18n';
 
 type Control = { name: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string; integer?: boolean };
 /** A parameter change to build: a candidate source, or parameter-file values written before the build. */
@@ -25,9 +26,9 @@ const span = (p: Control) => {
 /** What is wrong with a typed value, or '' when it can be built. */
 const invalid = (p: Control, typed: string) => {
   const value = Number(typed), unit = p.unit ? ` ${p.unit}` : '';
-  if (!typed.trim() || !Number.isFinite(value)) return `${p.label}须为数值`;
-  if (p.min !== undefined && p.max !== undefined) return value < p.min || value > p.max ? `${p.label}须为 ${p.min}–${p.max}${unit}` : '';
-  return p.min !== undefined && value < p.min ? `${p.label}不能小于 ${p.min}${unit}` : p.max !== undefined && value > p.max ? `${p.label}不能大于 ${p.max}${unit}` : '';
+  if (!typed.trim() || !Number.isFinite(value)) return tr(`${p.label}须为数值`, `${p.label} must be a number`);
+  if (p.min !== undefined && p.max !== undefined) return value < p.min || value > p.max ? tr(`${p.label}须为 ${p.min}–${p.max}${unit}`, `${p.label} must be ${p.min}–${p.max}${unit}`) : '';
+  return p.min !== undefined && value < p.min ? tr(`${p.label}不能小于 ${p.min}${unit}`, `${p.label} cannot be less than ${p.min}${unit}`) : p.max !== undefined && value > p.max ? tr(`${p.label}不能大于 ${p.max}${unit}`, `${p.label} cannot be greater than ${p.max}${unit}`) : '';
 };
 
 /**
@@ -75,12 +76,12 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
     try { if (await rebuild(request)) setDraft({}); } finally { setWorking(false); }
   };
   if (stale && !working && !edits.length) return <div className="pc">
-    <p role="alert">参数版本已变化</p>
-    <button onClick={() => setDraft({})}>载入最新值</button>
+    <p role="alert">{tr('参数版本已变化', 'The parameter version has changed')}</p>
+    <button onClick={() => setDraft({})}>{tr('载入最新值', 'Load latest values')}</button>
   </div>;
   if (error && !edits.length) return <p className="pi-note" role="alert">{error}</p>;
-  if (text === undefined && !edits.length) return <p>正在读取参数…</p>;
-  if (!controls.length) return <p>暂无可调参数</p>;
+  if (text === undefined && !edits.length) return <p>{tr('正在读取参数…', 'Reading parameters…')}</p>;
+  if (!controls.length) return <p>{tr('暂无可调参数', 'No adjustable parameters')}</p>;
   const moving = (p: Control) => edits.some(e => e.name === p.name);
   return <div className="pc">
     {[...controls.filter(moving), ...controls.filter(p => !moving(p))].map(p => {
@@ -98,9 +99,9 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
         });
       };
       return <div className="pc-row" key={p.name} data-state={edit ? 'busy' : changed.includes(p) ? 'edited' : undefined}>
-        {range && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={range.min} max={range.max} step={range.step ?? 'any'} value={Number.isFinite(number) ? number : p.value} disabled={disabled}
+        {range && <input type="range" aria-label={tr(`${parameterLabel(p)} 滑块`, `${parameterLabel(p)} slider`)} min={range.min} max={range.max} step={range.step ?? 'any'} value={Number.isFinite(number) ? number : p.value} disabled={disabled}
           style={{ ['--fill' as string]: at(number), ...(edit && { ['--target' as string]: at(edit.to) }) }} onChange={e => set(shorten(Number(e.target.value)))}/>}
-        <label title={declared ? `${p.name} · ${p.min} 到 ${p.max}` : `${p.name} · 未声明范围，可直接输入`}><span>{parameterLabel(p)}</span>
+        <label title={declared ? tr(`${p.name} · ${p.min} 到 ${p.max}`, `${p.name} · ${p.min} to ${p.max}`) : tr(`${p.name} · 未声明范围，可直接输入`, `${p.name} · no declared range; type any value`)}><span>{parameterLabel(p)}</span>
           {edit ? <em>→ {shorten(edit.to)}</em> : changed.includes(p) && <s>{shorten(p.value)}</s>}
           <input type="number" aria-label={parameterLabel(p)} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={disabled} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
             onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void apply(); }}/>
@@ -109,7 +110,7 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
       </div>;
     })}
     {problem && <p className="pi-note" role="alert">{problem}</p>}
-    {dirty && <nav className="pc-bar"><button className="pi-primary" disabled={!request || disabled} onClick={() => void apply()}>{working ? <><LoaderCircle className="spin"/>正在重建</> : `重建 · ${changed.length} 项修改`}</button>
-      <button disabled={working} onClick={() => setDraft({})}><RotateCcw/>还原</button></nav>}
+    {dirty && <nav className="pc-bar"><button className="pi-primary" disabled={!request || disabled} onClick={() => void apply()}>{working ? <><LoaderCircle className="spin"/>{tr('正在重建', 'Rebuilding')}</> : tr(`重建 · ${changed.length} 项修改`, `Rebuild · ${changed.length} ${changed.length === 1 ? 'change' : 'changes'}`)}</button>
+      <button disabled={working} onClick={() => setDraft({})}><RotateCcw/>{tr('还原', 'Revert')}</button></nav>}
   </div>;
 }

@@ -4,6 +4,7 @@ import { fieldColor, type SolidSurface } from '../scene/solid-field';
 import type { ThermalSurface } from '../../shared/thermal';
 import { StageCard, StageContext, StageScale } from './Stage';
 import { pickedColor, surfaceExtrema } from './face-feedback';
+import { tr } from '../../shared/i18n';
 
 type Source = { geometry: string; temperatures?: string; frames?: number };
 type Sample = { value: number; point: THREE.Vector3 };
@@ -27,7 +28,7 @@ export function SurfaceProbe({ geometry, temperatures, frames }: Source) {
     setError(''); setResult(undefined); setSample(undefined);
     const load = async (url: string) => {
       const response = await fetch(url, { signal });
-      if (!response.ok) throw Error('表面取样读取失败 · HTTP ' + response.status);
+      if (!response.ok) throw Error(tr('表面取样读取失败 · HTTP ', 'Failed to read surface samples · HTTP ') + response.status);
       return response;
     };
     async function display() {
@@ -37,7 +38,7 @@ export function SurfaceProbe({ geometry, temperatures, frames }: Source) {
         const surface: ThermalSurface = data;
         points = surface.points; indices = surface.faces; unit = '°C';
         const all = new Float32Array(await (await load(temperatures)).arrayBuffer()), count = points.length / 3;
-        if (all.length !== count * frames) throw Error('温度帧与表面节点不匹配');
+        if (all.length !== count * frames) throw Error(tr('温度帧与表面节点不匹配', 'Temperature frames do not match the surface nodes'));
         values = all.slice(all.length - count);
       } else {
         const surface: SolidSurface = data;
@@ -47,7 +48,7 @@ export function SurfaceProbe({ geometry, temperatures, frames }: Source) {
       }
       if (signal.aborted) return;
       if (!indices.length || indices.length % 3 || points.length !== values.length * 3 || !points.every(Number.isFinite)
-        || !values.every(Number.isFinite) || !indices.every(i => Number.isInteger(i) && i >= 0 && i < values.length)) throw Error('表面网格与节点值不匹配');
+        || !values.every(Number.isFinite) || !indices.every(i => Number.isInteger(i) && i >= 0 && i < values.length)) throw Error(tr('表面网格与节点值不匹配', 'Surface mesh does not match the node values'));
       const { low, high } = surfaceExtrema(indices, values);
       const vertex = (i: number) => new THREE.Vector3().fromArray(points, i * 3);
       const min = { value: values[low], point: vertex(low) }, max = { value: values[high], point: vertex(high) };
@@ -71,18 +72,18 @@ export function SurfaceProbe({ geometry, temperatures, frames }: Source) {
   }, [geometry, temperatures, frames, field, view]);
   const format = (s: Sample) => Number(s.value.toPrecision(5)) + ' ' + result?.unit;
   return <>
-    {!temperatures && <select className="ui-select" aria-label="取样变量" value={field} onChange={e => setField(e.target.value === 'stress' ? 'stress' : 'displacement')}>
-      <option value="stress">等效应力</option><option value="displacement">总位移</option>
+    {!temperatures && <select className="ui-select" aria-label={tr('取样变量', 'Sampled quantity')} value={field} onChange={e => setField(e.target.value === 'stress' ? 'stress' : 'displacement')}>
+      <option value="stress">{tr('等效应力', 'Von Mises stress')}</option><option value="displacement">{tr('总位移', 'Total displacement')}</option>
     </select>}
-    {error ? <p role="alert" className="form-error">{error}</p> : !result ? <p>读取表面节点…</p> :
-      <StageCard title={temperatures ? '末帧表面温度' : field === 'stress' ? '表面等效应力' : '表面总位移'}>
+    {error ? <p role="alert" className="form-error">{error}</p> : !result ? <p>{tr('读取表面节点…', 'Reading surface nodes…')}</p> :
+      <StageCard title={temperatures ? tr('末帧表面温度', 'Surface temperature, last frame') : field === 'stress' ? tr('表面等效应力', 'Surface von Mises stress') : tr('表面总位移', 'Surface total displacement')}>
         <StageScale low={format(result.min)} high={format(result.max)}/>
         <div className="face-legend">
-          <button onClick={() => show(result.min)}><i style={{ background: '#' + fieldColor(0).getHexString() }}/>最低点</button>
-          <button onClick={() => show(result.max)}><i style={{ background: '#' + fieldColor(result.max.value === result.min.value ? 0 : 1).getHexString() }}/>最高点</button>
+          <button onClick={() => show(result.min)}><i style={{ background: '#' + fieldColor(0).getHexString() }}/>{tr('最低点', 'Minimum')}</button>
+          <button onClick={() => show(result.max)}><i style={{ background: '#' + fieldColor(result.max.value === result.min.value ? 0 : 1).getHexString() }}/>{tr('最高点', 'Maximum')}</button>
         </div>
         {sample && <output className="face-key"><i style={{ background: pickedColor }}/>{format(sample)}</output>}
-        <p>{sample ? 'XYZ · ' + sample.point.toArray().map(n => (n * 1000).toFixed(2)).join(' / ') + ' mm' : '点击模型，读取三角面中心值'}</p>
+        <p>{sample ? 'XYZ · ' + sample.point.toArray().map(n => (n * 1000).toFixed(2)).join(' / ') + ' mm' : tr('点击模型，读取三角面中心值', 'Click the model to read the value at a triangle center')}</p>
       </StageCard>}
   </>;
 }

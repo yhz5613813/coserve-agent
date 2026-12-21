@@ -9,6 +9,8 @@ import { runProcess } from './process.js';
 import {readThermalPreview,thermalPreviewBytes} from './thermal-preview.js';
 import {ThermalResource} from './thermal-resource.js';
 import type { ThermalConfig, ThermalRun, ThermalManifest, ThermalProbe } from '../shared/thermal.js';
+import { tr } from '../shared/i18n.js';
+import { outsideRequest } from './locale.js';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export const THERMAL_NOT_INSTALLED = '热仿真组件未安装';
 export const thermalRuntimeFile = (store: Store) => path.join(store.root, 'thermal-runtime.json');
@@ -24,7 +26,7 @@ export class Thermal {
     const config = await jsonRead<{executable:string; device?:string}|null>(thermalRuntimeFile(this.store), null) ?? (process.env.STUDIO_THERMAL_PYTHON ? { executable: process.env.STUDIO_THERMAL_PYTHON } : null);
     if (!config) return null;
     const device = config.device ?? 'cpu';
-    if (device !== 'cpu' && device !== 'cuda') throw new HttpError(400, '热仿真设备必须为 cpu 或 cuda');
+    if (device !== 'cpu' && device !== 'cuda') throw new HttpError(400, tr('热仿真设备必须为 cpu 或 cuda', 'Thermal simulation device must be cpu or cuda'));
     return {...config, device};
   }
   async config() { const config = await this.runtime(); if (!config) throw new HttpError(422, THERMAL_NOT_INSTALLED); return config; }
@@ -34,20 +36,20 @@ export class Thermal {
     // An explicit executable may be probed (and saved) before any runtime is installed.
     const config = value === undefined ? await this.config() : await this.runtime() ?? { executable: undefined, device: 'cpu' };
     const executable = value ?? config.executable;
-    if (typeof executable !== 'string' || executable.length > 2048 || /[\0\r\n]/.test(executable) || (!path.isAbsolute(executable) && !['python','python3'].includes(executable))) throw new HttpError(400, '请填写 Python 解释器绝对路径');
+    if (typeof executable !== 'string' || executable.length > 2048 || /[\0\r\n]/.test(executable) || (!path.isAbsolute(executable) && !['python','python3'].includes(executable))) throw new HttpError(400, tr('请填写 Python 解释器绝对路径', 'Enter the absolute path of the Python interpreter'));
     let log = '';
     try {
       const result = await runProcess(executable, ['-I','-X','utf8','-m','thermal_sim','doctor','--device',config.device], { cwd: os.tmpdir(), timeout: 60000, output: s => { log = (log + s).slice(-16000); } });
       const line = log.split(/\r?\n/).find(l => l.startsWith('THERMAL_RESULT='));
       const body = line ? JSON.parse(line.slice(15)) : null;
-      if (result.code !== 0 || result.timedOut || body?.schema_version !== 1 || body?.ok !== true) throw new Error(log || '检测超时或缺少 thermal-sim');
-      if (body.compute?.device !== config.device) throw new Error('热仿真实际设备与配置不一致');
-      return { ok: true, executable, version: body.version, message: body.compute.device === 'cuda' ? `热仿真 GPU 可用：${body.compute.name}` : '热仿真包与 CPU 依赖可用' };
+      if (result.code !== 0 || result.timedOut || body?.schema_version !== 1 || body?.ok !== true) throw new Error(log || tr('检测超时或缺少 thermal-sim', 'Check timed out or thermal-sim is missing'));
+      if (body.compute?.device !== config.device) throw new Error(tr('热仿真实际设备与配置不一致', 'The thermal simulation device in use does not match the configuration'));
+      return { ok: true, executable, version: body.version, message: body.compute.device === 'cuda' ? tr(`热仿真 GPU 可用：${body.compute.name}`, `Thermal simulation GPU available: ${body.compute.name}`) : tr('热仿真包与 CPU 依赖可用', 'Thermal simulation package and CPU dependencies available') };
     } catch (e) { return { ok: false, executable, message: (e as Error).message.slice(-3000) }; }
   }
   async saveRuntime(value: unknown) { const probe = await this.probe(value); if (!probe.ok) throw new HttpError(422, probe.message); await jsonWrite(thermalRuntimeFile(this.store), { ...await this.runtime(), executable: probe.executable }); return probe; }
   private directory(project: string, run?: string) {
-    if (run !== undefined && !/^[a-f0-9-]{36}$/.test(run)) throw new HttpError(400, '无效仿真编号');
+    if (run !== undefined && !/^[a-f0-9-]{36}$/.test(run)) throw new HttpError(400, tr('无效仿真编号', 'Invalid simulation ID'));
     return path.join(this.store.projectRoot(project), 'thermal', run || '');
   }
   private work(project: string, run: string) { this.directory(project,run); return path.join(this.store.root, 'thermal-work',run); }
@@ -62,7 +64,7 @@ export class Thermal {
     const active = this.active.get(project);
     if (active?.run.id === id && !['running','queued'].includes(active.run.state)) await active.done;
     const run = active?.run.id === id ? structuredClone(active.run) : await jsonRead<ThermalRun | null>(path.join(this.directory(project,id),'run.json'),null);
-    if (!run) throw new HttpError(404,'仿真不存在');
+    if (!run) throw new HttpError(404,tr('仿真不存在','Simulation not found'));
     if (run.state === 'running') run.progress = await jsonRead(path.join(this.work(project,id),'output/job/status.json'), run.progress);
     if(run.state!=='succeeded'){
       try{run.preview=await readThermalPreview(path.join(this.work(project,id),'output/preview'),run.sourceHash);}
@@ -78,14 +80,14 @@ export class Thermal {
     try {
       const releaseProject=this.store.acquire(project,'运行热仿真');release=releaseProject;
       await this.store.project(project);
-      if(typeof input.source!=='string' || !/\.(step|stp|stl)$/i.test(input.source)) throw new HttpError(400,'请选择项目中的 STEP/STL 实体');
-      if(!['mm','cm','m'].includes(String(input.units))) throw new HttpError(400,'请选择模型单位');
-      if(!input.config || typeof input.config!=='object' || Array.isArray(input.config) || JSON.stringify(input.config).length>400000) throw new HttpError(400,'无效仿真工况');
+      if(typeof input.source!=='string' || !/\.(step|stp|stl)$/i.test(input.source)) throw new HttpError(400,tr('请选择项目中的 STEP/STL 实体','Choose a STEP/STL solid in the project'));
+      if(!['mm','cm','m'].includes(String(input.units))) throw new HttpError(400,tr('请选择模型单位','Choose the model units'));
+      if(!input.config || typeof input.config!=='object' || Array.isArray(input.config) || JSON.stringify(input.config).length>400000) throw new HttpError(400,tr('无效仿真工况','Invalid simulation load case'));
       const file=await safePath(this.store.workspace(project),input.source), stat=await fs.stat(file);
-      if(!stat.isFile() || stat.size>100*1024*1024 || !stat.size) throw new HttpError(413,'模型必须为 100 MB 以内的非空文件');
+      if(!stat.isFile() || stat.size>100*1024*1024 || !stat.size) throw new HttpError(413,tr('模型必须为 100 MB 以内的非空文件','The model must be a non-empty file of at most 100 MB'));
       const bytes=await fs.readFile(file), sourceHash=hash(bytes);
-      if(input.expectedHash && input.expectedHash!==sourceHash) throw new HttpError(409,'模型已变化，请重新选择');
-      if(input.surfaceHash!==undefined&&(typeof input.surfaceHash!=='string'||!/^[a-f0-9]{64}$/.test(input.surfaceHash)))throw new HttpError(400,'热表面摘要无效');
+      if(input.expectedHash && input.expectedHash!==sourceHash) throw new HttpError(409,tr('模型已变化，请重新选择','The model has changed; choose it again'));
+      if(input.surfaceHash!==undefined&&(typeof input.surfaceHash!=='string'||!/^[a-f0-9]{64}$/.test(input.surfaceHash)))throw new HttpError(400,tr('热表面摘要无效','Invalid thermal surface hash'));
       const {executable,device}=await this.config();
       const run: ThermalRun={id:randomUUID(),source:input.source,sourceHash,units:input.units as ThermalRun['units'],config:structuredClone(input.config) as ThermalConfig,executable,createdAt:new Date().toISOString(),state:'running',log:'',files:[],
         surfaceHash:input.surfaceHash as string|undefined};
@@ -94,7 +96,7 @@ export class Thermal {
       await jsonWrite(path.join(work,'request.json'),{schema_version:1,geometry:{path:source,units:run.units,sha256:sourceHash,...(run.surfaceHash?{surface_sha256:run.surfaceHash}:{})},simulation:run.config,device});
       await this.persist(project,run);
       const abort=new AbortController();
-      const done=Promise.resolve().then(()=>this.execute(project,run,abort.signal,releaseProject)).finally(()=>{this.active.delete(project);releaseCPU();});
+      const done=outsideRequest(()=>Promise.resolve().then(()=>this.execute(project,run,abort.signal,releaseProject))).finally(()=>{this.active.delete(project);releaseCPU();});
       this.active.set(project,{run,abort,done});dispatched=true;
       void done.catch(e=>console.error('保存仿真记录失败',e));return structuredClone(run);
     } finally { this.pending--; if(!dispatched){release?.();releaseCPU();} }
@@ -128,34 +130,34 @@ export class Thermal {
   async cancel(project:string,id:string){await this.read(project,id);const active=this.active.get(project);if(active?.run.id===id){active.abort.abort();await active.done;}return this.read(project,id);}
   async file(project:string,id:string,relative:string){
     const run=await this.read(project,id),item=run.files.find(f=>f.path===relative);
-    if(run.state!=='succeeded'||!item)throw new HttpError(404,'没有可用结果文件');
+    if(run.state!=='succeeded'||!item)throw new HttpError(404,tr('没有可用结果文件','No result file available'));
     const file=await safePath(path.join(this.work(project,id),'output'),relative),stat=await fs.stat(file);
-    if(!stat.isFile()||stat.size!==item.size)throw new HttpError(409,'结果文件已变化');
-    const bytes=await fs.readFile(file);if(hash(bytes)!==item.hash)throw new HttpError(409,'结果文件摘要已变化');return bytes;
+    if(!stat.isFile()||stat.size!==item.size)throw new HttpError(409,tr('结果文件已变化','The result file has changed'));
+    const bytes=await fs.readFile(file);if(hash(bytes)!==item.hash)throw new HttpError(409,tr('结果文件摘要已变化','The result file hash has changed'));return bytes;
   }
   /** Geometry keeps the same URL while a task transitions from preview to final results. */
   async geometry(project:string,id:string){
     const run=await this.read(project,id);
     if(run.state==='succeeded')return this.file(project,id,'model/display.json');
-    if(!run.preview)throw new HttpError(404,'尚未生成实时温度场');
+    if(!run.preview)throw new HttpError(404,tr('尚未生成实时温度场','No live temperature field yet'));
     return thermalPreviewBytes(path.join(this.work(project,id),'output/preview'),'surface.json',run.preview.geometry_sha256);
   }
   /** Read exactly one committed unfinished frame; no incomplete data is exposed as a final result. */
   async previewFrame(project:string,id:string,index:number){
     const run=await this.read(project,id);
     const frame=run.preview?.frames[index];
-    if(!Number.isSafeInteger(index)||index<0||!frame)throw new HttpError(404,'实时温度帧不存在');
+    if(!Number.isSafeInteger(index)||index<0||!frame)throw new HttpError(404,tr('实时温度帧不存在','Live temperature frame not found'));
     return thermalPreviewBytes(path.join(this.work(project,id),'output/preview'),`frames/${String(index).padStart(6,'0')}.bin`,frame.sha256,run.preview!.vertices*4);
   }
   async publish(project:string,id:string){
     const release=this.store.acquire(project);
     try{
       await this.history.recover(project);const run=await this.read(project,id);
-      if(run.state!=='succeeded')throw new HttpError(409,'只能保存已完成仿真');
+      if(run.state!=='succeeded')throw new HttpError(409,tr('只能保存已完成仿真','Only completed simulations can be saved'));
       if(run.publishedRevision)return {path:run.published!};
       const prefix=`simulations/${id}`,target=await safePath(this.store.workspace(project),prefix,false);
       if(!run.published){
-        try{await fs.access(target);throw new HttpError(409,'保存目录已存在');}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+        try{await fs.access(target);throw new HttpError(409,tr('保存目录已存在','The save folder already exists'));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
         const staging=path.join(this.directory(project,id),'publish');await fs.mkdir(staging,{recursive:true});
         for(const item of run.files){const bytes=await this.file(project,id,item.path),file=await safePath(staging,item.path,false);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,bytes);}
         await jsonWrite(path.join(staging,'studio-simulation.json'),{id,source:run.source,sourceHash:run.sourceHash,revision:run.revision,config:run.config,engine:run.result?.engine_version});
