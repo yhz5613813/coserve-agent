@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## CoServe AI brand adaptation
 
-The local fork fills sidebar and home brand slots with the original company artwork in every build profile. The compact mark shows the C from that wordmark; the whale animation is not mounted.
+The local fork fills sidebar and home brand slots with the original company artwork in every build profile. The compact mark shows the C from that wordmark; the whale animation is not mounted. The `conversation.hero.frame` layer instead paints a dot field ([`src/client/hero-field/`](src/client/hero-field/)) whose circular water ripples start where the cursor rests, brakes, or presses on blank space; it runs frames only while ripples move, shows static dots under reduced motion, and makes the scroll body drop its CSS dot background through the canvas's `data-hero-field` mark.
 
 ## Summary
 
