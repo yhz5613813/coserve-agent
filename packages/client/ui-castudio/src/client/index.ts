@@ -12,14 +12,14 @@ import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { CadController, projectForWorkspace, type CadProject } from './cad-controller.ts'
-import { attachCadReference, stagePart, cadPartRule, choice, partSource, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from './cad-reference.ts'
+import { attachCadReference, stagePart, unstageReference, cadPartRule, choice, partSource, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from './cad-reference.ts'
 import { PinnedPart, CadPartReference, CadReference } from './CadReference.tsx'
 import { CadDock, type PartChoiceFace } from './PartChoice.tsx'
 import { PartBadge } from './PartBadge.tsx'
 import { CAD_PART_SOURCE } from './cad-reference.ts'
 import { constraintDraft, reviewedPrompt, type ReviewFace, type ReviewState } from './ModelReview.tsx'
 import { constraintSource } from './constraint-source.ts'
-import { analysisRequest, constraintHistory, clearReviewedRows, continueWithoutRows } from './constraint-review.ts'
+import { analysisRequest, newPartAnalysisRequest, constraintHistory, clearReviewedRows, continueWithoutRows } from './constraint-review.ts'
 import { partSubgroup, recentParts, recommendPart } from './part-choice.ts'
 import { CadWorkspace, CadOpenButton, type CadFace } from './CadWorkspace.tsx'
 import { CadResults, type CadResultFace } from './ResultCard.tsx'
@@ -307,7 +307,13 @@ export function apply(ctx: Context): void {
       openCad()
       controller.requestOpen(sessionId, { projectId, part: part.slug, partId: part.partId, revision: part.currentRevision ?? null })
     },
-    decline: () => declinedParts.update((state) => { state.declined.push(sessionId) }),
+    removeReference: (projectId, part) => {
+      const binding = ctx.sessions.binding(sessionId)
+      if (binding === undefined) return
+      unstageReference(ctx.conversation.input.for(binding.ctx), span =>
+        binding.ctx.bail(binding.ctx, 'slash/input-insert-text', { text: '', span }) === true, projectId, part)
+    },
+    decline: () => declinedParts.update((state) => { if (!state.declined.includes(sessionId)) state.declined.push(sessionId) }),
   })
   const newReview = () => createSnapshotStore<ReviewState>({ enabled: false, sheet: null })
   const reviews = new WeakMap<Context, ReturnType<typeof newReview>>()
@@ -393,7 +399,9 @@ export function apply(ctx: Context): void {
     if (confirming === scope && state.sheet) return state.sheet.clear ? clearReviewedRows : reviewedPrompt('', state.sheet.rows)
     const drawings = ctx.conversation.draftImageUrls(attempt.attachmentIds)
     reviewFor(scope, sessionId).set({ ...state, drawings })
-    return attempt.draftSnapshot + '\n' + analysisRequest
+    const targeted = ctx.conversation.input.for(scope).state.getSnapshot().occurrences.some(item => item.source === CAD_PART_SOURCE)
+      || !!ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.cadPart
+    return attempt.draftSnapshot + '\n' + (targeted ? analysisRequest : newPartAnalysisRequest)
   })
   const reviewFace = (id: SessionId): ReviewFace => {
     const scope = ctx.sessions.binding(id)!.ctx

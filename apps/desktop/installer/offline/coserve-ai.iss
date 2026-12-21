@@ -95,8 +95,8 @@ Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: solidbreak dele
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\FileSystem"; ValueType: dword; ValueName: "LongPathsEnabled"; ValueData: 1; Check: IsAdminInstallMode
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Check: NoSharedShortcut('{commonprograms}')
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon; Check: NoSharedShortcut('{commondesktop}')
 
 [UninstallDelete]
 ; Python caches, runtime state and the project-folder choice written after installation.
@@ -184,6 +184,12 @@ function DefaultDir(Param: String): String;
 begin
   Result := RemoveBackslashUnlessRoot(ExistingDir);
   if Result = '' then Result := ExpandConstant('{sd}\CoServeAI');
+end;
+
+// A per-user install adds no shortcut beside an all-users one of the same name, which it has no right to remove.
+function NoSharedShortcut(Folder: String): Boolean;
+begin
+  Result := IsAdminInstallMode or not FileExists(ExpandConstant(Folder) + '\{#AppName}.lnk');
 end;
 
 function InstallSucceeded: Boolean;
@@ -581,13 +587,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code, I: Integer;
 begin
-  // Coalesce per-user remnants only after a successful all-users upgrade of the same directory.
-  if (CurStep = ssDone) and IsAdminInstallMode and (RegisteredVersion(HKCU, WizardDirValue) <> '') then begin
+  // A successful all-users install leaves the signed-in user one shortcut of each kind and one registration for the same directory.
+  if (CurStep = ssDone) and IsAdminInstallMode then begin
     DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
     DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
     DeleteFile(ExpandConstant('{userprograms}\Coserve CAD.lnk'));
     DeleteFile(ExpandConstant('{userdesktop}\Coserve CAD.lnk'));
-    if not RegDeleteKeyIncludingSubkeys(HKCU, UninstallKey) then
+    if (RegisteredVersion(HKCU, WizardDirValue) <> '') and not RegDeleteKeyIncludingSubkeys(HKCU, UninstallKey) then
       Log('Could not remove the duplicate per-user registration.');
   end;
   if CurStep <> ssPostInstall then Exit;

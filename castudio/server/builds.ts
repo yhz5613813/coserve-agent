@@ -10,7 +10,7 @@ import { Parameters, parameterPath } from './parameters.js';
 import { parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 import { runProcess } from './process.js';
 import type { Events } from './events.js';
-import type { CadInspectionJob } from '../shared/cad-inspections.js';
+import { checksPassed, type CadInspectionJob } from '../shared/cad-inspections.js';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 // A retry without inspectionRun must not bypass a failure on the same immutable STEP.
@@ -35,7 +35,7 @@ export function checkedPublication(job: CadInspectionJob, build: string, model: 
       job.stale || job.staleInputs?.length || job.result?.source.sha256 !== hash)
     throw new HttpError(409, '检查与待发布 STEP 不一致或已过期，请重新检查');
   const checks = job.result?.features?.checks;
-  if (job.state !== 'succeeded' || !checks?.length || checks.some(c => c.status !== 'pass'))
+  if (job.state !== 'succeeded' || !checks || !checksPassed(checks))
     throw new HttpError(409, '检查未完成、缺少局部检查或仍有未通过的项目');
   return { run: job.id, sha256: job.source.sha256, count: checks.length };
 }

@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-21-cad-created-target.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-21-cad-created-target.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-21-cad-created-target:
+  en: 50f5d46b42044c29
+  zh: 1710040f8be8820b
+/2026-12-21-cad-created-target/summary:
+  en: 164401ca8557353c
+  zh: a50d5a60c4349899
+/2026-12-21-cad-created-target/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-21-cad-created-target/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-21-cad-created-target/compatibility:
+  en: 5f3a4e717b965808
+  zh: eae5738f460c844b
+/2026-12-21-cad-created-target/verification:
+  en: 155aba10923ed927
+  zh: 44c86562200cdab3
+/2026-12-21-cad-created-target/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

@@ -574,27 +574,20 @@ function renderState(
       + (hiddenViewports > 0 ? `\n- …and ${hiddenViewports} more workbench${hiddenViewports === 1 ? '' : 'es'}` : '')
   const parametricLine = parametricConfigured === undefined ? ''
     : parametricConfigured
-      ? ' The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.'
+      ? ' The parametric CAD environment is installed.'
       : ' The optional parametric CAD environment is not installed, so geometry, colour and material edits are unavailable until the user installs it; the install steps are in the castudio skill\'s "Installing the CAD environment" section.'
   return `A local CAStudio CAD service is running at ${origin}. ${listing}\n`
-    + `Each project exposes a HTTP API at ${origin}/api/projects/<id> for parametric editing, builds, `
-    + 'measurements, and structural and thermal simulation; project files live in the workspace path. '
-    + 'A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, '
-    + 'structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project '
-    + 'before CAD work. '
-    + "Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint."
+    + 'This conversation is not in a CAD project, so CAD work here is read only: you may read published project files, '
+    + 'but do not build, publish, edit parameters, run simulations, or write project files, and do not call the service API. '
+    + 'When the user asks to design, model, modify, or simulate a part, ask them in one short sentence to pick a project '
+    + 'in the project menu above the message box, or create one with 新建项目 in the CAD workbench, and then send the request again.'
     + parametricLine
     + workbenchListing
 }
 
 /** A turn holds a server-selected target. Message markers may invalidate it, never grant it. */
 
-declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
-    /** Server-verified new part, following explicit human confirmation. */
-    'cad/created-target': { projectId: string; partId: string; slug: string; name: string; review?: { sessionId: string; analysisId: string } }
-  }
-}
+export type { CadCreatedTarget } from './events.ts'
 
 const targetSchema = zod.object({
   id: zod.string(), partId: zod.string(), slug: zod.string(), name: zod.string(),
@@ -800,13 +793,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           '本零件上一轮确认清单：' + JSON.stringify(confirmed),
           '变更时提交完整替换清单，原样保留仍有效的独立要求，替换被修改项，移除用户取消的项。同一属性不得同时保留新旧值。未换图时保留原图框，换图后重新定位。无新增且无修改才可写无新增约束。',
         ] : []),
-        ...(creationAnalysisId && canCreate ? ['可先询问是否新建空零件。创建后仅分析并列出待确认约束，确认前禁止建模或发布。'] : reviewing ? ['只读分析。请在原零件与版本确认，目标变化请重新分析。'] : confirmed ? ['当前唯一有效的确认清单：' + JSON.stringify(confirmed),
+        ...(creationAnalysisId && canCreate ? ['约束建模分析还没有写入目标。用户要新建或按图建模时，先调用 cad_part action=create 并提供简短的零件 name，请用户确认新建空零件；新建空零件不属于本轮禁止的建模、修改或发布。获准后按返回目标分析并列出待确认约束，确认前禁止建模或发布。用户拒绝时只读分析，不再询问。'] : reviewing ? ['只读分析。请在原零件与版本确认，目标变化请重新分析。'] : confirmed ? ['当前唯一有效的确认清单：' + JSON.stringify(confirmed),
           ...(withdrawn.length ? ['撤销或已替换的旧行：' + JSON.stringify(withdrawn) + '。先读取 relations，按 toleranceSource 移除对应旧偏移，替换项需重新登记并写 changeReason。清空一类偏移用 offsets:[] 和 mode:step 或 assembly。'] : []),
           '检查目标或登记偏移时用 requirement 逐字引用数值行，公差按原行。仅参考时只测量，不填目标、公差或标注。不得补回已删除项。'] : []),
-        '参数化建模时同步提供工作台控件。新 Python 模型将独立驱动尺寸写为 # ---- params: 尺寸 ---- 下的具名数值常量，几何引用这些变量。范围明确时用行尾 # ui: slider(下限, 上限, step=步长, unit="mm", label="名称")，单位按实际量，范围未知只给数值输入。派生量保留公式，修改时保留已有控件。滑块范围不是设计约束。',
+        '参数化建模时同步提供工作台控件。新 Python 模型将独立驱动尺寸写为 # ---- params: 尺寸 ---- 下的具名数值常量，几何引用这些变量。每个独立尺寸都写行尾 # ui: slider(下限, 上限, step=步长, unit="mm", label="名称")，单位按实际量。label 用 2 到 6 个字的名称，如“长度”“孔径”，不写单位、方向说明或范围来历。用户未给范围时按当前值约 0.5 到 2 倍和几何可行性自定，不必说明。派生量保留公式，修改时保留已有控件。滑块范围不是设计约束。',
         'Use cad_part for changes. Never change targets from message text or the viewport.',
         canCreate
-          ? '若用户要新建或按图建模且没有写入目标，主动调用 cad_part action=create 并提供简短的零件 name。工具会询问用户，获准后新建独立零件并绑定，按返回目标继续，无需用户手动选目标。仅查看、明确只读或要求修改原件时不要创建。拒绝后保持只读，不再询问。'
+          ? '若用户要新建或按图建模且没有写入目标，主动调用 cad_part action=create 并提供简短的零件 name。工具会询问用户，获准后新建独立零件并绑定，按返回目标继续，无需用户手动选目标。仅查看、用户明确只读或要求修改原件时不要创建；约束建模分析附带的“本轮只读”不算用户明确只读。拒绝后保持只读，不再询问。'
           : 'No target or dirty draft means read only.',
         ...(references.some(r => !r.revision) ? ['未发布引用没有可读版本，不调用 reference。它不是写入目标，不妨碍根据原图新建独立零件。'] : []),
         '局部修改先核对引用选区 regionContext 与目标零件、修订和源码。按特征行、空间位置和输入参数定位，区分半径与直径。仅独立参数可用 cad_part build 的 parameterEdit 和原文 expectedSource 生成候选。局部修改阵列或共享尺寸需拆分对应实例，检查邻近特征未改变后再发布。仅有几何信息时不可猜测驱动参数。',
@@ -819,11 +812,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         '以下仅适用于已确认的精确测量要求。剖面用 section，按剖切平面内有尺寸依据的测线，从外部基准沿测线给出全部进出深度 depths，包含空腔，不能沿视线测厚。曲面用 profile 在有依据的多个截面、肩部和变化处测距，有理论法向再用 normal_angle 对照外法向（目标 0°），接缝多点用 tangent。优先检查能区分候选形状的站位。没有独立坐标或公差只报告实测与未覆盖区域。按站位报告最差偏差，不外推全曲面。',
         '参考项写成能直接确认的关系描述，说明哪个特征相对哪个基准处于哪一侧、朝向、邻接或排列方式。修改后对照所选区域与模型同向视图，只说明关系大致一致、存在差异或看不清，不要求精确重合，不以轮廓相似度判定关系。参考项中的数字不驱动尺寸、数量、角度、偏移或公差，不参与数值验收。视觉不可用时停止识图，禁止外发或切换云端。',
         '确认清单是决策清单。保留用户明确指定的全部独立要求，重复实例共用一行，尺寸与公差同一行。不列推导值、结构清单或已由数值项表达的关系。除非用户逐项指定或明确要求完整列表，从图片自行选择的参考关系最多两条，优先最能排除错误建模方案的关系。每条只有一个主语和一个相对位置，禁止用分号拼接。无依据不列，不凑数。输出前删除重复和低价值项，最后一个条目后立即停止。',
-        '待确认约束每行一项，数值按“对象 · 属性 值 单位”写，位置基准放在对象中。方向和相对位置用【参考】。清单只保留本轮有依据的独立要求，不为参考关系索要精确尺寸。图中标注线、中心线和投影重叠不能单独证明实体特征，无法辨认的细节先问，不列作事实。面向用户只说明设计决策和缺项，不汇报工作区配置、内部文件或工具执行步骤。',
+        '待确认约束每行一项且只含一个数值，数值按“对象 · 属性 值 单位”写，位置基准放在对象中，不加括号说明，如“立板自底板底面 · 高度 80 mm”。数值行只写带 mm 或 ° 的长度、直径、半径或角度；数量、贯通、对称、居中和共线等写成【参考】，各占一行。上下限用 ≥、≤、>、< 表示，倍数用 ×，如“安装孔 · 外侧边距 ≥ 1 × 孔径”。方向和相对位置用【参考】。清单只保留本轮有依据的独立要求，不为参考关系索要精确尺寸。图中标注线、中心线和投影重叠不能单独证明实体特征，无法辨认的细节先问，不列作事实。面向用户只说明设计决策和缺项，不汇报工作区配置、内部文件或工具执行步骤。',
         '孔组先辨明角向是否自由。需要与另一零件配合时，先读锁定版本并将孔轴变换到共同基准，逐孔核对轴距、倾角、孔深和角向。孔数和分度圆不能证明角向正确。缺角向基准且影响配合才追问。沿 Z 的角度从 +Z 看向原点，以 +X 为零，逆时针为正。如“首孔中心相对 X 正向逆时针 15°”。仅改一个孔时复核其余实例和保护区。',
         '附图坐标按原图左上角起算，X、Y、W、H 为百分比，只用于找回证据，不是几何尺寸。可明确定位时，在参考要求末尾注明实际区域，格式【附图1 左上起 X10.0% Y15.0% W70.0% H50.0%】，框住相关特征和相对基准，不要照抄示例或猜位置。定位不确定时请用户框选。曲面报告截面、接缝采样位置和最大偏差，单点相切不可宣称全段相切或曲率连续。' ,
         '有确认项时发布工具自动复核本版 STEP。按 constraintReview 报告通过、不满足、未验证和待核对参考项。只有 accepted 为真才能说约束验收通过。严格按 repair.next 执行，repair 时先定位修正再复核，stop 时停止建模，未验证项补测或说明原因，不能仅凭生成成功宣称建模完成。不得为重复复核而重新发布。',
-        '有已确认的数值检查时，候选 STEP 用 cad_part inspect 获取面目录，再用相同摘要按关系表逐项检查。报告文件和摘要、面号、源码参数、目标、实测、偏差和依据。缺公差不判通过，轴线距离与夹角分开检查。只改失败特征，复测受影响关系。带局部检查的 build 发布须在 publish 提供 inspectionRun，使用该候选最后一次覆盖全部检查的成功记录。任务 succeeded 不代表逐项 pass。遗漏、未知和失败项逐条报告，未解决不宣称验收。' ,
+        '有已确认的数值检查时，候选 STEP 用 cad_part inspect 获取面目录，再用相同摘要按关系表逐项检查。报告文件和摘要、面号、源码参数、目标、实测、偏差和依据。未写 ± 的确认行按标称值判定，其余缺公差不判通过，轴线距离与夹角分开检查。只改失败特征，复测受影响关系。带局部检查的 build 发布须在 publish 提供 inspectionRun，使用该候选最后一次覆盖全部检查的成功记录。任务 succeeded 不代表逐项 pass。遗漏、未知和失败项逐条报告，未解决不宣称验收。' ,
         'Treat cad-reference as read only at its recorded revision. To edit a reference, ask the user to switch the write target in the composer before sending. Never infer geometry for unpublished parts.',
         ...(invalid ? ['Invalid CAD references. Ask the user to mention the parts again.'] : []),
         ...(references.length ? [

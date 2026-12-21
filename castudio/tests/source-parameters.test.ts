@@ -35,6 +35,13 @@ test('reads literals of params cells and ui lines only', () => {
     ['LOOSE', 'LOOSE', 7, 1, 9, undefined, undefined],
   ]);
 });
+test('a plain comment gives a short label and its leading unit', () => {
+  const text = '# ---- params: 垫块 ----\nLENGTH_X = 40.0  # mm, X 向长度，未提供调整范围，使用数值输入\nHOLES = 4  # 孔数（均布）\n';
+  assert.deepEqual(sourceParameters(text).map(p => [p.name, p.label, p.unit, p.integer]), [
+    ['LENGTH_X', 'X 向长度', 'mm', false],
+    ['HOLES', '孔数', undefined, true],
+  ]);
+});
 test('writes values in place and reports the difference', () => {
   const next = withSourceValues(source.replaceAll('\n', '\r\n'), { thickness: 14, length: 130, radius: 26.5 });
   assert.equal(next, source.replaceAll('\n', '\r\n').replace('thickness = 12', 'thickness = 14').replace('length = 120.0', 'length = 130.0').replace('25.0, comment', '26.5, comment'));

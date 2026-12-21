@@ -284,7 +284,7 @@ describe('castudio-context injection', () => {
     await fire(ctx, sessionAgent(session), 1, 1)
     expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(true)
     expect(contextTexts(session)[0]).toContain('"revision":"r7"')
-    for (const rule of ['每孔移动多少', '剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性', '忽略参考图内所有数字', '缺公差不判通过', '不要主动附加软件格式或原生特征树免责声明',
+    for (const rule of ['每孔移动多少', '剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性', '忽略参考图内所有数字', '未写 ± 的确认行按标称值判定，其余缺公差不判通过', '不要主动附加软件格式或原生特征树免责声明',
       '数值约束和参考约束都须用户明确确认，二者均可选', '不为参考关系索要精确尺寸',
       '禁止用候选模型反填', 'annotation', '全部进出深度 depths', 'normal_angle', '不外推全曲面'])
       expect(contextTexts(session)[0]).toContain(rule)
@@ -308,14 +308,11 @@ describe('castudio-context injection', () => {
       + 'CAD skill guide: D:\\studio\\projects\\project-a\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
       + '- "Bracket" — id project-b, workspace D:\\studio\\projects\\project-b\\workspace; '
       + 'CAD skill guide: D:\\studio\\projects\\project-b\\workspace\\.coserve\\skills\\castudio\\SKILL.md\n'
-      + `Each project exposes a HTTP API at ${fake.url}/api/projects/<id> for parametric editing, builds, `
-      + 'measurements, and structural and thermal simulation; project files live in the workspace path. '
-      + 'A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, '
-      + 'structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project '
-      + 'before CAD work. '
-      + "Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint."
-      + ' The parametric CAD environment is configured, so geometry, colour and parameter edits '
-      + 'through the parametric code API are available.',
+      + 'This conversation is not in a CAD project, so CAD work here is read only: you may read published project files, '
+      + 'but do not build, publish, edit parameters, run simulations, or write project files, and do not call the service API. '
+      + 'When the user asks to design, model, modify, or simulate a part, ask them in one short sentence to pick a project '
+      + 'in the project menu above the message box, or create one with 新建项目 in the CAD workbench, and then send the request again.'
+      + ' The parametric CAD environment is installed.',
     ])
     const event = session.snapshotEvents().at(-1)
     if (event?.type !== 'user/message') throw new Error('missing castudio context')
@@ -611,7 +608,7 @@ describe('castudio-context injection', () => {
     expect(text).toContain('The optional parametric CAD environment is not installed')
     expect(text).toContain('geometry, colour and material edits are unavailable until the user installs it')
     expect(text).toContain('Installing the CAD environment')
-    expect(text).not.toContain('parametric CAD environment is configured')
+    expect(text).not.toContain('parametric CAD environment is installed')
   })
 
   it('re-injects when only the parametric runtime status flips', async () => {

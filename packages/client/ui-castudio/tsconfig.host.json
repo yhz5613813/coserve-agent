@@ -39,6 +39,9 @@
     },
     {
       "path": "../../preset/agent-preset-registry"
+    },
+    {
+      "path": "../../context/castudio-context"
     }
   ]
 }

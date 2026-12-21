@@ -37,7 +37,7 @@ Mount this plugin when agents should know about CAStudio CAD work that lives out
 
 In a bound CAD workspace, the current user message can mention multiple read-only parts. Each reference retains its slug, stable ID and publication revision. A malformed reference or a session or project mismatch disables the target for that turn. Unpublished references have no geometry to inspect.
 
-On each turn whose CAStudio state changed, the model receives one source-tagged context message naming the service origin, every managed project's name, id, workspace path, and absolute castudio skill-guide path (bounded by `maxProjects`), the per-project HTTP API pattern under `/api/projects/<id>` that parametric editing, builds, measurements, and simulation use, one line reporting whether the parametric CAD environment is configured, and a stable summary of each CAD workbench the user currently has open. Readings happen on the first step of a turn only; a project added, renamed, or removed mid-turn is reflected on the next turn.
+On each turn whose CAStudio state changed, the model receives one source-tagged context message naming the service origin, every managed project's name, id, workspace path, and absolute castudio skill-guide path (bounded by `maxProjects`), and, when the session's workspace is no CAD project, a read-only instruction that asks the user to pick or create a project before any modelling, building, publishing, or simulation, one line reporting whether the parametric CAD environment is installed, and a stable summary of each CAD workbench the user currently has open. Readings happen on the first step of a turn only; a project added, renamed, or removed mid-turn is reflected on the next turn.
 
 ### Configuration
 
@@ -122,7 +122,7 @@ On each turn whose CAStudio state changed, one source-tagged context message wit
 CAStudio CAD service (turn <turn>):
 A local CAStudio CAD service is running at <origin>. It manages these CAD projects:
 <project-list>
-Each project exposes a HTTP API at <origin>/api/projects/<id> for parametric editing, builds, measurements, and structural and thermal simulation; project files live in the workspace path. A prepared project workspace carries CLAUDE.md and .coserve/skills (castudio, cadflow, structural-sim, thermal-sim) documenting its API — read the castudio skill guide listed per project before CAD work. Use ordinary shell and file tools against the API; do not call the service's /prompt endpoint. The parametric CAD environment is configured, so geometry, colour and parameter edits through the parametric code API are available.
+This conversation is not in a CAD project, so CAD work here is read only: you may read published project files, but do not build, publish, edit parameters, run simulations, or write project files, and do not call the service API. When the user asks to design, model, modify, or simulate a part, ask them in one short sentence to pick a project in the project menu above the message box, or create one with 新建项目 in the CAD workbench, and then send the request again. The parametric CAD environment is installed.
 
 The user currently has these CAD workbenches open:
 <workbench-list>

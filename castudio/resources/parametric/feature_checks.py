@@ -193,6 +193,13 @@ def inspect_features(shapes, bbox, checks, trusted, root):
         results.append(item)
         try:
             ready = trusted and check.get("evidence") and check.get("toleranceSource")
+            expect = check.get("expect")
+            # A re-check copied from an earlier STEP is valid only while each face number still names the same kind of surface.
+            if expect is not None and (expect["faces"] != len(records) or any(
+                    not 0 <= check[name] < len(records) or records[check[name]]["surface"] != surface
+                    for name, surface in expect["surfaces"].items())):
+                item["reason"] = "Face numbering changed since the checked version"
+                continue
             if check["kind"] == "section":
                 if probe is None:
                     probe = IntCurvesFace_ShapeIntersector()

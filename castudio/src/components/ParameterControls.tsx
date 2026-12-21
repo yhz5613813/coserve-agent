@@ -7,7 +7,7 @@ import { api } from '../api';
 import { editValue } from './ChangePill';
 import { useMorph } from '../scene/morph';
 
-type Control = { name: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string };
+type Control = { name: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string; integer?: boolean };
 /** A parameter change to build: a candidate source, or parameter-file values written before the build. */
 export type Rebuild = { source: string; text: string; candidate?: string; parameters?: { hash: string; values: Record<string, number> }; hash: string | null };
 
@@ -15,6 +15,13 @@ const controlsOf = (text: string, state: ParameterState | null): Control[] => st
   ? state.document.parameters.map(p => ({ ...p, step: p.step ?? (p.type === 'integer' ? 1 : undefined), unit: p.unit === 'unitless' ? undefined : p.unit }))
   : sourceParameters(text);
 const shorten = (value: number) => String(Number(value.toPrecision(8)));
+/** The slider span: the declared range, else half to double a positive value. The fallback only places the slider and never rejects a typed value. */
+const span = (p: Control) => {
+  if (p.min !== undefined && p.max !== undefined && p.max > p.min) return { min: p.min, max: p.max, step: p.step };
+  if (!(p.value > 0)) return undefined;
+  const step = p.step ?? (p.integer ? 1 : 10 ** (Math.floor(Math.log10(p.value)) - 1));
+  return { min: p.min ?? Number((p.value / 2).toPrecision(6)), max: p.max ?? Number((p.value * 2).toPrecision(6)), step };
+};
 /** What is wrong with a typed value, or '' when it can be built. */
 const invalid = (p: Control, typed: string) => {
   const value = Number(typed), unit = p.unit ? ` ${p.unit}` : '';
@@ -78,8 +85,8 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
   return <div className="pc">
     {[...controls.filter(moving), ...controls.filter(p => !moving(p))].map(p => {
       const edit = edits.find(e => e.name === p.name), live = edit && editValue(edit, morph), shown = live?.text ?? draft[p.name] ?? shorten(p.value), number = live?.value ?? Number(shown), error = wrong[p.name], note = `${projectId}-${p.name}-error`;
-      const at = (value: number) => `${Math.max(0, Math.min(1, (value - p.min!) / (p.max! - p.min!))) * 100}%`;
-      const ranged = p.min !== undefined && p.max !== undefined && p.max > p.min;
+      const range = span(p), declared = range && range.min === p.min && range.max === p.max;
+      const at = (value: number) => range ? `${Math.max(0, Math.min(1, (value - range.min) / (range.max - range.min))) * 100}%` : '0%';
       const set = (value: string) => {
         if (disabled || text === undefined) return;
         setBase({ text, hash: state?.hash });
@@ -91,9 +98,9 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
         });
       };
       return <div className="pc-row" key={p.name} data-state={edit ? 'busy' : changed.includes(p) ? 'edited' : undefined}>
-        {ranged && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={p.min} max={p.max} step={p.step ?? 'any'} value={Number.isFinite(number) ? number : p.value} disabled={disabled}
+        {range && <input type="range" aria-label={`${parameterLabel(p)} 滑块`} min={range.min} max={range.max} step={range.step ?? 'any'} value={Number.isFinite(number) ? number : p.value} disabled={disabled}
           style={{ ['--fill' as string]: at(number), ...(edit && { ['--target' as string]: at(edit.to) }) }} onChange={e => set(shorten(Number(e.target.value)))}/>}
-        <label title={ranged ? `${p.name} · ${p.min} 到 ${p.max}` : p.name}><span>{parameterLabel(p)}</span>
+        <label title={declared ? `${p.name} · ${p.min} 到 ${p.max}` : `${p.name} · 未声明范围，可直接输入`}><span>{parameterLabel(p)}</span>
           {edit ? <em>→ {shorten(edit.to)}</em> : changed.includes(p) && <s>{shorten(p.value)}</s>}
           <input type="number" aria-label={parameterLabel(p)} value={shown} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={disabled} aria-invalid={!!error || undefined} aria-describedby={error ? note : undefined}
             onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void apply(); }}/>

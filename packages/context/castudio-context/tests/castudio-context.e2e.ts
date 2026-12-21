@@ -77,7 +77,7 @@ describe('castudio-context through the production headless profile', () => {
     // environment status line.
     expect(contextText).toContain(
       'CAD skill guide: D:\\studio\\projects\\fixture-project\\workspace\\.coserve\\skills\\castudio\\SKILL.md')
-    expect(contextText).toContain('The parametric CAD environment is configured')
+    expect(contextText).toContain('The parametric CAD environment is installed')
     // The connected workbench summary rides in the same durable reading.
     expect(contextText).toContain('The user currently has these CAD workbenches open:')
     expect(contextText).toContain('tab: model preview')

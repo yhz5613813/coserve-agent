@@ -148,6 +148,13 @@ it('reports a failed drawing with its reason and draws it again on request', () 
   expect(face.redraw).toHaveBeenCalledWith('root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, false)
 })
 
+it('omits the geometry check card of a Turn that published a model', () => {
+  const face = mount(revision)
+  cleanup()
+  render(<CadResults {...{ ...face, turn: { turn: 1, data: new Map([['cadResults', [{ kind: 'check', request: 'job' }, revision]]]) } } as never as ComponentProps<typeof CadResults>} />)
+  expect([...document.querySelectorAll('[data-cad-result]')].map(card => card.getAttribute('data-cad-result'))).toEqual(['revision'])
+})
+
 it('renders nothing for a Session outside a CAD project', () => {
   mount(revision, { drawing }, '/elsewhere')
   expect(document.querySelector('[data-cad-result]')).toBeNull()

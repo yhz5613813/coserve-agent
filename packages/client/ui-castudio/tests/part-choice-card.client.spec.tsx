@@ -40,13 +40,13 @@ const state: CadState = {
 }
 const part = (slug: string, flags: CadPart['flags'] = []): CadPart => ({ id: `root--${slug}`, slug, name: `零件 ${slug}`, flags })
 
-function mount(load: () => Promise<PartOffer>, blank = true) {
+function mount(load: () => Promise<PartOffer>, blank = true, occurrences: unknown[] = []) {
   const face = {
-    session: { sessionId: 'new', blank }, input: { occurrences: [], phase: 'plain' }, t: (key: keyof typeof zh) => zh[key],
+    session: { sessionId: 'new', blank }, input: { occurrences, phase: 'plain' }, t: (key: keyof typeof zh) => zh[key],
     useCad: (select: (value: CadState) => unknown) => select(state),
     useSessions: (select: (list: { byId: Record<string, unknown> }) => unknown) => select({ byId: { new: { id: 'new', cwd: 'C:/CAD', blank: true } } }),
     usePartDeclined: (select: (value: { declined: string[] }) => unknown) => select({ declined: [] }),
-    loadParts: vi.fn(load), choosePart: vi.fn(), decline: vi.fn(),
+    loadParts: vi.fn(load), choosePart: vi.fn(), removeReference: vi.fn(), decline: vi.fn(),
   }
   render(<PartChoice {...face as unknown as ComponentProps<typeof PartChoice>} />)
   return face
@@ -78,7 +78,7 @@ it('lets a fresh project explicitly bind its unpublished root before the first b
   expect(face.choosePart).toHaveBeenCalledWith('root', root, undefined)
 })
 
-it('asks whether to continue an existing part, recommended first, without offering to create one', async () => {
+it('offers the existing parts as optional targets, the recommended one preselected', async () => {
   const face = mount(async () => ({ parts: [part('default', ['published']), part('lid', ['structural'])], recommended: 'lid' }))
   await screen.findByText(zh.partChoiceTitle)
   expect(screen.getByText(zh.partChoiceHint)).toBeTruthy()
@@ -93,8 +93,19 @@ it('asks whether to continue an existing part, recommended first, without offeri
   fireEvent.click(screen.getByRole('button', { name: zh.partContinue }))
   expect(face.choosePart).toHaveBeenLastCalledWith('root', part('default', ['published']), undefined)
   fireEvent.click(screen.getByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
-  fireEvent.click(screen.getByRole('button', { name: zh.partNoInherit }))
+  fireEvent.click(screen.getByRole('button', { name: zh.dismiss }))
   expect(face.decline).toHaveBeenCalledOnce()
+  expect(screen.getByRole('button', { name: zh.editTarget + ' · ' + zh.partNone })).toBeTruthy()
+})
+
+it('removes a read-only reference from the row that added it', async () => {
+  const lid = { ...part('lid'), partId: 'lid' }
+  const chip = { source: 'castudio-reference', offset: 0, ref: JSON.stringify({ projectId: 'root', part: 'lid', name: lid.name, folder: 'parts/lid' }) }
+  const face = mount(async () => ({ parts: [lid], recommended: 'lid' }), false, [chip])
+  fireEvent.click(screen.getByTitle(zh.editTarget + ' · ' + zh.addReference))
+  fireEvent.click(await screen.findByRole('button', { name: zh.removeReference + ' · 零件 lid' }))
+  expect(face.removeReference).toHaveBeenCalledWith('root', 'lid')
+  expect(face.choosePart).not.toHaveBeenCalled()
 })
 
 it('does not confirm an invisible target while filtering a long list', async () => {
@@ -116,12 +127,12 @@ it('shows None without a dialog when the project lists no parts', async () => {
   expect(screen.getByText(zh.partNone)).toBeTruthy()
 })
 
-it('keeps the start-without-a-part action when the parts cannot be listed', async () => {
+it('keeps None, which creates a new part, when the parts cannot be listed', async () => {
   const face = mount(async () => { throw new Error('offline') })
   fireEvent.click(await screen.findByRole('button', { name: zh.editTarget + ' · ' + zh.partNone }))
   expect((await screen.findByRole('alert')).textContent).toBe(`${zh.partLoadFailed} offline`)
   expect(screen.queryByRole('button', { name: zh.partContinue })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: zh.partNoInherit }))
+  fireEvent.click(screen.getByRole('button', { name: zh.dismiss }))
   expect(face.decline).toHaveBeenCalledOnce()
 })
 

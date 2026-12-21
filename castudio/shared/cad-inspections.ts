@@ -48,3 +48,10 @@ export type CadInspectionJob = {
   result?: CadInspectionResult; log: string; error?: string;
   stale?: boolean; staleInputs?: Array<'source' | 'baseline'>;
 };
+type CadInspectionCheck = NonNullable<CadInspectionResult['features']>['checks'][number];
+/** A check with a target, section depths or callout gives a verdict; one without them only measures and never blocks a verdict. */
+export const judgedCheck = (check: CadInspectionCheck) =>
+  check.request.target != null || check.request.depths != null || check.request.annotation != null;
+/** All judged checks passed, at least one was judged, and no measurement-only check failed. */
+export const checksPassed = (checks: readonly CadInspectionCheck[]) =>
+  checks.some(judgedCheck) && checks.every(check => judgedCheck(check) ? check.status === 'pass' : check.status !== 'fail');

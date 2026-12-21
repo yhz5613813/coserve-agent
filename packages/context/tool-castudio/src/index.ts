@@ -40,7 +40,7 @@ import type {
   CAStudioViewportState,
 } from '@deepseek-ai/dsh-castudio-context'
 
-import { confirmedCheck } from './confirmed.ts'
+import { confirmedCheck, measurableRow } from './confirmed.ts'
 import { isDeepStrictEqual } from 'node:util'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -738,13 +738,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       source: { type: 'string', description: 'Python entry for build or target-relative STEP/STL for simulation.' },
       reference: { type: 'string', description: 'For action reference only. Exact @ partId from this turn. Returns published paths and features at its recorded revision. Add stepPath to measure that STEP.' },
       primaryModel: { type: 'string', description: 'Exact relative STEP artifact path from build status.' },
-      inspectionRun: { type: 'string', description: 'For publish after local checks, use the inspection id for this exact build STEP. Every submitted check must pass. Omit for unchecked drafts only.' },
+      inspectionRun: { type: 'string', description: 'For publish after local checks, use the inspection id for this exact build STEP. Every submitted check must pass. With a confirmed list it must check every length and angle row. Omit for unchecked drafts only.' },
       template: { type: 'string', enum: ['blank', 'plate', 'cylinder'] },
       after: { type: 'string' }, name: { type: 'string' }, etag: { type: 'string' },
       restoreRevision: { type: 'string', description: 'For restore_assembly only. Target snapshot ID from assembly_history. Read assembly for the current etag. Restores only assembly.json.' },
       payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, register only confirmed independent offsets with explicit tolerance, retaining existing entries: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Use only user-confirmed measurements and datums. Never derive offsets from visual references. Merge evidence for the same offset across views. Never invent tolerance.' },
       stepPath: { type: 'string', description: 'For a build candidate provide run plus its STEP artifact path. Omit run for a workspace STEP.' }, sourceHash: { type: 'string' },
-      checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and requirement (exact numeric row), omit annotation and toleranceSource. Check bore_candidate, sweep_deg, location and axis before choosing a hole. Ambiguous geometry needs clarification. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
+      checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and requirement (exact numeric row), omit annotation, tolerance and toleranceSource; a row without ± must equal its nominal value. Checks without target only measure. Check bore_candidate, sweep_deg, location and axis before choosing a hole. Ambiguous geometry needs clarification. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
       expectedSource: { type: 'string' }, candidate: { type: 'string', description: 'For new parametric Python models expose independently adjustable driving dimensions as named numeric literals in a # ---- params: Dimensions ---- block, used directly by geometry. Add inline # ui: slider(min, max, step=..., unit="mm", label="...") with actual safe bounds and appropriate units. Without defensible bounds use a numeric field (plain literal in params). Preserve existing controls. Never expose derived dimensions or invent constraints.' },
       parameterEdit: { type: 'string', description: 'For build instead of candidate: JSON {revision,line,name,from,to} from the selected region. Use the feature line, a verified unshared direct input and exact expectedSource. Changes this parameter for the entire operation, never one instance of an array. Inspect before publishing.' },
       run: { type: 'string', description: 'Run or inspection id. For optimization_start use the baseline thermal run id. For optimization status, cancellation, resume and deliveries use the task id.' },
@@ -1045,6 +1045,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         const text = await response.text()
         if (!response.ok) throw new Error(text)
         return text
+      }
+      // Every confirmed length or angle gets a verdict at publication: the gated inspection must quote each such row.
+      const measurable = args.action === 'publish' && reviewRows ? reviewRows.filter(measurableRow) : []
+      if (measurable.length) {
+        const job = args.inspectionRun && /^[a-f0-9-]{36}$/i.test(args.inspectionRun)
+          ? JSON.parse(await request('cad-inspections/' + args.inspectionRun)) as { result?: { features?: { checks?: { request: { evidence?: unknown } }[] } } }
+          : undefined
+        const quoted = new Set((job?.result?.features?.checks ?? []).map(check => check.request.evidence))
+        const missing = measurable.filter(row => !quoted.has(row))
+        if (missing.length) throw new Error('发布前每条确认的尺寸行都要检查。以下行还没有检查：' + JSON.stringify(missing)
+          + '。对每行用 cad_part inspect 提交一项检查（requirement 逐字引用该行，target 取该行数值），全部通过后用该检查的 inspectionRun 发布。')
       }
       const guarded = !!scope.confirmed?.length && ['build','publish','template','edit_cell','insert_cell','run_cells','publish_parametric'].includes(args.action)
       const budget = repairs.get(scope)

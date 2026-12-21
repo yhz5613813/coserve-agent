@@ -1,0 +1,16 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {"key":"event:cad/created-target","kind":"event","event":"cad/created-target","surface":false,"digest":"c31e3ff36df6ff6d8e43e627dcbab150d0ab645fbf90a8ab3ec68281073f5d64"}
+  ],
+  "types": [],
+  "nodes": {
+    "01a331383238f972": {"kind":"object","properties":[{"name":"analysisId","type":"4cd48f3e5108bd6e","optional":false},{"name":"sessionId","type":"4cd48f3e5108bd6e","optional":false}],"indices":[]},
+    "01b773d927e9609b": {"kind":"object","properties":[{"name":"name","type":"4cd48f3e5108bd6e","optional":false},{"name":"partId","type":"4cd48f3e5108bd6e","optional":false},{"name":"projectId","type":"4cd48f3e5108bd6e","optional":false},{"name":"review","type":"01a331383238f972","optional":true},{"name":"slug","type":"4cd48f3e5108bd6e","optional":false}],"indices":[]},
+    "0657d3ca5ac4e7bf": {"kind":"primitive","type":"number"},
+    "3605309d806d0524": {"kind":"literal","value":"cad/created-target"},
+    "4cd48f3e5108bd6e": {"kind":"primitive","type":"string"},
+    "c31e3ff36df6ff6d": {"kind":"object","properties":[{"name":"data","type":"01b773d927e9609b","optional":false},{"name":"ignorable","type":"dacf3d5f3e4ff619","optional":true},{"name":"seq","type":"0657d3ca5ac4e7bf","optional":false},{"name":"time","type":"0657d3ca5ac4e7bf","optional":false},{"name":"type","type":"3605309d806d0524","optional":false}],"indices":[]},
+    "dacf3d5f3e4ff619": {"kind":"literal","value":true}
+  }
+}

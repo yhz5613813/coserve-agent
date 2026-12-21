@@ -24,7 +24,9 @@ export interface PartChoiceFace {
   loadParts(project: CadProject): Promise<PartOffer>
   /** Attach the part chip to the draft and show the part in the CAD tab. */
   choosePart(projectId: string, part: CadPart, expectedVersion?: number | null, readOnly?: boolean): void
-  /** Start this Session without a part. */
+  /** Remove the read-only reference chip of one part from the draft. */
+  removeReference(projectId: string, part: string): void
+  /** Start this Session on a new part that the agent creates after the user confirms. */
   decline(): void
 }
 
@@ -192,10 +194,11 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
   const part = parts.find(item => item.slug === pick)
   const now = Date.now()
 
+  // Closing keeps "None": the agent then creates a new part after the user confirms.
   const content = visible && <div className={css.body}>
       <div className={css.head}>
         <div className={css.title} id={titleId}>{t('partChoiceTitle')}</div>
-        <Button size="sm" onClick={() => { if (initial) props.decline(); close() }}>{initial ? t('partNoInherit') : t('dismiss')}</Button>
+        <Button size="sm" onClick={() => { if (initial) props.decline(); close() }}>{t('dismiss')}</Button>
       </div>
       {(offer?.parts.length ?? 0) > 5 && <input className={css.search} type="search" placeholder={t('searchParts')} aria-label={t('searchParts')}
         value={query} onChange={event => setQuery(event.target.value)} />}
@@ -214,9 +217,9 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
             <span className={css.name}>{item.name}</span>
             {item.slug === preferred && <span className={css.meta}>{item.slug === target ? t('currentTarget') : t('partRecommended')}</span>}
             </label>
-            {item.partId && <button type="button" className={css.reference} disabled={locked || added}
-              aria-label={(added ? t('referenceAdded') : t('addReference')) + ' · ' + item.name}
-              onClick={() => props.choosePart(project.id, item, undefined, true)}>
+            {item.partId && <button type="button" className={css.reference} disabled={locked} aria-pressed={added}
+              aria-label={(added ? t('removeReference') : t('addReference')) + ' · ' + item.name} title={added ? t('removeReference') : t('addReference')}
+              onClick={() => added ? props.removeReference(project.id, item.slug) : props.choosePart(project.id, item, undefined, true)}>
               {added ? <IconCheckOutlineRegular size={14}/> : '+'} {added ? t('referenceAdded') : t('pinnedPart')}
             </button>}
           </div>
@@ -232,7 +235,7 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
         }}>{t('partContinue')}</Button>}
       </div>
     </div>
-  const label = chosen?.label ?? active?.name ?? t(declined ? 'partNoInherit' : 'partNone')
+  const label = chosen?.label ?? active?.name ?? t('partNone')
   const control = <div className={css.controls}>
     <button type="button" ref={trigger} style={{ anchorName }} aria-haspopup="dialog" aria-expanded={visible}
       disabled={locked} aria-label={t('editTarget') + ' · ' + label} title={t('editTarget') + ' · ' + t('addReference')}

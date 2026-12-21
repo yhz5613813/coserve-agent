@@ -17,6 +17,7 @@ import * as ToolCastudio from '@deepseek-ai/dsh-tool-castudio'
 import type { Config } from '@deepseek-ai/dsh-tool-castudio'
 
 const SIGNAL = new AbortController().signal
+const INSPECTION = '00000000-0000-4000-8000-000000000001'
 
 const VIEWPORT_STATE = {
   workspace: 'model',
@@ -58,6 +59,8 @@ class FakeCAStudio {
   reviewChecks = ['unknown']
   reviewRevision = ''
   jobState = 'succeeded'
+  /** Confirmed rows the inspection read by `GET cad-inspections/:id` quotes. */
+  inspected: string[] = []
   kernelStates = ['ready']
   files: { path: string }[] = []
   target = { id: 'p--plate', partId: 'part1', slug: 'plate', name: 'Plate', revision: null, dirty: false, draftWindows: [] as string[] }
@@ -97,6 +100,8 @@ class FakeCAStudio {
         }
         if (pathname === '/api/projects/p--plate/parametric') return json(200, { kernel: { state: this.kernelStates.shift() } })
         if (pathname === '/api/projects/p--plate/files') return json(200, this.files)
+        if (req.method === 'GET' && pathname.startsWith('/api/projects/p--plate/cad-inspections/'))
+          return json(200, { result: { features: { checks: this.inspected.map(evidence => ({ request: { evidence } })) } } })
         if (pathname === '/api/projects/p--plate/parameters') return json(200, { hash: 'params' })
         if (pathname.startsWith('/api/projects/p--plate/')) return json(200, { id: 'run1' })
         if (req.method === 'GET' && /^\/api\/projects\/[^/]+\/viewport\/state$/.test(pathname)) {
@@ -426,7 +431,8 @@ describe('cad_part selected target', () => {
     fake.reviewRevision = 'revision2'
     const rows = ['孔径 13 mm']
     cadScopes.get(session)!.confirmed = rows
-    const result = await call({action,run:'build1'})
+    fake.inspected = rows
+    const result = await call({action,run:'build1',...(action === 'publish' ? {inspectionRun:INSPECTION} : {})})
     expect(result.isError).toBe(false)
     expect(JSON.stringify(result.content)).toContain('unknown')
     expect(cadScopes.get(session)!.target?.revision).toBe('revision2')
@@ -444,9 +450,21 @@ describe('cad_part selected target', () => {
   it('does not repeat publication when no review is returned', async () => {
     const { fake, call, session } = await scopedPart()
     cadScopes.get(session)!.confirmed = ['孔径 12 mm']
-    const result = await call({action:'publish',run:'build2'})
+    fake.inspected = ['孔径 12 mm']
+    const result = await call({action:'publish',run:'build2',inspectionRun:INSPECTION})
     expect(JSON.stringify(result.content)).toContain('复核未完成')
     expect(fake.requests.filter(r=>r.url.endsWith('/publish'))).toHaveLength(1)
+  })
+  it('publishes a confirmed list only after an inspection quotes every length and angle row', async () => {
+    const { fake, call, session } = await scopedPart()
+    cadScopes.get(session)!.confirmed = ['板厚 3 mm', '立板 · 高度 80 mm（自底板底面量起）', '孔 · 数量 2 个', '【参考】立板在底板一端']
+    fake.inspected = ['板厚 3 mm']
+    for (const inspectionRun of [undefined, INSPECTION]) {
+      const result = await call({action:'publish',run:'build3',...(inspectionRun ? {inspectionRun} : {})})
+      expect(JSON.stringify(result.content)).toContain('立板 · 高度 80 mm（自底板底面量起）')
+      expect(JSON.stringify(result.content)).not.toContain('孔 · 数量 2 个')
+    }
+    expect(fake.requests.some(r=>r.url.endsWith('/publish'))).toBe(false)
   })
   it('publishes a relative STEP without forwarding overwrite confirmation', async () => {
     const { fake, call } = await scopedPart()

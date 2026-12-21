@@ -104,6 +104,13 @@ class CadInspectionTests(unittest.TestCase):
         spec = dict(a=a, b=b, kind="plane_distance", annotation="2±0.02", evidence="detail B", toleranceSource="drawing")
         items = cad.inspect(source, self.root / "dims", checks=[spec, dict(spec, b=c)])["features"]["checks"]
         self.assertEqual([i["status"] for i in items], ["pass", "unknown"])
+        # A re-check copied from another STEP runs only while its face numbers name the same surfaces.
+        same = dict(faces=len(faces), surfaces=dict(a=faces[a]["surface"], b=faces[b]["surface"]))
+        rechecks = [dict(spec, expect=same), dict(spec, expect=dict(same, faces=len(faces) + 1)),
+                    dict(spec, expect=dict(same, surfaces=dict(a="GeomAbs_Cylinder")))]
+        items = cad.inspect(source, self.root / "recheck", checks=rechecks)["features"]["checks"]
+        self.assertEqual([i["status"] for i in items], ["pass", "unknown", "unknown"])
+        self.assertTrue(items[1]["reason"].startswith("Face numbering changed"))
 
     def test_nearly_parallel_offset_axes(self):
         for degrees in (0.001, 5.7e-8):
