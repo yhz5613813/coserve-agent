@@ -133,7 +133,6 @@ export class CadRenderer {
     this.renderer.domElement.addEventListener('pointermove', this.dragRegion);
     this.renderer.domElement.addEventListener('lostpointercapture', this.cancelRegion);
     this.renderer.domElement.addEventListener('pointerup', this.pointerUp);
-    this.renderer.domElement.addEventListener('dblclick', this.doubleClick);
     const loop = () => {
       if (this.disposed) return;
       this.controls.update();
@@ -373,12 +372,12 @@ export class CadRenderer {
     });
   };
   private cancelRegion = () => { this.marquee?.remove(); this.marquee = undefined; };
-  /** Adds faces to the selected set, or removes them; clicks add and a double click removes. */
-  private updateRegion(faces: FaceRef[], remove = false) {
+  /** Adds faces to the selected set; with `toggle`, a face that is already selected is removed instead. */
+  private updateRegion(faces: FaceRef[], toggle = false) {
     if (!faces.length) return;
     for (const f of faces) {
       const key = f.mesh + ':' + f.face;
-      if (remove) this.region.delete(key);
+      if (toggle && this.region.has(key)) this.region.delete(key);
       else this.region.set(key, f);
     }
     const rows = [...this.region.values()];
@@ -400,13 +399,6 @@ export class CadRenderer {
     const face = faceForTriangle(hit.object.userData.step, hit.faceIndex);
     return face && { mesh: this.meshes.indexOf(hit.object as THREE.Mesh), face: face.index };
   }
-  private doubleClick = (e: MouseEvent) => {
-    if (e.button !== 0 || this.field.children.length) return;
-    const { hit } = this.hitAt(e);
-    const face = this.hitFace(hit);
-    if (face) this.updateRegion([face], true);
-    else if (hit && this.options.mode === 'component') this.select(null);
-  };
   private pointerUp = (e: PointerEvent) => {
     this.settle();
     if (this.marquee && e.button === 0) {
@@ -424,9 +416,9 @@ export class CadRenderer {
       if (face != null) this.fieldPick?.(face);
       return;
     }
-    // CAD faces accumulate across clicks; a double click removes one, a click on empty space in face mode clears them.
+    // A click adds a CAD face and a second click on a selected face removes it; a click on empty space in face mode clears them.
     const face = this.hitFace(hit);
-    if (face) { this.updateRegion([face]); return; }
+    if (face) { this.updateRegion([face], true); return; }
     if (this.options.mode === 'region') return;
     if (!hit) { this.select(null); return; }
     this.select(hit.object.uuid, this.options.mode === 'face' ? hit.faceIndex ?? undefined : undefined, hit.point);
@@ -996,5 +988,5 @@ export class CadRenderer {
     this.clearHighlight(); this.disposeGroup(this.model);
     this.model.clear(); this.meshes = []; this.edges = []; this.originals.clear(); this.measurementFrames.clear(); this.identity = undefined;
   }
-  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.removeEventListener('dblclick', this.doubleClick); this.renderer.domElement.remove(); }
+  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.remove(); }
 }
