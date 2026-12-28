@@ -1,30 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Artifact } from '../shared/types.js';
+import { lang, setLangResolver } from '../shared/i18n.js';
 import { convertedStep, exportOptions, findStepSource, isCatiaOriginal, uploadNotice, uploadOpenPath } from '../src/components/export-state.js';
 
 const file = (p: string, kind: Artifact['kind'] = 'model', category: Artifact['category'] = 'cad'): Artifact => ({ path: p, name: p.split('/').at(-1)!, size: 10, modified: 1, kind, category, detail: '' });
-const ready = { installed: true, version: '1', read: true, write: true, formats: ['CATPart', 'CATProduct'] };
 const by = (r: ReturnType<typeof exportOptions>) => Object.fromEntries(r.options.map(o => [o.id, o]));
 
-test('a STEP model offers STEP and CATIA when the converter can write', () => {
-  const step = file('builds/ab/part.step'), r = exportOptions({ asset: step, files: [step], converter: ready, visibleMeshes: 3 }), o = by(r);
+test('format labels are concise in both languages', t => {
+  const previous = lang(), asset = file('part.step');
+  t.after(() => setLangResolver(() => previous));
+  for (const locale of ['zh', 'en'] as const) {
+    setLangResolver(() => locale);
+    const options = by(exportOptions({ asset, files: [asset], visibleMeshes: 1 }));
+    assert.deepEqual([options.original.label, options.glb.label, options.stl.label], [locale === 'zh' ? '原文件' : 'Original file', 'GLB', 'STL']);
+  }
+});
+
+test('a STEP model has no built-in CATIA export', () => {
+  const step = file('builds/ab/part.step'), r = exportOptions({ asset: step, files: [step], visibleMeshes: 3 }), o = by(r);
   assert.equal(r.step, step);
-  for (const id of ['original', 'glb', 'stl', 'obj', 'step', 'CATPart', 'CATProduct'] as const) assert.equal(o[id].enabled, true, id);
+  for (const id of ['original', 'glb', 'stl', 'obj', 'step'] as const) assert.equal(o[id].enabled, true, id);
+  assert.equal(o.CATPart, undefined); assert.equal(o.CATProduct, undefined);
   assert.equal(o.original.save, false);
 });
 
 test('a mesh model without a STEP sibling cannot be exported as STEP or CATIA', () => {
-  const glb = file('builds/ab/part.glb'), r = exportOptions({ asset: glb, files: [glb, file('builds/cd/part.step')], converter: ready, visibleMeshes: 1 }), o = by(r);
+  const glb = file('builds/ab/part.glb'), r = exportOptions({ asset: glb, files: [glb, file('builds/cd/part.step')], visibleMeshes: 1 }), o = by(r);
   assert.equal(r.step, undefined);
   assert.deepEqual([o.step.enabled, o.step.reason], [false, '网格模型不能导出为 STEP']);
-  assert.equal(o.CATPart.enabled, false); assert.match(o.CATPart.reason!, /没有 STEP 源文件/);
+  assert.equal(o.CATPart, undefined);
   assert.equal(o.glb.enabled, true);
 });
 
 test('an assembly exports its own STEP and visible meshes, even beside a lone STEP', () => {
-  const assembly = file('assembly.json'), o = by(exportOptions({ asset: assembly, files: [assembly, file('base.step')], converter: ready, visibleMeshes: 4 }));
-  assert.equal(o.step.enabled,true); assert.equal(o.CATProduct.enabled,false);
+  const assembly = file('assembly.json'), o = by(exportOptions({ asset: assembly, files: [assembly, file('base.step')], visibleMeshes: 4 }));
+  assert.equal(o.step.enabled,true); assert.equal(o.CATProduct,undefined);
   assert.deepEqual([o.glb.enabled, o.stl.enabled, o.obj.enabled], [true, true, true]);
 });
 
@@ -41,22 +52,11 @@ test('STEP siblings of published models are found next to them', () => {
   assert.equal(findStepSource(null, [file('a.step')]), undefined);
 });
 
-test('CATIA items are disabled with a distinct reason per converter state', () => {
-  const step = file('a.step'), reason = (converter: Parameters<typeof exportOptions>[0]['converter']) => by(exportOptions({ asset: step, files: [step], converter, visibleMeshes: 1 })).CATPart.reason;
-  assert.equal(reason(null), '正在检测 CATIA 转换器…');
-  assert.equal(reason({ installed: false, code: 'not-installed', message: 'x' }), '未安装 CATIA 转换器');
-  assert.equal(reason({ installed: true, code: 'failed', message: '探测失败' }), 'CATIA 转换器不可用：探测失败');
-  assert.equal(reason({ ...ready, write: false }), '转换器缺少写入授权');
-  assert.equal(reason({ ...ready, formats: ['CATPart'] }), undefined);
-  assert.equal(by(exportOptions({ asset: step, files: [step], converter: { ...ready, formats: ['CATPart'] }, visibleMeshes: 1 })).CATProduct.reason, '转换器不支持 CATProduct');
-  assert.equal(reason({ ...ready, formats: [] }), undefined);
-});
-
 test('mesh items need visible meshes and everything is disabled without a model', () => {
-  const glb = file('a.glb'), o = by(exportOptions({ asset: glb, files: [glb], converter: ready, visibleMeshes: 0 }));
+  const glb = file('a.glb'), o = by(exportOptions({ asset: glb, files: [glb], visibleMeshes: 0 }));
   assert.deepEqual([o.glb.enabled, o.stl.enabled, o.obj.enabled, o.original.enabled], [false, false, false, true]);
   assert.equal(o.glb.reason, '没有可见的网格');
-  const none = exportOptions({ asset: null, files: [], converter: ready, visibleMeshes: 0 });
+  const none = exportOptions({ asset: null, files: [], visibleMeshes: 0 });
   assert.equal(none.options.some(x => x.enabled), false); assert.ok(none.options.every(x => x.reason === '没有打开的模型'));
 });
 

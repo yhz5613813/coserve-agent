@@ -53,6 +53,8 @@ function checkedResult(raw: unknown, source: string, baseline?: string): CadInsp
     const c = value.comparison;
     if (!input(value.baseline, baseline) || !summary(value.baseline.summary) || !c || !['succeeded', 'unavailable', 'failed'].includes(c.status) || typeof c.boolean_valid !== 'boolean' || typeof c.volume_balance_valid !== 'boolean' || !warnings(c.warnings)) fail();
     if (!number(c.missing_volume_mm3, true) || !number(c.excess_volume_mm3, true) || !number(c.volume_delta_mm3) || !number(c.centroid_distance_mm, true)) fail();
+    if ((c.missing_bbox_mm !== undefined && !box(c.missing_bbox_mm)) ||
+        (c.excess_bbox_mm !== undefined && !box(c.excess_bbox_mm))) fail();
     if (!c.exported_files || typeof c.exported_files !== 'object' || Array.isArray(c.exported_files)) fail();
     for (const [key, file] of Object.entries(c.exported_files)) if (!['missing_material', 'excess_material'].includes(key) || file !== key + '.step') fail();
     if (!c.artifact_sha256 || typeof c.artifact_sha256 !== 'object' || Array.isArray(c.artifact_sha256) || Object.keys(c.artifact_sha256).length !== Object.keys(c.exported_files).length) fail();
@@ -185,6 +187,9 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     checkOpen(); const project = String(q.params.id); await store.project(project);
     const source = reference(q.body?.source), baseline = q.body?.baseline === undefined ? undefined : reference(q.body.baseline);
     const density = q.body?.density_kg_m3, suppliedHash = q.body?.expected_source_hash;
+    const expectedBaseline = q.body?.expected_baseline_hash;
+    if (expectedBaseline !== undefined && (!baseline || !isHash(expectedBaseline)))
+      throw new HttpError(400, tr('对照 STEP 或其摘要无效', 'Invalid baseline STEP or digest'));
     const checks = q.body?.checks;
     if (checks !== undefined) {
       if (!Array.isArray(checks) || checks.length > 128 || JSON.stringify(checks).length > 65536)
@@ -192,8 +197,20 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       if (checks.length && !suppliedHash) throw new HttpError(400, tr('请先读取 STEP 面目录并提供对应摘要', 'Read the STEP face catalog first and provide its hash'));
       const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
       for (const c of checks) {
-        if (!c || !['section','profile','normal_angle','alignment','radius','diameter','plane_distance','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
+        if (c?.role !== undefined && !['target','protected'].includes(c.role))
+          throw new HttpError(400, tr('检查对象类型无效', 'Invalid inspection role'));
+        // Trace the whole model. A caller must not nominate an obscured face or turn a sample into a verdict.
+        if (c?.kind === 'surface_sample') {
+          if (!vector(c.origin) || !vector(c.direction) || !c.direction.some((n: number) => n !== 0)
+            || Object.keys(c).some(key => !['kind', 'origin', 'direction', 'evidence'].includes(key))
+            || (c.evidence !== undefined && (typeof c.evidence !== 'string' || !c.evidence.trim() || c.evidence.length > 512)))
+            throw new HttpError(400, tr('表面采样只接受起点、非零方向和可选说明。', 'Surface samples take an origin, a nonzero direction and an optional note.'));
+          continue;
+        }
+        if (!c || !['section','profile','normal_angle','alignment','side','radius','diameter','plane_distance','axis_angle','axis_distance','gap','tangent'].includes(c.kind)
           || (c.kind !== 'section' && (!Number.isSafeInteger(c.a) || c.a < 0))
+          || (c.kind === 'side' && (c.b === undefined || !vector(c.direction) || !c.direction.some((n: number) => n !== 0)
+            || [c.target, c.tolerance, c.toleranceSource, c.depths, c.annotation].some(value => value !== undefined)))
           || (c.kind === 'section' && (c.target !== undefined || c.annotation !== undefined || c.a !== undefined || c.b !== undefined
             || (c.depths !== undefined && (!Array.isArray(c.depths) || !c.depths.length || c.depths.length > 128 || c.depths.length % 2
               || c.depths.some((d: number, i: number) => !Number.isFinite(d) || d <= (i ? c.depths[i-1] : 0))))))
@@ -218,6 +235,8 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       const sourceBytes = await input(project, source), baselineBytes = baseline ? await input(project, baseline) : undefined;
       abort.signal.throwIfAborted(); checkOpen();
       const sourceHash = sha(sourceBytes), baselineHash = baselineBytes ? sha(baselineBytes) : undefined;
+      if (expectedBaseline !== undefined && expectedBaseline !== baselineHash)
+        throw new HttpError(409, tr('对照 STEP 已变化，请重新选择版本', 'The baseline STEP has changed. Select the baseline again.'));
       if (expected !== undefined && expected !== sourceHash) throw new HttpError(409, tr('STEP 模型已更新，请刷新后重新检查', 'The STEP model was updated; refresh and check again'));
       const run = randomUUID(), output = await location(project, run, '', false);
       await fs.mkdir(path.dirname(output), { recursive: true, mode: 0o700 }); await fs.mkdir(output, { mode: 0o700 });

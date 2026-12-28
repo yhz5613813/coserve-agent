@@ -16,14 +16,6 @@ function validateTimeout(timeout: number): number {
   return timeout
 }
 
-function validateQuestionIds(questions: readonly { readonly id: string }[]): void {
-  const ids = new Set<string>()
-  for (const question of questions) {
-    if (ids.has(question.id)) throw new Error(`question id ${JSON.stringify(question.id)} must be unique within this call`)
-    ids.add(question.id)
-  }
-}
-
 /** Model-facing meaning of a skipped answer item, shared by the blocking and timed descriptions. */
 export const skippedAnswerGuidance = 'An answer item with empty selected and no custom means the user skipped that question: '
   + 'continue without it, do not ask it again, and do not treat the skip as permission.'
@@ -194,7 +186,6 @@ export function registerTimedAskUser(ctx: Context, timeout = 120): void {
     },
     async execute(args, exec) {
       const timeout = validateTimeout(args.timeout ?? defaultTimeout)
-      validateQuestionIds(args.questions)
       const request = questionRequest(args.questions, exec)
       if (timeout !== -1) {
         if (exec.agent === undefined) throw new Error('timed questions require a live agent')

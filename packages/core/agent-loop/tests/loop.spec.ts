@@ -1617,39 +1617,35 @@ describe('agent loop', () => {
     }])
   })
 
-  it('appends an empty completion anchor for a normal stop with no usage', async () => {
-    // A clean content-less call stays absent from derived messages but remains
-    // a durable successful-call boundary for replay consumers.
+  it('records an empty stop as a failed attempt when no recovery listener is mounted', async () => {
     const adapter = new MockAdapter([[{ type: 'finish', reason: { kind: 'stop' } }]])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(SessionId('a1'), { provider: 'mock', model: 'mock' })
-
-    const reasons: TurnEndReason[] = []
-    ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
-
     send(agent, 'go')
-    await waitForIdle(ctx, agent)
-
-    expect(reasons).toEqual([{ kind: 'completed' }])
-    const assistant = agent.session.snapshotEvents().find(e => e.type === 'assistant/message')!
-    expect(assistant.type === 'assistant/message' && assistant.data).toMatchObject({
-      turn: 1,
-      step: 1,
-      message: {
-        id: expect.any(String) as unknown,
-        role: 'assistant',
-        content: [],
-        source: { kind: 'model', provider: 'mock', model: 'mock' },
-      },
+    await agent.whenIdle()
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(e => e.type === 'assistant/attempt')).toHaveLength(1)
+    expect(log.some(e => e.type === 'assistant/message')).toBe(false)
+    expect(log.at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'EMPTY_RESPONSE' } } },
     })
-    expect(assistant.sourceEventSeqs).toBeUndefined()
-    expect(assistant.type === 'assistant/message' ? assistant.data.stream.length : 0).toBe(1)
-    expect(agent.session.deriveMessages().slice(1)).toEqual([{
-      id: expect.any(String) as unknown,
-      role: 'user',
-      content: [{ type: 'text', text: 'go' }],
-      source: { kind: 'user' },
-    }])
+  })
+
+  it('honors a user stop during recovery before accepting another model request', async () => {
+    const adapter = new MockAdapter([textResponse('  \n'), toolCallResponse('late', 'build', {})])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('stop-empty'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/request-error', async ({ failure }) => {
+      expect(failure.code).toBe('EMPTY_RESPONSE')
+      agent.cancel({ kind: 'user' })
+      return { kind: 'retry' }
+    })
+    send(agent, 'go')
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+    })
   })
 
   it('keeps safe max-tokens assistant content while dropping truncated tool calls', async () => {

@@ -17,20 +17,20 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
     : undefined
   if (turn?.status !== 'closed') return null
   const canCollapse = turnProcess.foldable && turnProcess.hasContent && !turnProcessAlwaysOpen(node)
-  const reason = turn.end?.data.reason.kind
-  const stopped = reason === 'aborted' || reason === 'interrupted'
+  const ending = turn.end?.data.reason
+  const reason = ending?.kind
+  const stopped = reason === 'aborted' || reason === 'interrupted' || reason === 'max-tokens' || reason === 'blocked'
+    || (ending?.kind === 'error' && ending.error.code === 'EMPTY_RESPONSE')
   const elapsedMs = turn.start === undefined || turn.end === undefined ? undefined
     : Math.max(1000, turn.end.time - turn.start.time)
-  const duration = elapsedMs === undefined || stopped || reason === 'error' ? undefined
+  const awaitingResult = turn.data.get('turn-tail')?.awaitingResult
+  const duration = elapsedMs === undefined || stopped || reason === 'error' || awaitingResult ? undefined
     : formatRunDuration(elapsedMs, t)
-  // Other end reasons retain elapsed time; only stops and failure replace it.
-  const label = stopped ? t('message.stopped')
-    : reason === 'error' ? t('message.turnProcess.failed')
-      : duration === undefined ? t('message.turnProcess.worked')
-        : t('message.turnProcess.took')
-  const announcement = stopped ? t('message.stopped')
-    : reason === 'error' ? t('message.turnProcess.failed')
-      : t('message.turnProcess.worked')
+  const announcement = awaitingResult ? t('message.turnProcess.waiting')
+    : stopped ? t('message.stopped')
+      : reason === 'error' ? t('message.turnProcess.failed')
+        : t('message.turnProcess.worked')
+  const label = duration === undefined ? announcement : t('message.turnProcess.took')
   return (
     <>
       <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{announcement}</span>

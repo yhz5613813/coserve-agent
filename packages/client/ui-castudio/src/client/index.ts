@@ -32,6 +32,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { zh, en, type StudioKey } from './locales.ts'
 import type { StudioBridge } from './types.ts'
 import { createBrowserBridge } from './browser-bridge.ts'
+import { registerNativePlugins } from './native-plugins.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap { castudio: StudioKey }
@@ -47,6 +48,7 @@ export function apply(ctx: Context): void {
     ?? createBrowserBridge(new URL('castudio/', document.baseURI))
   ctx.effect(() => ctx.locale.register('castudio', { zh, en, ja: en, es: en, fr: en, de: en, ru: en, pt: en }), 'castudio.locale')
   const t = ctx.locale.bind('castudio')
+  registerNativePlugins(ctx, bridge)
   ctx.effect(() => ctx.inputTriggers.registerSource(cadReferenceSource), 'castudio.reference-source')
   ctx.effect(() => ctx.uiConversation.userText.register(cadReferenceRule), 'castudio.reference-rule')
   ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({

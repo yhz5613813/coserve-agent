@@ -1,8 +1,8 @@
 import type { Artifact } from '../../shared/types';
-import type { CadConverterStatus, UploadResult } from '../api';
+import type { UploadResult } from '../api';
 import { tr } from '../../shared/i18n';
 
-export type ExportId = 'original' | 'glb' | 'stl' | 'obj' | 'step' | 'CATPart' | 'CATProduct';
+export type ExportId = 'original' | 'glb' | 'stl' | 'obj' | 'step';
 /** `save` is false when the file already lives in the project (the original). `reason` explains a disabled item. */
 export type ExportOption = { id: ExportId; label: string; enabled: boolean; reason?: string; save: boolean };
 
@@ -18,29 +18,17 @@ export function findStepSource(asset: Artifact | null, files: Artifact[]): Artif
   return beside.find(f => stemOf(f.name) === stemOf(asset.name)) ?? beside.find(f => f.name.toLowerCase() === 'model.step') ?? (beside.length === 1 ? beside[0] : undefined);
 }
 
-function catiaReason(format: 'CATPart' | 'CATProduct', step: Artifact | undefined, converter: CadConverterStatus | null) {
-  if (!step) return tr('没有 STEP 源文件（网格模型不能导出为 STEP）', 'No STEP source file (mesh models cannot be exported as STEP)');
-  if (!converter) return tr('正在检测 CATIA 转换器…', 'Checking the CATIA converter…');
-  if (!converter.installed) return tr('未安装 CATIA 转换器', 'CATIA converter not installed');
-  if (converter.code) return tr(`CATIA 转换器不可用：${converter.message ?? converter.code}`, `CATIA converter unavailable: ${converter.message ?? converter.code}`);
-  if (!converter.write) return tr('转换器缺少写入授权', 'The converter has no write license');
-  if (converter.formats?.length && !converter.formats.some(f => f.toLowerCase() === format.toLowerCase())) return tr(`转换器不支持 ${format}`, `The converter does not support ${format}`);
-  return undefined;
-}
-
-/** Export items for the shown model. `visibleMeshes` is the number of visible meshes in the viewer; `converter` is null while the status is unknown. */
-export function exportOptions({ asset, files, converter, visibleMeshes }: { asset: Artifact | null; files: Artifact[]; converter: CadConverterStatus | null; visibleMeshes: number }): { step?: Artifact; options: ExportOption[] } {
-  const assembly = asset?.path === 'assembly.json' ? tr('装配不支持原生 CATIA 导出', 'Assemblies cannot be exported to native CATIA') : undefined;
+/** Built-in exports only. Installed providers supply their own actions. */
+export function exportOptions({ asset, files, visibleMeshes }: { asset: Artifact | null; files: Artifact[]; visibleMeshes: number }): { step?: Artifact; options: ExportOption[] } {
+  const assembly = asset?.path === 'assembly.json';
   const step = assembly ? undefined : findStepSource(asset, files);
   const noModel = asset ? undefined : tr('没有打开的模型', 'No model is open');
   const mesh = (id: 'glb' | 'stl' | 'obj', label: string): ExportOption => { const reason = noModel ?? (visibleMeshes > 0 ? undefined : tr('没有可见的网格', 'No visible meshes')); return { id, label, enabled: !reason, reason, save: true }; };
-  const catia = (id: 'CATPart' | 'CATProduct', label: string): ExportOption => { const reason = noModel ?? assembly ?? catiaReason(id, step, converter); return { id, label, enabled: !reason, reason, save: true }; };
   const stepReason = noModel ?? (assembly || step ? undefined : tr('网格模型不能导出为 STEP', 'Mesh models cannot be exported as STEP'));
   return { step, options: [
-    { id: 'original', label: tr('下载原文件', 'Download original file'), enabled: !noModel, reason: noModel, save: false },
-    mesh('glb', tr('GLB（二进制 glTF）', 'GLB (binary glTF)')), mesh('stl', tr('STL（二进制）', 'STL (binary)')), mesh('obj', 'OBJ'),
+    { id: 'original', label: tr('原文件', 'Original file'), enabled: !noModel, reason: noModel, save: false },
+    mesh('glb', 'GLB'), mesh('stl', 'STL'), mesh('obj', 'OBJ'),
     { id: 'step', label: 'STEP', enabled: !stepReason, reason: stepReason, save: true },
-    catia('CATPart', 'CATPart'), catia('CATProduct', 'CATProduct'),
   ] };
 }
 

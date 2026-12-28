@@ -54,6 +54,7 @@ function failureMessage(
   code: unknown,
   t: ChatViewSlotProps['t'],
 ): string {
+  if (code === 'EMPTY_RESPONSE') return t('message.failure.noReply')
   if (code === 'VENUS_NETWORK') return t('message.failure.venusNetwork')
   if (code === 'ACCOUNT_SIGNED_OUT') return t('message.failure.accountSignedOut')
   if (code === 'INTERRUPTED') return t('message.failure.interrupted')
@@ -112,7 +113,7 @@ function ModelRetryItem({ node, active, t }: {
       <summary className={css.retrySummary}>
         <span className={css.retryText} role="status">
           <TextShimmer active={active}>
-            {t('message.retry.status', { label, retry: node.retry, maximum, seconds })}
+            {node.failure.code === 'EMPTY_RESPONSE' ? label : t('message.retry.status', { label, retry: node.retry, maximum, seconds })}
           </TextShimmer>
         </span>
       </summary>
@@ -135,14 +136,18 @@ function TurnErrorItem({ node, t }: {
   node: TurnErrorNode
   t: ChatViewSlotProps['t']
 }) {
+  const noReply = node.code === 'EMPTY_RESPONSE'
+  const stopped = noReply || node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED'
+  const title = noReply && node.step > 0 ? t('message.failure.atStep', { step: node.step })
+    : stopped ? t('message.taskStopped') : t('message.turnError')
   return (
     <div className={css.turnErrorRow} role="status">
       <StateDot state="error" className={css.turnErrorDot} />
       <div className={css.turnErrorCopy}>
-        <span className={css.turnErrorTitle}>{node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED' ? t('message.taskStopped') : t('message.turnError')}</span>
-        <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>
+        <span className={css.turnErrorTitle}>{title}</span>
+        <span className={css.turnErrorMessage}>{noReply ? t('message.failure.resume') : failureMessage(node.message, node.code, t)}</span>
       </div>
-      {node.code !== undefined && node.code !== 'INTERRUPTED' && node.code !== 'VENUS_NETWORK' && <code className={css.turnErrorCode}>{node.code}</code>}
+      {!noReply && node.code !== undefined && node.code !== 'INTERRUPTED' && node.code !== 'VENUS_NETWORK' && <code className={css.turnErrorCode}>{node.code}</code>}
     </div>
   )
 }

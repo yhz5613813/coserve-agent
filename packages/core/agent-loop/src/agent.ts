@@ -21,6 +21,8 @@ import type {
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
+  EMPTY_RESPONSE_CODE,
+  TOOL_CALL_FORMAT_CODE,
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
@@ -107,6 +109,13 @@ function abortedCancelCause(signal: AbortSignal): AgentCancelCause | undefined {
       return assertNever(cause)
   }
 }
+
+// The sequence itself bounds regeneration even for providers configured to always retry.
+const toolRepairHints = [
+  'The previous tool call failed to parse. No tool ran in that attempt. Regenerate only the next pending call using the declared tool schema. Put all values inside their named parameters, with no text between parameters. Do not repeat completed actions.',
+  'The tool syntax was still invalid. Send one native tool call only, with required parameters and no commentary or Markdown. Keep all source code inside its string parameter. Preserve the original task and completed actions.',
+  'Rebuild one pending native call from the schema. No calls from the failed attempt ran. Check argument names and types, quote escaping, line breaks and closing delimiters. Use an exact previously returned source digest instead of repeating old source if the schema allows it. Keep the complete new content. Never invent a digest or repeat a completed action. Emit only the call.',
+] as const
 
 /** Drives one session through turn and step boundaries. */
 export class ReactLoopAgent implements Agent {
@@ -441,12 +450,19 @@ export class ReactLoopAgent implements Agent {
     const { assembly } = decision
     const renderedPrompt = renderPrompt(assembly)
     let firstAttempt = true
+    let retriedEmpty = false
+    let formatRetries = 0
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
       const sections = renderContextSections(currentContext)
+      if (formatRetries > 0) {
+        // Failed output is absent from history. Supply only a fixed protocol hint for this step.
+        const text = toolRepairHints[formatRetries - 1] ?? toolRepairHints[0]
+        sections.push({ name: 'tool-call-recovery', text })
+      }
       const context = this.runtimeContext.project(joinContextSections(sections), sections)
       signal.throwIfAborted()
       const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
@@ -540,17 +556,36 @@ export class ReactLoopAgent implements Agent {
       }
       try {
         const finish = live.finish
-        if (finish.kind === 'error' || finish.kind === 'aborted') {
+        let failure = finish.kind === 'error' || finish.kind === 'aborted' ? finish.failure : undefined
+        const content = failure === undefined ? live.blocks() : []
+        if ((finish.kind === 'stop' || finish.kind === 'tool-calls')
+          && !content.some(block => block.type !== 'reasoning' && (block.type !== 'text' || block.text.trim() !== ''))) {
+          failure = { code: EMPTY_RESPONSE_CODE, message: 'The model returned no answer or tool call.' }
+        }
+        if (failure !== undefined) {
+          const stream = live.stream
           live.settle(
             'assistant/attempt',
-            () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq,
+            () => this.session.append('assistant/attempt', { turn, step, stream }).seq,
           )
+          // The assembler also defaults a missing finish to stop. Only an explicit stop can yield.
+          const last = stream.at(-1)
+          if (last?.type === 'chunk' && last.chunk.type === 'finish' && last.chunk.reason.kind === 'stop'
+            && await this.dispatch.serial('agent/awaiting-result', { signal })) {
+            return { kind: 'completed' }
+          }
+          signal.throwIfAborted()
+          // Limit empty responses and malformed calls independently, even under an unbounded policy.
+          if ((failure.code === EMPTY_RESPONSE_CODE && retriedEmpty)
+            || (failure.code === TOOL_CALL_FORMAT_CODE && formatRetries >= toolRepairHints.length)) {
+            throw new LlmError(failure.message, failure.code, failure)
+          }
           const action = await this.dispatch.waterfall(
             'agent/request-error', {
               turn,
               step,
               provider: request.provider,
-              failure: finish.failure,
+              failure,
               retryPolicy: preparedCall?.retryPolicy,
               signal,
             },
@@ -558,13 +593,15 @@ export class ReactLoopAgent implements Agent {
           )
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
-            throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+            throw new LlmError(failure.message, failure.code, failure)
           }
+          if (failure.code === EMPTY_RESPONSE_CODE) retriedEmpty = true
+          if (failure.code === TOOL_CALL_FORMAT_CODE) formatRetries++
           continue
         }
 
         const message = createAssistantMessage({
-          content: live.blocks(),
+          content,
           source: {
             provider: request.provider,
             model: request.model,
@@ -736,6 +773,7 @@ export class ReactLoopAgent implements Agent {
       ...header.config,
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
+      preserveEmptyStop: true,
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,
       signal,

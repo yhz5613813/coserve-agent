@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-27-attachment-access.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-27-attachment-access.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-27-attachment-access:
+  en: ff10d2f6c4e5770b
+  zh: fc2ac4d394ee2848
+/2026-12-27-attachment-access/summary:
+  en: 309c1eeeb022fbb5
+  zh: 3e6e4be75cb38fba
+/2026-12-27-attachment-access/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-27-attachment-access/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-27-attachment-access/compatibility:
+  en: 993ee152bdd64356
+  zh: fc6099588cc60d9f
+/2026-12-27-attachment-access/verification:
+  en: fd0c62b313d47f9a
+  zh: f0588ff09bd8437c
+/2026-12-27-attachment-access/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

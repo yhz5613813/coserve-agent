@@ -1,5 +1,5 @@
 import type { ParameterLink } from '../../shared/parameter-links';
-import type { CadInspectionJob } from '../../shared/cad-inspections';
+import { hasSubjectEvidence, type CadInspectionJob } from '../../shared/cad-inspections';
 import { canonicalRow } from '../../shared/constraint-rows';
 
 /** A published run is the only inspection allowed to supply a verdict for its revision. */
@@ -16,13 +16,14 @@ export function inspectionReadings(job: CadInspectionJob | undefined, sha256: st
   const readings = new Map<string, RowReading>();
   if (!job || !sha256 || job.state !== 'succeeded' || job.stale || job.staleInputs?.length ||
     job.source.sha256 !== sha256 || job.result?.source.sha256 !== sha256) return readings;
-  for (const {request, actual, unit, target, status, reason} of job.result.features?.checks ?? []) {
+  for (const check of job.result.features?.checks ?? []) {
+    const {request, actual, unit, target, status, reason} = check;
     const row = request.evidence;
     if (typeof row !== 'string' || row.startsWith('【参考】') || request.toleranceSource !== row ||
       typeof request.tolerance !== 'number' || target !== request.target) continue;
     const reading = readings.get(row) ?? { values: [], ok: true };
     readings.set(row, reading);
-    if (status === 'unknown' || actual == null || !Number.isFinite(actual) || !unit) {
+    if (status === 'unknown' || actual == null || !Number.isFinite(actual) || !unit || !hasSubjectEvidence(check)) {
       if (reading.ok !== false) reading.ok = undefined;
       reading.reason ??= reason;
       continue;
@@ -33,7 +34,7 @@ export function inspectionReadings(job: CadInspectionJob | undefined, sha256: st
   return readings;
 }
 
-/** Readings of the inspection a publication was gated on; that gate admits only runs whose judged checks all passed. */
+/** A saved revision may include unresolved readings, which remain unknown until separately verified. */
 export function publishedReadings(pin?: InspectionPin, job?: CadInspectionJob) {
   if (!pin || job?.id !== pin.run || job.result?.features?.checks.length !== pin.count) return new Map<string, RowReading>();
   return inspectionReadings(job, pin.sha256);

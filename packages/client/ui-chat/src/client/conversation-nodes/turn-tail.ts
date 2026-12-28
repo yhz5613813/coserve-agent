@@ -75,8 +75,14 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     .sort((left, right) => left.finalNode.seq - right.finalNode.seq)
   const closing = finalized.findLast(hasText) ?? null
   let latestTranscriptSeq = finalized.at(-1)?.finalNode.seq
+  let silentStop = false
   for (const match of context.matches) {
     const event = match.event
+    if (event.type === 'assistant/attempt') {
+      const last = event.data.stream.at(-1)
+      silentStop = last?.type === 'chunk' && last.chunk.type === 'finish' && last.chunk.reason.kind === 'stop'
+    }
+    if (event.type === 'assistant/message' || event.type === 'step/start') silentStop = false
     const candidate = event.type === 'tool/call'
       || (event.type === 'tool/result' && event.surfaceOp === 'append')
       || (event.type === 'turn/end' && event.data.reason.kind === 'error')
@@ -94,6 +100,7 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     turn: end.event.data.turn,
     seq: end.event.seq,
     time: end.event.time,
+    ...silentStop && end.event.data.reason.kind === 'completed' ? { awaitingResult: true } : {},
     closing,
     branchUnavailable: closing === null || latestTranscriptSeq !== closing.finalNode.seq,
     ...tokenUsage === undefined ? {} : { tokenUsage },

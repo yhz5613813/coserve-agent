@@ -310,6 +310,7 @@ export function chatSnapshotFixture(input: {
   readonly turnEnds?: LegacyConversationSlice['turnEnds']
   /** End reasons by turn; absent turns end `completed`. */
   readonly turnEndReasons?: ReadonlyMap<number, TurnEndReason>
+  readonly awaitingResults?: ReadonlySet<number>
   /** Per-turn usage buckets; production derives these from session events. */
   readonly turnUsages?: ReadonlyMap<number, TurnTokenUsage> | undefined
 } = {}, previous?: ChatSnapshot): ChatSnapshot {
@@ -504,6 +505,7 @@ export function chatSnapshotFixture(input: {
       turn: turnNumber,
       seq: endSeq,
       time: turn.end?.time ?? 0,
+      ...input.awaitingResults?.has(turnNumber) ? { awaitingResult: true as const } : {},
       closing,
       branchUnavailable: closing === null
         || preceding?.kind !== 'assistant-step'

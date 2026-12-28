@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { visibleRegion, type FaceRef } from './region-pick';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { atIso, viewDirection, type StandardView } from './orientation';
 import { StudioGrid, studioEnvironment } from './studio-look';
 import { faceForTriangle, type CadFaceSelection, type StepEvidence } from './step';
 import { explodeMeshes } from './explode';
@@ -20,6 +21,7 @@ import { tr } from '../../shared/i18n';
 export type Stance = { direction: [number, number, number]; zoom: number; pan: [number, number, number] };
 /** Camera distance per model radius that fits the model into the 34° view. */
 const fitDistance = 1.04 / Math.sin(THREE.MathUtils.degToRad(17));
+const halfFovTangent = Math.tan(THREE.MathUtils.degToRad(17));
 /** A changed version grows or shrinks out of the previous one slowly enough to follow the changed region. */
 const morphMs = 2400;
 /** Violation tint fades in and out instead of switching. */
@@ -27,12 +29,13 @@ const tintMs = 420;
 /** Fit all eight projected corners with a margin for controls. Returns half-height in orthographic mode. */
 export function fitBox(size: THREE.Vector3, direction: THREE.Vector3, width: number, height: number, ortho: boolean) {
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), direction).normalize();
+  if (!right.lengthSq()) right.set(1, 0, 0);
   const up = direction.clone().cross(right);
   let distance = 0;
   for (const x of [-.5, .5]) for (const y of [-.5, .5]) for (const z of [-.5, .5]) {
     const corner = new THREE.Vector3(x, y, z).multiply(size);
     const half = Math.max(Math.abs(corner.dot(right)) / width, Math.abs(corner.dot(up)) / height) / .8;
-    distance = Math.max(distance, ortho ? half : corner.dot(direction) + half / Math.tan(THREE.MathUtils.degToRad(17)));
+    distance = Math.max(distance, ortho ? half : corner.dot(direction) + half / halfFovTangent);
   }
   return distance;
 }
@@ -44,6 +47,8 @@ export type ViewOptions = { edges: boolean; grid: boolean; ortho: boolean; secti
 export type Mark = { mesh: number; face: number; color: string; opacity?: number; swept?: boolean };
 export class CadRenderer {
   onProjectPins?: () => void;
+  /** Read the camera used for this frame, including moves followed from a comparison viewport. */
+  onOrientation?: () => void;
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
@@ -117,7 +122,15 @@ export class CadRenderer {
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.01, 100000); this.camera.up.set(0, 0, 1);
     this.camera.position.set(140, -180, 140);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement); this.controls.enableDamping = true;
-    this.controls.addEventListener('change', () => { this.needsRender = true; if (!this.following) this.onMove?.(); });
+    this.controls.addEventListener('change', () => {
+      this.needsRender = true;
+      if (this.following) return;
+      // An explicit isometric view temporarily uses parallel projection until the user orbits away.
+      if (!this.options.ortho && this.camera instanceof THREE.OrthographicCamera && !atIso(this.camera.quaternion)) {
+        this.setProjection(false);
+      }
+      this.onMove?.();
+    });
     this.controls.addEventListener('start', () => { cancelAnimationFrame(this.focusFrame); if (this.blend) this.blend.still = true; });
     this.scene.environment = studioEnvironment(this.renderer);
     this.key.castShadow = true;
@@ -153,6 +166,7 @@ export class CadRenderer {
       if (this.showing) this.stepMarks((performance.now() - this.showing.began) / 280);
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
+        this.onOrientation?.();
         this.onProjectPins?.();
       }
       this.frameId = requestAnimationFrame(loop);
@@ -303,6 +317,8 @@ export class CadRenderer {
   }
   private focusBox(box: THREE.Box3, direction?: THREE.Vector3) {
     cancelAnimationFrame(this.focusFrame);
+    // A turn leaves temporary ISO. Capture the starting distance in the projection used throughout the turn.
+    if (direction) this.setProjection(this.options.ortho);
     const start = performance.now(), from = this.controls.target.clone(), to = box.getCenter(new THREE.Vector3());
     const offset = this.camera.position.clone().sub(from), initial = this.camera.zoom;
     const turn = direction && new THREE.Quaternion().setFromUnitVectors(offset.clone().normalize(), direction);
@@ -790,12 +806,20 @@ export class CadRenderer {
   stance(): Stance | null {
     if (this.bounds.isEmpty() || !this.scale) return null;
     const away = this.camera.position.clone().sub(this.controls.target), radius = this.bounds.getSize(new THREE.Vector3()).length() / 2;
-    const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / this.camera.zoom : away.length() / (radius * this.scale * fitDistance);
+    // Restore temporary ISO in the preferred projection at the same target-plane scale.
+    const distance = this.camera instanceof THREE.OrthographicCamera ? this.orthoHalf() / halfFovTangent : away.length();
+    const zoom = this.options.ortho ? 1 / this.camera.zoom : distance / (radius * this.scale * fitDistance);
     return { direction: away.normalize().toArray(), zoom, pan: this.controls.target.clone().sub(this.bounds.getCenter(new THREE.Vector3())).divideScalar(radius).toArray() };
   }
   /** Takes over the view direction, distance and centre of another renderer. */
   look(other: CadRenderer) {
     this.following = true; if (this.glide) this.glide.zoom = 1;
+    this.setProjection(other.camera instanceof THREE.OrthographicCamera);
+    if (this.camera instanceof THREE.OrthographicCamera && other.camera instanceof THREE.OrthographicCamera) {
+      const aspect = this.camera.right / this.camera.top;
+      this.camera.top = other.camera.top; this.camera.bottom = -this.camera.top;
+      this.camera.right = this.camera.top * aspect; this.camera.left = -this.camera.right;
+    }
     this.camera.position.copy(other.camera.position); this.controls.target.copy(other.controls.target); this.camera.zoom = other.camera.zoom; this.scale = other.scale;
     this.camera.near = other.camera.near; this.camera.far = other.camera.far;
     this.camera.updateProjectionMatrix(); this.controls.update(); this.needsRender = true; this.following = false;
@@ -826,7 +850,7 @@ export class CadRenderer {
     this.setOptions(this.options);
     const refit = !previous || size.length() > previous * 3 || size.length() < previous / 2;
     // Fit the finished geometry before starting growth. A later fit would settle the animation.
-    if (refit) this.fit(stance ?? 'iso', frame);
+    if (refit) this.fit(stance, frame);
     const next = (old || firstBuild) ? this.faceMeshes() : null, small = (rows: FaceMesh[]) => rows.reduce((sum, row) => sum + row.positions.length / 3, 0) < 150_000 && rows.reduce((sum, row) => sum + row.faces.length, 0) < 2000;
     // The shape change writes into the live positions, so the comparison keeps its own.
     if (old && next && small(old) && small(next)) this.replaced = { before: old, after: next.map(row => ({ ...row, positions: Float32Array.from(row.positions) })) };
@@ -893,12 +917,7 @@ export class CadRenderer {
     this.stopAssembly?.();
     const wasOrtho = this.options.ortho; this.options = options;
     this.grid.visible = options.grid && !this.bounds.isEmpty(); this.edges.forEach(e => e.visible = options.edges);
-    if (wasOrtho !== options.ortho) {
-      const old = this.camera, distance = old.position.distanceTo(this.controls.target), half = distance * Math.tan(THREE.MathUtils.degToRad(17)), aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
-      const camera = options.ortho ? new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, 0.01, 1000000) : new THREE.PerspectiveCamera(34, aspect, 0.01, 1000000);
-      camera.position.copy(old.position); camera.up.set(0, 0, 1); camera.lookAt(this.controls.target);
-      this.camera = camera; this.controls.object = camera; this.controls.update();
-    }
+    if (wasOrtho !== options.ortho) { this.setProjection(options.ortho); this.controls.update(); }
     if (!this.bounds.isEmpty()) {
       const center = this.bounds.getCenter(new THREE.Vector3()), size = this.bounds.getSize(new THREE.Vector3());
       const axis = options.sectionAxis ?? 'z', normal = new THREE.Vector3();
@@ -910,22 +929,43 @@ export class CadRenderer {
     this.resize();
   }
   setVisible(id: string, visible: boolean) { const m = this.meshes.find(m => m.uuid === id); if (m) m.visible = visible; this.needsRender = true; this.select(null); }
-  fit(view: 'iso' | 'top' | 'front' | 'right' | Stance = 'iso', frame?: THREE.Box3) {
+  /** Keep the visible height at the target when switching projection. */
+  private setProjection(ortho: boolean) {
+    const old = this.camera;
+    if (ortho === (old instanceof THREE.OrthographicCamera)) return;
+    const aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
+    const target = this.controls.target;
+    const half = old.position.distanceTo(target) * halfFovTangent;
+    const camera = ortho ? new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, old.near, old.far)
+      : new THREE.PerspectiveCamera(34, aspect, old.near, old.far);
+    camera.position.copy(old.position); camera.up.copy(old.up); camera.quaternion.copy(old.quaternion);
+    if (!ortho) camera.position.sub(target).setLength(this.orthoHalf() / halfFovTangent).add(target);
+    this.camera = camera; this.controls.object = camera; this.applyOffset();
+  }
+  /** With no preset, fit the diagonal using the workbench projection preference. */
+  fit(view?: StandardView | Stance, frame?: THREE.Box3) {
     cancelAnimationFrame(this.focusFrame);
     this.glide = undefined;
     if (this.growth) this.stepGrowth(1);
     if (this.blend) this.blend.still = true;
     const box = frame ?? new THREE.Box3().setFromObject(this.field.children.length ? this.field : this.model); if (box.isEmpty()) return;
+    // Consume pending orbit/pan inertia before placing the eye, without moving the linked viewport.
+    this.following = true;
+    const damping = this.controls.enableDamping;
+    this.controls.enableDamping = false; this.controls.update(); this.controls.enableDamping = damping;
+    this.following = false;
+    this.setProjection(view === 'iso' || this.options.ortho);
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
     const { width, height, left, right, top, bottom, scale } = coveredArea(this.host, () => false), aspect = width / height; this.scale = scale;
     const radius = size.length() * 0.5, stance = typeof view === 'object' ? view : undefined;
     if (stance) center.addScaledVector(new THREE.Vector3(...stance.pan), radius);
-    const direction = stance ? new THREE.Vector3(...stance.direction) : view === 'top' ? new THREE.Vector3(0, -0.001, 1) : view === 'front' ? new THREE.Vector3(0, -1, 0.001) : view === 'right' ? new THREE.Vector3(1, 0, 0.001) : new THREE.Vector3(0.78, -1.35, 0.72);
-    direction.normalize();
+    const direction = typeof view === 'object' ? new THREE.Vector3(...view.direction).normalize() : viewDirection(view ?? 'iso');
     const ortho = this.camera instanceof THREE.OrthographicCamera;
     const distance = stance ? radius * scale * fitDistance * stance.zoom
       : fitBox(size, direction, (width - left - right) / height, (height - top - bottom) / height, ortho);
     const zoom = stance?.zoom ?? distance / (radius * scale * 1.3);
+    // OrbitControls clamps polar angles to 1e-6. Approach both poles from −Y to keep +X screen-right.
+    if (!direction.x && !direction.y) direction.set(0, -1e-6, direction.z).normalize();
     this.camera.position.copy(center).addScaledVector(direction, ortho ? radius * 4 : distance); this.camera.near = Math.max(0.001, distance / 10000); this.camera.far = Math.max(radius, distance) * 100;
     if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * scale * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1 / zoom; }
     this.offset = { x: (right - left) / 2, y: (bottom - top) / 2 }; this.applyOffset(); this.controls.target.copy(center); this.controls.update();

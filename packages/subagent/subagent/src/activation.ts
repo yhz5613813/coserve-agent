@@ -76,6 +76,8 @@ export type ActivationResource =
     failureAt: SessionLogOffset | undefined
     /** Renewed when local settlement must recheck input. */
     poke: PromiseWithResolvers<void>
+    /** Keep a silent delegator resident until its next input or cancellation. */
+    waitingForChild?: AbortSignal
     /**
      * Whether this child's settlement notice omits its closing text: true while
      * the child's last logged tool call was a message to its direct parent and

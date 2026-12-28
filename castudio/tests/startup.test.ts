@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { acquireLock, lockDecision, type LockRecord } from '../server/instance-lock.js';
+import { acquireLock, LockHeld, lockDecision, type LockRecord } from '../server/instance-lock.js';
 import { apiGuard, createApp, healthRoute } from '../server/app.js';
 
 const record = (pid: number, parentPid: number): LockRecord => ({ pid, parentPid, instance: 'i', startedAt: '2026-01-01T00:00:00.000Z' });
@@ -38,6 +39,25 @@ test('a lock left by a dead process is taken over and released only by its holde
     await fs.writeFile(file, JSON.stringify(record(1, 1)));
     again(); assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).pid, 1);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('a native reader protects its orphaned worker from takeover',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'castudio-orphan-'));
+  const worker=spawn(process.execPath,['-e','process.stdin.resume()']);
+  const exited=once(worker,'exit');
+  t.after(async()=>{
+    worker.stdin.end();
+    await exited;
+    await fs.rm(dir,{recursive:true,force:true});
+  });
+  await once(worker,'spawn');
+  const pid=worker.pid!;
+  await fs.writeFile(path.join(dir,'castudio.lock'),JSON.stringify(record(pid,0)));
+  await fs.mkdir(path.join(dir,'native-plugins'));
+  await fs.writeFile(path.join(dir,'native-plugins',`.running-sample.${pid}.test`),'');
+  await assert.rejects(acquireLock(dir,null),LockHeld);
+  assert.equal(worker.exitCode,null);
+  assert.equal(worker.signalCode,null);
 });
 
 test('health reports readiness, instance and pid behind the loopback check', async () => {

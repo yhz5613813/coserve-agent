@@ -3552,6 +3552,49 @@ describe('ChatView', () => {
     expect(view.getByRole('button', { name: /用量/ })).toBeTruthy()
   })
 
+  it('labels a silent yield as waiting in both the header and the live announcement', () => {
+    const h = makeHarness({ chat: chatSnapshotFixture({
+      nodes: [user(1, 'go'), toolResult(2, 'child', 'subagent')],
+      turnTimings: new Map([[1, { startTime: 1_000, endTime: 20_000 }]]),
+      turnEnds: new Map([[1, 3]]),
+      awaitingResults: new Set([1]),
+    }) })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(turnProcessControl(view.container)?.textContent).toBe('等待子任务结果')
+    expect(view.getAllByRole('status').map(row => row.textContent)).toContain('等待子任务结果')
+    expect(view.container.textContent).not.toContain('已完成')
+  })
+
+  it('shows the interruption step and continuation guidance instead of a completion or diagnostic', () => {
+    const error = { code: 'EMPTY_RESPONSE', message: 'private diagnostic' }
+    const h = makeHarness({ chat: chatSnapshotFixture({
+      nodes: [
+        user(1, 'go'), toolResult(2, 'read-api', 'read'),
+        { ...retry(3), failure: error, retryState: 'started' },
+        { ...turnError(4), ...error, step: 8 },
+      ],
+      turnTimings: new Map([[1, { startTime: 1_000, endTime: 20_000 }]]),
+      turnEnds: new Map([[1, 4]]),
+      turnEndReasons: new Map([[1, { kind: 'error', error }]]),
+    }) })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(turnProcessControl(view.container)?.textContent).toBe('已停止')
+    expect(view.getByText('任务在第 8 步中断')).toBeTruthy()
+    expect(view.container.textContent).toContain('模型未返回有效回复。请先核对已有结果，再点“继续生成”或发送“继续”')
+    expect(view.container.textContent).not.toMatch(/已完成|EMPTY_RESPONSE|private diagnostic/)
+  })
+
+  it.each(['max-tokens', 'blocked'] as const)('does not announce a %s turn as completed', (kind) => {
+    const h = makeHarness({ chat: chatSnapshotFixture({
+      nodes: [user(1, 'go'), assistant(2, 'partial')],
+      turnEnds: new Map([[1, 3]]),
+      turnEndReasons: new Map([[1, { kind }]]),
+    }) })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(turnProcessControl(view.container)?.textContent).toBe('已停止')
+    expect(view.container.textContent).not.toContain('已完成')
+  })
+
   it('summarizes an interrupted turn as stopped, without elapsed time, and keeps it open', () => {
     const answer: AssistantMessageNode = {
       kind: 'assistant', seq: 2, time: 2_000, turn: 1, step: 1, blocks: [{ kind: 'text', text: 'answer' }],

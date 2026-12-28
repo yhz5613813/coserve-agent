@@ -104,6 +104,10 @@ export async function checkCAStudioService({ serviceDirectory, node, environment
   // The optional parametric-CAD env installer and its install inputs must ship
   // with the service; their absence means the staging prune dropped too much.
   for (const required of [
+    join('server', 'experimental-catpart.ts'),
+    ...(existsSync(join(serviceDirectory, 'resources', 'catpart'))
+      ? [join('scripts', 'experimental-catpart.py'), join('scripts', 'CATPART-SOURCES.txt')]
+      : []),
     join('scripts', 'setup-cad-env.mjs'),
     join('resources', 'parametric', 'requirements.txt'),
     join('resources', 'castudio-runtime', 'pyproject.toml'),

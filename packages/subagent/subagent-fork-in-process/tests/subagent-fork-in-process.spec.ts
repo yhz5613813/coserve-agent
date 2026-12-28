@@ -17,8 +17,7 @@ import { STRUCTURED_OUTPUT_TOOL } from '@deepseek-ai/dsh-subagent'
 
 type Script = ConstructorParameters<typeof MockAdapter>[0]
 
-/** A bare `stop` finish that streams no content → the turn ends `completed`
- * with NO `assistant/message` of its own. */
+/** The adapter returned an explicit stop without a reply. */
 const emptyStop: StreamChunk[] = [{ type: 'finish', reason: { kind: 'stop' } }]
 
 /**
@@ -168,16 +167,28 @@ describe('dsh-subagent-fork-in-process', () => {
   it('does NOT return the seeded parent output when the child produces no message of its own', async () => {
     // `readResult` must scan only child-owned events after the seed. The child emits no assistant
     // message, so scanning the whole log would incorrectly return the parent's distinctive text.
-    const { ctx, parent } = await setup([textResponse('parent stale'), emptyStop])
+    const { ctx, parent } = await setup([textResponse('parent stale')])
     parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent question' }], source: { kind: 'user' } }))
     await parent.whenIdle()
+    // An input withdrawn before the first request completes without a model response.
+    ctx.on('agent/pre-step', async () => ({ kind: 'enter' as const, messages: [] }))
 
     const run = await start(ctx, 'fork', { prompt: [{ type: 'text', text: 'child question' }], parent })
     const result = await run.result
-    // The child completed its own (empty) turn — completed, but with NO output
-    // borrowed from the seeded parent prefix.
     expect(result.stopReason).toBe('completed')
     expect(result.output).toEqual([])
+    expect(run.localAgent.session.snapshotEvents().filter(event => event.type === 'step/start')).toHaveLength(1)
+    await run.dispose()
+  })
+
+  it('reports an unanswered fork without borrowing the seeded parent answer', async () => {
+    const { ctx, parent } = await setup([textResponse('parent stale'), emptyStop])
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent question' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+    const run = await start(ctx, 'fork', { prompt: [{ type: 'text', text: 'child question' }], parent })
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'error', output: [] })
+    expect(run.localAgent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason)
+      .toMatchObject({ kind: 'error', error: { code: 'EMPTY_RESPONSE' } })
     await run.dispose()
   })
 

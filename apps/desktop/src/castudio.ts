@@ -1,6 +1,7 @@
 /** Trusted application-frame IPC for the local CAStudio API and project streams. */
 import { ipcMain, protocol, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { fetchLoopback } from './web-document.ts'
+import { installNativePlugin } from './native-plugin-install.ts'
 import { editorSockets } from './castudio-socket.ts'
 import { CASTUDIO_IPC, CASTUDIO_SCHEME, type CAStudioEventMessage } from './castudio-protocol.ts'
 import { CAStudioUnavailableError, requireCAStudioReady, type CAStudioService } from './castudio-service.ts'
@@ -58,10 +59,16 @@ export function installCAStudio(
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new Error('Invalid CAStudio subscription')
     return value
   }
+  ipcMain.handle(CASTUDIO_IPC.installNativePlugin, (event, action: unknown) => {
+    const owner = assertOwner(event)
+    const frame = event.senderFrame
+    return installNativePlugin(owner, service, action, () => owner.webContents.mainFrame === frame && assertOwner(event) === owner)
+  })
   ipcMain.handle(CASTUDIO_IPC.request, async (event, path: unknown, method: unknown, body: unknown) => {
     assertOwner(event)
     await requireCAStudioReady(service)
-    return requestCAStudio(origin, path, method, body)
+    assertOwner(event)
+    return requestCAStudio(origin, path, method, body, service.settingsToken?.())
   })
   ipcMain.handle(CASTUDIO_IPC.status, (event) => {
     const owner = assertOwner(event)
@@ -130,7 +137,7 @@ export function installCAStudio(
     owners.clear()
     for (const channel of [
       CASTUDIO_IPC.request, CASTUDIO_IPC.subscribe, CASTUDIO_IPC.unsubscribe,
-      CASTUDIO_IPC.workspace, CASTUDIO_IPC.status, CASTUDIO_IPC.restart,
+      CASTUDIO_IPC.workspace, CASTUDIO_IPC.status, CASTUDIO_IPC.restart, CASTUDIO_IPC.installNativePlugin,
     ]) {
       ipcMain.removeHandler(channel)
     }

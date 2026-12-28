@@ -44,6 +44,31 @@ function stubAgent(id: string, delegationDepth = 0, origin?: 'subagent'): Agent 
 }
 
 describe('UserQuestionService', () => {
+  it('rejects ambiguous question ids before dispatch and mismatched immediate answers', async () => {
+    const ctx = new Context()
+    await ctx.plugin(UserQuestionService)
+    const ask = vi.fn(async () => ({ answers: [{ id: 'other', selected: [] }] }))
+    registerAnswerer(ctx, { ask })
+    const question = { id: 'dims', question: '壁厚？' }
+    for (const questions of [[question, question], [{ ...question, id: ' ' }]]) {
+      await expect(ctx.userQuestions.ask({ questions })).rejects.toMatchObject({ code: 'BAD_QUESTION_ID' })
+    }
+    expect(ask).not.toHaveBeenCalled()
+    await expect(ctx.userQuestions.ask({ questions: [question] })).rejects.toMatchObject({ code: 'BAD_ANSWER' })
+  })
+
+  it('discards a provider answer that resolves after cancellation', async () => {
+    const ctx = new Context()
+    await ctx.plugin(UserQuestionService)
+    const controller = new AbortController()
+    registerAnswerer(ctx, { async ask() {
+      controller.abort()
+      return { answers: [{ id: 'dims', selected: [], custom: '2.5mm' }] }
+    } })
+    await expect(ctx.userQuestions.ask({ questions: [{ id: 'dims', question: '壁厚？' }], signal: controller.signal }))
+      .rejects.toMatchObject({ code: 'ASK_ABORTED' })
+  })
+
   it('delegates ask requests to the registered provider', async () => {
     const ctx = new Context()
     await ctx.plugin(UserQuestionService)

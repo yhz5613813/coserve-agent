@@ -63,7 +63,7 @@ Text and reasoning contribute to Assistant visibility only when they contain a n
 <a id="command-and-failure-rows"></a>
 ## Command and failure rows
 
-Venus provider failures use a localized network-issue/retry notice in Chat and retry details. Raw diagnostics remain in the Session log; this presentation does not change request handling or retry policy.
+Chat labels a turn that yielded silently to a pending child as waiting for results. For `EMPTY_RESPONSE`, Chat marks the turn as stopped, identifies the last step when available, and explains how to continue after reviewing prior results. Other Venus failures use a localized network notice. Chat and retry details omit raw diagnostics for both cases.
 
 Subagent result notices use the Users icon and show only the localized execution outcome in their heading, without a task description or child ID. Completed means that execution ended normally, not that its output passed validation. Historical notices without a readable outcome retain the generic title; unfamiliar outcomes display “Subagent run ended unexpectedly”. Expanded notices preserve their original model-facing body.
 

@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -130,6 +131,7 @@ describe('CAStudio service lifecycle', () => {
     const { calls, spawn } = fakeSpawn()
     const service = startCAStudioService(baseOptions({ mode: 'external', origin: 'http://localhost:4317', probe, spawn }))
     await expect(service.settled()).resolves.toEqual({ state: 'ready' })
+    expect(service.nativeInstaller?.()).toBeUndefined()
     expect(probe).toHaveBeenCalledWith('http://localhost:4317/api/health')
     await service.stop()
     expect(calls).toHaveLength(0)
@@ -163,6 +165,9 @@ describe('CAStudio service lifecycle', () => {
         COSERVE_CASTUDIO_DIR: serviceDirectory,
         AWS_SECRET_ACCESS_KEY: 'secret',
         COSERVE_OTHER_SETTING: 'kept',
+        STUDIO_CATPART_BUNDLED_PYTHON: '/untrusted/python',
+        STUDIO_CATPART_PYTHON: '/lab/python',
+        STUDIO_CATPART_CHECKOUT: '/lab/checkout',
         NODE_OPTIONS: '--require evil',
         NODE_USE_ENV_PROXY: '1',
         NO_PROXY: 'intranet.local',
@@ -178,7 +183,13 @@ describe('CAStudio service lifecycle', () => {
       STUDIO_PORT: '4317', STUDIO_DATA_DIR: join(harnessHome, 'castudio'), STUDIO_PARENT_PIPE: '1', ELECTRON_RUN_AS_NODE: '1',
       COSERVE_OTHER_SETTING: 'kept', NO_PROXY: 'intranet.local,127.0.0.1,localhost,::1,[::1]', no_proxy: 'intranet.local,127.0.0.1,localhost,::1,[::1]',
     })
+    expect(env.STUDIO_CATPART_BUNDLED_PYTHON).toBeUndefined()
+    expect(env.STUDIO_CATPART_PYTHON).toBe('/lab/python')
+    expect(env.STUDIO_CATPART_CHECKOUT).toBe('/lab/checkout')
     expect(env.STUDIO_INSTANCE).toMatch(/^[0-9a-f]{32}$/)
+    expect(service.settingsToken?.()).toMatch(/^[0-9a-f]{64}$/)
+    expect(service.settingsToken?.()).toBe(env.STUDIO_SETTINGS_TOKEN)
+    expect(service.settingsToken?.()).not.toBe(env.STUDIO_INSTANCE)
     for (const key of ['AWS_SECRET_ACCESS_KEY', 'NODE_OPTIONS', 'NODE_USE_ENV_PROXY']) expect(env[key]).toBeUndefined()
   })
 
@@ -192,6 +203,28 @@ describe('CAStudio service lifecycle', () => {
     await expect(service.settled()).resolves.toEqual({ state: 'ready' })
     expect(services()[0]!.args).toContain('--dev')
     expect((services()[0]!.options.env as NodeJS.ProcessEnv).STUDIO_DATA_DIR).toBe(dataDirectory)
+  })
+
+  it('only exposes the installer of the ready, owned Windows service at its actual data directory', async () => {
+    const resourcesPath = tempDir()
+    const directory = serviceTree(resourcesPath)
+    const dataDirectory = tempDir()
+    const runtimeDirectory = tempDir()
+    mkdirSync(join(runtimeDirectory, 'python'))
+    mkdirSync(join(directory, 'scripts'))
+    const python = join(runtimeDirectory, 'python', 'python.exe')
+    const script = join(directory, 'scripts', 'install_native_plugin.py')
+    writeFileSync(python, '')
+    writeFileSync(script, '')
+    const { services, spawn } = fakeSpawn(new FakeChild({ onStdinEnd: 'exit' }))
+    const service = startCAStudioService(baseOptions({
+      platform: 'win32', probe: ownHealth(services), spawn, resourcesPath, runtimeDirectory, environment: { STUDIO_DATA_DIR: dataDirectory },
+    }))
+    expect(service.nativeInstaller?.()).toBeUndefined()
+    await expect(service.settled()).resolves.toEqual({ state: 'ready' })
+    expect(service.nativeInstaller?.()).toEqual({ python, script, dataDirectory })
+    await service.stop()
+    expect(service.nativeInstaller?.()).toBeUndefined()
   })
 
   it('resolves the default service directory under resourcesPath', async () => {
@@ -331,6 +364,83 @@ describe('CAStudio service lifecycle', () => {
     await second.settled()
     await second.stop()
     expect(graceful.killed).toEqual(['SIGTERM'])
+  })
+
+  it('refuses restart without closing stdin while an owned reader is active, then permits retry', async () => {
+    const child = new FakeChild({ onStdinEnd: 'exit' })
+    const next = new FakeChild({ onStdinEnd: 'exit' })
+    const { services, spawn } = fakeSpawn(child, next)
+    const options = baseOptions({ probe: ownHealth(services), spawn, platform: 'win32' })
+    options.environment!.STUDIO_DATA_DIR = 'relative-data'
+    const plugins = join(options.environment!.COSERVE_CASTUDIO_DIR!, 'relative-data', 'native-plugins')
+    mkdirSync(plugins, { recursive: true })
+    const marker = join(plugins, `.running-example-2.${child.pid}.${randomUUID()}`)
+    const service = startCAStudioService(options)
+    await service.settled()
+    writeFileSync(marker, '')
+    expect(service.hasNativeReader?.()).toBe(true)
+    await expect(service.restart()).rejects.toThrow(/Plugin in use|插件正在使用/)
+    expect(service.status().state).toBe('ready')
+    expect(child.stdin.writableEnded).toBe(false)
+    expect(services()).toHaveLength(1)
+    rmSync(marker)
+    expect(service.hasNativeReader?.()).toBe(false)
+    await service.restart()
+    expect(services()).toHaveLength(2)
+    expect(service.status().state).toBe('ready')
+    await service.stop()
+  })
+
+  it('drains an owned reader past the Windows kill deadline even when it starts during shutdown', async () => {
+    const child = new FakeChild()
+    const { calls, services, spawn } = fakeSpawn(child)
+    const home = tempDir()
+    const plugins = join(home, 'castudio', 'native-plugins')
+    mkdirSync(plugins, { recursive: true })
+    const marker = join(plugins, `.running-example.${child.pid}.${randomUUID()}`)
+    let waits = 0
+    const service = startCAStudioService(baseOptions({
+      probe: ownHealth(services), spawn, platform: 'win32', harnessHome: home,
+      sleep: async () => {
+        if (++waits === 1) writeFileSync(marker, '')
+        if (waits === 3) {
+          rmSync(marker)
+          child.emit('exit', 0, null)
+        }
+      },
+    }))
+    await service.settled()
+    await service.stop()
+    expect(waits).toBe(3)
+    expect(calls.some(call => call.file === 'taskkill')).toBe(false)
+    expect(child.killed).toEqual([])
+  })
+
+  it('resumes escalation after the owned reader clears despite foreign or malformed markers', async () => {
+    const child = new FakeChild()
+    const { calls, services, spawn } = fakeSpawn(child)
+    const home = tempDir()
+    const plugins = join(home, 'castudio', 'native-plugins')
+    mkdirSync(plugins, { recursive: true })
+    const marker = join(plugins, `.running-example.${child.pid}.${randomUUID()}`)
+    writeFileSync(marker, '')
+    writeFileSync(join(plugins, `.running-example.${child.pid + 1}.${randomUUID()}`), '')
+    writeFileSync(join(plugins, `.running-example.${child.pid}.bad`), '')
+    let waits = 0
+    const service = startCAStudioService(baseOptions({
+      probe: ownHealth(services), spawn, platform: 'win32', harnessHome: home,
+      sleep: async () => {
+        if (++waits === 2) rmSync(marker)
+        if (waits === 3) writeFileSync(marker, '')
+        if (waits === 4) rmSync(marker)
+        if (waits > 4) throw Error('unrelated marker delayed shutdown')
+      },
+    }))
+    await service.settled()
+    await service.stop()
+    expect(waits).toBe(4)
+    expect(calls.filter(call => call.file === 'taskkill')).toHaveLength(1)
+    expect(child.killed).toEqual(['SIGKILL'])
   })
 
   it('kills the whole process tree through taskkill on Windows', async () => {

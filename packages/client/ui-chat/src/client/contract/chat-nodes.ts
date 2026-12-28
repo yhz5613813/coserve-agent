@@ -95,6 +95,8 @@ export interface TurnTailChatData {
   readonly turn: number
   readonly seq: number
   readonly time: number
+  /** The turn yielded to pending work without committing a final reply. */
+  readonly awaitingResult?: true
   /** Last finalized content-bearing Assistant in this Turn. */
   readonly closing: FinalAssistantChatData | null
   /** Whether non-rendered later evidence makes the closing seq non-tail. */

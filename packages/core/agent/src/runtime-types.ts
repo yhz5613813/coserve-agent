@@ -398,6 +398,14 @@ declare module '@deepseek-ai/cordis' {
      */
     'agent/assistant-stream'(this: Scoped<Agent>, payload: { agent: Agent; frame: AssistantStreamFrame }): void
     /**
+     * Confirm that an explicit silent stop can yield to a pending result.
+     * Only the owner of work that will wake this Agent may return true.
+     * @mode serial
+     * @param payload.agent - the Agent awaiting the result.
+     * @param payload.signal - the current turn's cancellation signal.
+     */
+    'agent/awaiting-result'(this: Scoped<Agent>, payload: { agent: Agent; signal: AbortSignal }): true | undefined
+    /**
      * The turn is about to close: the model owes no response (no live tool
      * calls, no fresh steering). Awaited before the boundary commits — a
      * listener that objects steers (`agent.steer(...)`) and the machine

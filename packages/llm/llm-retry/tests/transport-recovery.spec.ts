@@ -189,6 +189,42 @@ describe('bounded retry through the real DeepSeek HTTP/SSE adapter', () => {
     expect(finalAssistantText(agent)).toBe('recovered from empty')
   })
 
+  it('preserves an explicit empty stop for the loop when a child result is pending', async () => {
+    const server = await start(['empty'], { apiKey: 'mock-key' })
+    context = await harness(server.baseURL)
+    const agent = await context.agentLoop.create(SessionId('wire-wait'), {
+      provider: 'deepseek-official', model: 'mock-model',
+    })
+    const waiting = vi.fn(() => true as const)
+    context.on('agent/awaiting-result', waiting)
+    await sendAndWait(context, agent)
+
+    expect(waiting).toHaveBeenCalledOnce()
+    expect(server.requests).toHaveLength(1)
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'assistant/attempt')).toHaveLength(1)
+    expect(events.some(event => event.type === 'assistant/message' || event.type === 'llm/retry')).toBe(false)
+    expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  })
+
+  it('never treats a missing response body as an explicit wait, even with a pending child', async () => {
+    context = await harness('http://127.0.0.1:1')
+    const agent = await context.agentLoop.create(SessionId('wire-missing'), {
+      provider: 'deepseek-official', model: 'mock-model',
+    })
+    const waiting = vi.fn(() => true as const)
+    context.on('agent/awaiting-result', waiting)
+    const fetch = vi.fn(async () => new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    await sendAndWait(context, agent)
+
+    expect(waiting).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'EMPTY_RESPONSE' } } },
+    })
+  })
+
   it('exposes a clean partial EOF as non-default-retryable STREAM_CLOSED', async () => {
     const server = await start(['partial_eof', 'success'], {
       apiKey: 'mock-key',

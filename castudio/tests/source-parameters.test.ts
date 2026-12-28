@@ -35,6 +35,75 @@ test('reads literals of params cells and ui lines only', () => {
     ['LOOSE', 'LOOSE', 7, 1, 9, undefined, undefined],
   ]);
 });
+test('a multiline graph call leaves only the declared pole inputs editable', () => {
+  const text = [
+    'import cadflow as cad',
+    '# ---- params ----',
+    'Reach = 13.5',
+    'Lift = 4.25',
+    'with cad.GraphSession() as graph:',
+    '    skin = cad.make_bspline_surface_rface([',
+    '        [(-3,2,1),(-4,10,2),(-5,18,3)],',
+    '        [(Reach / 2 + 1,3,2),(7,11,Lift + 2),(Reach * 0.75 - 2,19,5)],',
+    '        [(20,4,3),(19,12,4),(18,20,2)]],',
+    '        u_degree=2,v_degree=2,u_knots=[0,1],v_knots=[0,1],u_mults=[3,3],v_mults=[3,3])',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.value,p.line,p.start,p.end]),
+    [['Reach',13.5,2,8,12],['Lift',4.25,3,7,11]]);
+  assert.equal(withSourceValues(text,{Reach:14,Lift:5,u_degree:8}),text.replace('13.5','14.0').replace('4.25','5.0'));
+});
+
+test('only assignment statements and standalone headings affect editable inputs', () => {
+  const text = [
+    'message = """',
+    '# ---- params ----',
+    'ghost = 6  # ui: number(0, 9)',
+    '"""',
+    'outside = 4',
+    'def build():',
+    '    # ---- params ----',
+    '    width = cad.var("width", 3.5, unit="mm")',
+    '    result = compute( \\',
+    '        "escaped \\" ) #",  # ) ]',
+    '        # ---- feature: ignored ----',
+    '        width=7,  # ui: number(0, 8)',
+    '        depth=2',
+    '    )',
+    '    other = compute(',
+    '        count=4)',
+    '    note = """',
+    '# ---- feature: ignored ----',
+    'def fake():',
+    '"""',
+    '    depth = 8',
+    '    # ---- feature: end ----',
+    '    hidden = 3',
+    '    count = 5  # ui: number(1, 9)',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.value]),[['width',3.5],['depth',8],['count',5]]);
+  assert.equal(withSourceValues(text,{width:6,depth:9,count:1}),
+    text.replace('3.5','6.0').replace('depth = 8','depth = 9').replace('count = 5','count = 1'));
+});
+
+test('only a Python comment supplies UI metadata after a quoted hash', () => {
+  const hidden = 'hidden = cad.var("hidden", 4, comment="# ui: number(1, 9)", unit="mm")';
+  assert.deepEqual(sourceParameters(hidden), []);
+  const visible = hidden + '  # ui: slider(3, 12)';
+  const text = ['# ---- feature: body ----', visible, '# ---- params ----', hidden.replaceAll('hidden','plain')].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.label,p.unit,p.min,p.max]), [
+    ['hidden','hidden','mm',3,12], ['plain','plain','mm',undefined,undefined],
+  ]);
+  assert.equal(withSourceValues(text,{hidden:8}),text.replace(', 4,',', 8,'));
+});
+
+test('unit-only notes do not replace source names or change existing unit conversions', () => {
+  const text = '# ---- params ----\nPitch = 9 # mm\nInset = 2 # cm\nDia = 4 # 毫米\nLean = 11 # deg\nLength = 2 # cm, 伸出量\n';
+  assert.deepEqual(sourceParameters(text).map(p=>[p.name,p.label,p.unit]),[
+    ['Pitch','Pitch',undefined],['Inset','Inset',undefined],['Dia','Dia',undefined],['Lean','Lean',undefined],
+    ['Length','伸出量','cm'],
+  ]);
+});
+
 test('a plain comment gives a short label and its leading unit', () => {
   const text = '# ---- params: 垫块 ----\nLENGTH_X = 40.0  # mm, X 向长度，未提供调整范围，使用数值输入\nHOLES = 4  # 孔数（均布）\n';
   assert.deepEqual(sourceParameters(text).map(p => [p.name, p.label, p.unit, p.integer]), [

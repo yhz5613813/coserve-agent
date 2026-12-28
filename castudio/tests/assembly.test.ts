@@ -140,6 +140,40 @@ test('assembly validation names the first bad field and drops unknown keys', () 
   ] as const) assert.throws(() => validateAssembly(value), (error: Error & { status?: number }) => error.status === 422 && pattern.test(error.message));
 });
 
+test('nested local frames compose in the viewer and edits preserve parents, sibling poses and revision history', async t=>{
+  const f=await fixture();
+  t.after(f.cleanup);
+  const {id}=f.root;
+  const nested={version:2,components:[{id:'Frame',rotation:[0,0,90],position:[10,20,30],children:[
+    {id:'Rack',rotation:[0,90,0],position:[3,0,0],children:[
+      component({id:'Shaft',position:[0,0,7],rotation:[36,90,-23]}),
+      component({id:'Twin',position:[1,2,3],rotation:[12,23,34]})]}]}]};
+  const save=async(assembly:unknown)=>f.put(id,{etag:(await f.view(id)).etag,assembly});
+  assert.equal((await save(nested)).status,200);
+  const view=await f.view(id);
+  assert.deepEqual(view.components[0].groupPath,['Frame','Rack']);
+  assert.deepEqual(view.layout,nested);
+  const near=(v:number[],expected:number[])=>v.forEach((n,i)=>assert.ok(Math.abs(n-expected[i])<1e-8, v.join(',')));
+  near(view.components[0].position,[10,30,30]);
+  view.components[0].position=[10,35,30];
+  view.components[0].id='shaft';
+  assert.equal((await save({version:1,components:view.components})).status,200);
+  const saved=JSON.parse(await fs.readFile(path.join(f.store.workspace(id),'assembly.json'),'utf8'));
+  assert.equal(saved.version,2);
+  const pair=saved.components[0].children[0].children;
+  near(pair[0].position,[0,0,12]);
+  assert.equal(pair[0].id,'shaft');
+  assert.deepEqual(pair[0].rotation,[36,90,-23]);
+  assert.deepEqual(pair[1],nested.components[0].children[0].children[1]);
+  assert.equal((await save({...nested,extra:true})).status,422);
+  assert.equal((await save({version:2,components:[component({id:'..'})]})).status,422);
+  assert.equal((await save({version:2,components:[{...component({id:'trim'}),childrenn:[]}]})).status,422);
+  near((await f.view(id)).components[0].position,[10,35,30]);
+  pair[1].id='frame';
+  assert.equal((await save(saved)).status,422);
+  assert.equal((await f.view(id)).components.length,2);
+});
+
 test('cross-part references resolve inside the target part only', async () => {
   const f = await fixture();
   try {

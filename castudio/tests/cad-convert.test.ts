@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { zipSync, strToU8 } from 'fflate';
 import { createApp } from '../server/app.js';
 import { artifactCategory, artifactDetail, scanArtifacts } from '../server/storage.js';
-import { CadConvertError, clearCadProbeCache, exportCad, importCad, isCatiaUpload, probeCadConverter } from '../server/cad-convert.js';
+import { CadConvertError, clearCadProbeCache, importCad, isCatiaUpload, probeCadConverter } from '../server/cad-convert.js';
 
 const legacyConverterTest = CATIA_NATIVE_CONVERSION_ENABLED ? test : test.skip;
 
@@ -24,7 +24,7 @@ if (cmd === 'import') {
   fs.writeFileSync(path.join(args[1], 'model.step'), 'ISO-10303-21; fake');
   if (b.glb) fs.writeFileSync(path.join(args[1], 'model.glb'), 'glb');
   fs.writeFileSync(path.join(args[1], 'junk.log'), 'discard me');
-} else if (cmd === 'export') fs.writeFileSync(args[1], 'CATIA-FAKE ' + (args[2] || '') + ' ' + (args[3] || ''));
+}
 `;
 async function fixture(behavior: Record<string, unknown> = { read: true, write: true, glb: true }) {
   const base = path.resolve('.studio/test-runs'); await fs.mkdir(base, { recursive: true });
@@ -72,17 +72,6 @@ legacyConverterTest('importCad keeps only model.step and model.glb and reports t
     await assert.rejects(importCad(input, out), (e: CadConvertError) => e.code === 'failed' && /退出码 3/.test(e.message) && /boom: cannot translate input\.catpart/.test(e.message));
     await f.set({ read: true, write: true, glb: false }); await fs.rm(out, { recursive: true }); await fs.mkdir(out);
     await importCad(input, out); assert.deepEqual(await fs.readdir(out).then(list => list.sort()), ['model.step']);
-  } finally { await f.cleanup(); }
-});
-
-legacyConverterTest('exportCad passes the revision flag and returns the written file', async () => {
-  const f = await fixture();
-  try {
-    const step = path.join(f.root, '支架.step'), output = path.join(f.root, 'out', '支架.CATPart'); await fs.writeFile(step, 'step'); await fs.mkdir(path.dirname(output));
-    await exportCad(step, output, 'V5-6R2024');
-    assert.equal(await fs.readFile(output, 'utf8'), 'CATIA-FAKE --version V5-6R2024');
-    assert.deepEqual(await fs.readdir(path.dirname(output)), ['支架.CATPart']);
-    assert.deepEqual((await f.calls()).at(-1), ['export', path.join(f.root, 'out', 'input.step'), path.join(f.root, 'out', 'output.catpart'), '--version', 'V5-6R2024']);
   } finally { await f.cleanup(); }
 });
 
@@ -174,35 +163,7 @@ test('native conversion stays disabled with a configured converter and preserves
       const exported = await s.post('export', { path: step.body.path, format });
       assert.equal(exported.status, 501); assert.equal(exported.body.code, 'disabled');
     }
+    await assert.rejects(fs.stat(path.join(s.workspace, 'exports', 'catia')), {code:'ENOENT'});
     assert.deepEqual(await f.calls(), []);
-  } finally { await s.close(); await f.cleanup(); }
-});
-
-legacyConverterTest('export writes the CATIA file under exports/catia/<timestamp>/ and reports license and input errors distinctly', async () => {
-  const f = await fixture({ read: true, write: false });
-  const s = await serve(f.root);
-  try {
-    const step = await s.upload('ISO-10303-21;', 'bracket.step');
-    const noWrite = await s.post('export', { path: step.body.path, format: 'CATPart' });
-    assert.equal(noWrite.status, 409); assert.equal(noWrite.body.code, 'no-write-license');
-
-    await f.set({ read: true, write: true });
-    const ok = await s.post('export', { path: step.body.path, format: 'CATPart', revision: 'V5-6R2024' });
-    assert.equal(ok.status, 201);
-    assert.match(ok.body.path, /^exports\/catia\/\d{8}T\d{9}Z\/bracket\.CATPart$/);
-    assert.equal(await fs.readFile(path.join(s.workspace, ok.body.path), 'utf8'), 'CATIA-FAKE --version V5-6R2024');
-    assert.deepEqual(await fs.readdir(path.join(s.workspace, 'exports', 'catia')), [path.basename(path.dirname(ok.body.path))]);
-    const labels = (await fetch(`${s.base}/history`).then(r => r.json())).map((r: { label: string }) => r.label);
-    assert.ok(labels.includes('CATIA 导出 · bracket.CATPart'));
-
-    assert.equal((await s.post('export', { path: step.body.path, format: 'IGES' })).status, 400);
-    assert.equal((await s.post('export', { path: step.body.path, format: 'CATPart', revision: '--evil' })).status, 400);
-    assert.equal((await s.post('export', { path: 'notes.txt', format: 'CATPart' })).status, 400);
-    assert.equal((await s.post('export', { path: '../escape.step', format: 'CATPart' })).status, 400);
-
-    await f.set({ read: true, write: true, fail: true });
-    const failed = await s.post('export', { path: step.body.path, format: 'CATProduct' });
-    assert.equal(failed.status, 502); assert.match(failed.body.error, /boom/);
-    assert.equal((await fs.readdir(path.join(s.workspace, 'exports', 'catia'))).length, 1);
   } finally { await s.close(); await f.cleanup(); }
 });

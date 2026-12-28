@@ -41,6 +41,9 @@ export const ACCOUNT_QUOTA_EXCEEDED_CODE = 'ACCOUNT_QUOTA'
  */
 export const EMPTY_RESPONSE_CODE = 'EMPTY_RESPONSE'
 
+/** The provider rejected generated tool syntax before any tool was dispatched. */
+export const TOOL_CALL_FORMAT_CODE = 'TOOL_CALL_FORMAT'
+
 /**
  * Canonical provider-neutral code for a credential that was supplied but
  * cannot be used — malformed rather than absent. Distinct from

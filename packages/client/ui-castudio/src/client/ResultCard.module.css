@@ -312,6 +312,13 @@
 }
 .verification { padding: 10px 12px; font-size: 13px; border-top: 1px solid color-mix(in srgb,currentColor 10%,transparent); }
 .verification summary { cursor:pointer; font-weight:500; }
+.detailGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin-block: 10px;
+  overflow-wrap: anywhere;
+}
 .checks > div > i { font-style:normal; font-size:12px; opacity:.68; white-space:nowrap; }
 .checks > div > span { flex:1; min-width:0; }
 .checks > div > span button { display:block; font:inherit; font-size:12px; padding:0; border:0; background:none; color:inherit; }

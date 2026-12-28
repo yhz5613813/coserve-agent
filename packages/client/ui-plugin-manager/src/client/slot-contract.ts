@@ -114,7 +114,15 @@ export interface PluginAddActionsProps {
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
-    /** Additional MenuItemButton rows after installation: 72px high, with a title and a description capped at two lines. */
+    /** A host installer may replace the main button while its chooser is available. */
+    'plugins.add.primary': { kind: 'single'
+      scope: 'root'
+      owner: PluginAddActionsProps & {
+        readonly disabled: boolean
+        readonly buttonClass: string | undefined
+        readonly labelClass: string | undefined
+      } }
+    /** Additional MenuItemButton rows after package installation. */
     'plugins.add.actions': { kind: 'list'; scope: 'root'; owner: PluginAddActionsProps }
     /**
      * Tabs after the page's own Installed tab, such as Discover: `label` names the tab and `order` places it. The

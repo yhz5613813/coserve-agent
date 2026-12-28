@@ -9,7 +9,23 @@ import { Events } from '../server/events.js';
 import { History } from '../server/history.js';
 import { exportRoutes } from '../server/exports.js';
 import { createHash } from 'node:crypto';
-import { plateSpec } from '../server/native-export.js';
+import { modelRecord, plateSpec } from '../server/native-export.js';
+
+test('published manifests distinguish missing, stale and invalid capture from a large valid record',async()=>{
+  const source='builds/01234567-abcd-9876-6543-0123456789ab/part.step';
+  const bytes=Buffer.from('published shape');
+  const source_sha256=createHash('sha256').update(bytes).digest('hex');
+  const lookup=(data:object)=>modelRecord('',source,bytes,undefined,async relative=>{
+    assert.equal(relative,path.posix.dirname(source)+'/studio-build-manifest.json');
+    return Buffer.from(JSON.stringify({source_sha256,...data}));
+  });
+  assert.equal((await lookup({design_status:'missing'}))?.capture,'missing');
+  assert.equal((await lookup({design_status:'failed'}))?.capture,'failed');
+  assert.equal((await lookup({design_status:'invalid'}))?.issue,'invalid');
+  assert.equal((await lookup({source_sha256:'outdated'}))?.issue,'stale');
+  assert.equal((await lookup({padding:'x'.repeat(1200000),native_tree:{version:1}}))?.issue,undefined);
+  assert.equal((await lookup({padding:'x'.repeat(2200000)}))?.issue,'invalid');
+});
 
 test('CATIA plate grid has stable addresses and rejects stale or overlapping geometry', async t => {
   const root = await fs.mkdtemp(path.resolve('catia-plate-'));
@@ -64,7 +80,7 @@ test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!p
     const source=name+'.step';
     await fs.copyFile(path.join(cwd,source),path.join(root,source));
     const status=await (await fetch(url+'?path='+source)).json();
-    assert.deepEqual(status,{freecad:true,catia:false});
+    assert.deepEqual(status,{freecad:true});
     const response=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:source,format:'FCStd'})});
     const result=await response.text();
     assert.equal(response.status,name==='sphere'?422:201,name+' '+result);
@@ -76,17 +92,16 @@ test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!p
 });
 
 test('history limits, dependencies, signed axes and unsupported V5 graphs', async () => {
-  const {validateTree,catiaHistory}=await import('../server/native-export.js');
+  const {validateTree}=await import('../server/native-export.js');
+
   const box={op:'box',dims:[8,9,10],base:[0,0,0],axis:[0,0,1]};
   const hole={op:'cylinder',dims:[1,20],base:[11,2,3],axis:[-2,0,0]};
   const cut={op:'cut',inputs:[0,1]};
   const parse=(...nodes:unknown[])=>validateTree({version:1,nodes});
   for(const bad of [parse(box,hole),parse(box,{...cut,inputs:[0,1]}),parse({...box,dims:[1,2,-3]}),
     parse({...hole,axis:[0,0,0]}),parse({...hole,base:[NaN,0,0]}),parse({op:'script'})]) assert.equal(bad,undefined);
-  const spec=catiaHistory(parse(box,hole,cut)!);
-  assert.deepEqual(spec?.features[1],{kind:'round',normal:0,cx:2,cy:3,offset:-9,LENGTH:2,WIDTH:2,THICKNESS:20,label:''});
-  assert.equal(catiaHistory(parse(box,hole,cut,{op:'union',inputs:[2,0]})!),undefined);
-  assert.equal(catiaHistory(parse({...hole,axis:[1,1,0]})!),undefined);
+  assert.ok(parse(box,hole,cut));
+
 });
 
 test('surface descriptions contain only bounded profile data', async () => {

@@ -82,14 +82,20 @@ export function caStudioProjectId(value: unknown): string {
  * @param path - Local API route.
  * @param method - HTTP operation.
  * @param body - JSON payload, omitted for requests without a body.
+ * @param settingsToken - Private capability for the owned service's native settings only.
  * @returns The server response; non-success status rejects the operation.
  */
-export async function requestCAStudio(origin: string, path: unknown, method: unknown = 'GET', body?: unknown): Promise<unknown> {
+export async function requestCAStudio(origin: string, path: unknown, method: unknown = 'GET', body?: unknown, settingsToken?: string): Promise<unknown> {
   const url = caStudioApiUrl(origin, path)
   if (typeof method !== 'string' || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Invalid CAStudio method')
+  const dialog = method === 'POST' && /^\/api\/native-plugins\/[a-z][a-z0-9-]*\/browse$/.test(url.pathname)
+  const headers = new Headers()
+  if (body !== undefined) headers.set('content-type', 'application/json')
+  if (settingsToken && method === 'POST' && /^\/api\/native-plugins\/[a-z][a-z0-9-]*\/(detect|show-paths)$/.test(url.pathname))
+    headers.set('x-studio-settings', settingsToken)
   const response = await fetchLoopback(url, {
-    method, redirect: 'error', signal: AbortSignal.timeout(30_000),
-    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    method, redirect: 'error', signal: AbortSignal.timeout(dialog ? 310_000 : 30_000),
+    headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const text = await response.text()
   let value: unknown = text

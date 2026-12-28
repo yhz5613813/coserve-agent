@@ -8,7 +8,7 @@ import { requirementKey, conflictingDimensions, confirmedHeader, confirmedEnd, c
 export interface ReviewState {
   enabled: boolean
   confirmed?: ConfirmedRows[]
-  drawings?: string[]
+  drawings?: (string | undefined)[]
   dismissed?: number
   sheet: null | { revision: number; clear?: boolean; rows: string[]; mode: Parameters<import('@deepseek-ai/dsh-client-ui-conversation/client').SessionInput['submit']>[0] }
 }
@@ -95,7 +95,7 @@ export function ModelReview(props: PropsRuntime<'conversation.input.dock'> & Pro
     {empty && <p>{t(sheet.clear ? 'clearWarning' : 'noRequirements')}</p>}
     {!!images.length && current >= 0 && <>
       <small>{t('markDrawing')} {current + 1}</small>
-      <div className={css.drawings}>{images.map((url, index) => !url ? <small key={index}>{t('drawingImageFailed').replace('{image}', String(index + 1))}</small> : <div className={css.drawing} key={index}>
+      <div className={css.drawings}>{images.map((url, index) => url === undefined ? null : !url ? <small key={index}>{t('drawingImageFailed').replace('{image}', String(index + 1))}</small> : <div className={css.drawing} key={index}>
         <img src={url} alt={t('reviewImage') + ' ' + (index + 1)} draggable={false}
           onPointerDown={(event) => {
             if (locked || event.button !== 0 || !event.isPrimary) return
@@ -138,7 +138,7 @@ export function ModelReview(props: PropsRuntime<'conversation.input.dock'> & Pro
         onClick={() => {
           setActive(i)
           update(sheet.rows.map((s,j) => i !== j ? s : s.startsWith(reference) ? s.slice(reference.length) : reference + s))
-        }}>{row.startsWith(reference) ? t('referenceKind') : t('numericKind')}</button>
+        }}>{row.startsWith(reference) ? t('referenceKind') : t('requiredKind')}</button>
       <textarea rows={1} aria-label={t(row.startsWith(reference) ? 'relationRow' : 'row') + ' ' + (i + 1)} placeholder={t(row.startsWith(reference) ? 'relationRow' : 'row')} value={row.replace(/^【参考】/, '').replace(location, '')} disabled={locked}
         onFocus={() => setActive(i)}
         onChange={e => update(sheet.rows.map((old, j) => i === j ? (old.startsWith(reference) ? reference : '') + e.target.value.replace(/[\r\n]+/g, ' ') + (old.match(location)?.[0] ?? '') : old))}/>

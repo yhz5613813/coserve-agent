@@ -93,6 +93,7 @@ if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
     service: {
       status: () => ipcRenderer.invoke(CASTUDIO_IPC.status) as Promise<CAStudioServiceStatus>,
       restart: () => ipcRenderer.invoke(CASTUDIO_IPC.restart) as Promise<void>,
+      installNativePlugin: (action: 'available' | 'install') => ipcRenderer.invoke(CASTUDIO_IPC.installNativePlugin, action),
       onStatus: (listener: (status: CAStudioServiceStatus) => void) => {
         const receive = (_event: Electron.IpcRendererEvent, status: CAStudioServiceStatus): void => { listener(status) }
         ipcRenderer.on(CASTUDIO_IPC.statusChanged, receive)

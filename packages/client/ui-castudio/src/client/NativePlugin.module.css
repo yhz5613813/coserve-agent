@@ -1,0 +1,27 @@
+.settings {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+}
+.settings strong { font-weight: 500; margin-inline-end: auto; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.path { flex: 1 1 210px; min-width: 0; }
+.path input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
+.play {
+  display: block;
+  width: 12px;
+  height: 14px;
+  background: var(--dsw-alias-state-success-primary);
+  clip-path: polygon(8% 0, 100% 50%, 8% 100%);
+}
+.options { display: grid; gap: 8px; }
+.options label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.options input { flex: none; margin: 0; accent-color: var(--dsw-alias-label-primary); }
+.hint { color: var(--dsw-alias-label-secondary); }
+.locator { display: grid; gap: 4px; min-width: 0; }
+.parameter { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.parameter strong { margin-inline-end: 0; }

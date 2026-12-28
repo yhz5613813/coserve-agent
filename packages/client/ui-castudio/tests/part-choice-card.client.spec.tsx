@@ -9,15 +9,32 @@ import type { CadPart, CadState } from '../src/client/cad-controller.ts'
 
 afterEach(cleanup)
 
-it('hides the constraint sheet in normal mode and keeps confirmed editing separate from new drafts', () => {
-  let review: ReviewState = { enabled: true, sheet: { revision: 3, rows: ['壁厚 4 mm'], mode: 'queue' } }
-  const props = (draftRev: number) => ({
+function reviewProps(read: () => ReviewState, change: (next: ReviewState) => void, draftRev = 3) {
+  return {
     session: { sessionId: 'test' }, input: { draft: draftRev === 3 ? '' : '补充信息', draftRev, occurrences: [], phase: 'plain', attachmentIds: [] },
     t: (key: keyof typeof zh) => zh[key], images: () => [], useSessions: () => ({ name: 'AIR_TANK' }),
-    useReview: () => review, change: (next: ReviewState) => { review = next },
-  } as unknown as ComponentProps<typeof ModelReview>)
+    useReview: read, change,
+  } as unknown as ComponentProps<typeof ModelReview>
+}
+
+it('skips withdrawn image slots without renumbering markers or hiding load failures', () => {
+  const review: ReviewState = {
+    enabled: true, drawings: ['blob:first', undefined, 'blob:third', ''],
+    sheet: { revision: 4, rows: ['【参考】照片3 曲面【附图3 左上起 X10% Y20%】'], mode: 'queue' },
+  }
+  render(<ModelReview {...reviewProps(() => review, vi.fn())} />)
+  expect(screen.getAllByRole('img').map(img => img.getAttribute('alt'))).toEqual([zh.reviewImage + ' 1', zh.reviewImage + ' 3'])
+  expect(screen.queryByText(zh.drawingImageFailed.replace('{image}', '2'))).toBeNull()
+  expect(screen.getByText(zh.drawingImageFailed.replace('{image}', '4'))).toBeTruthy()
+  const third = screen.getByRole('img', { name: zh.reviewImage + ' 3' })
+  expect(third.parentElement?.contains(screen.getByRole('button', { name: zh.clearMark + ' 1' }))).toBe(true)
+})
+
+it('hides the constraint sheet in normal mode and keeps confirmed editing separate from new drafts', () => {
+  let review: ReviewState = { enabled: true, sheet: { revision: 3, rows: ['壁厚 4 mm'], mode: 'queue' } }
+  const props = (draftRev: number) => reviewProps(() => review, (next) => { review = next }, draftRev)
   const view = render(<ModelReview {...props(3)} />)
-  fireEvent.click(screen.getByRole('button', { name: '数值' }))
+  fireEvent.click(screen.getByRole('button', { name: '要求' }))
   view.rerender(<ModelReview {...props(3)} />)
   fireEvent.change(screen.getByDisplayValue('壁厚 4 mm'), { target: { value: '壁厚 5 mm' } })
   expect(review.sheet?.rows).toEqual(['【参考】壁厚 5 mm'])
@@ -82,6 +99,7 @@ it('offers the existing parts as optional targets, the recommended one preselect
   const face = mount(async () => ({ parts: [part('default', ['published']), part('lid', ['structural'])], recommended: 'lid' }))
   await screen.findByText(zh.partChoiceTitle)
   expect(screen.getByText(zh.partChoiceHint)).toBeTruthy()
+  expect(screen.getByText(zh.referenceFileHint)).toBeTruthy()
   expect(screen.getAllByRole('radio').map(option => option.closest('label')?.textContent)).toEqual([
     `零件 lid${zh.partRecommended}`, '零件 default',
   ])

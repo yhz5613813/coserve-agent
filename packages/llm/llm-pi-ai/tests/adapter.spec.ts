@@ -130,6 +130,19 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.paths).toEqual(['/chat/completions'])
   })
 
+  it('preserves an explicit empty stop only for callers that handle it', async () => {
+    const events = textEvents.slice(2)
+    const server = await mockServer([{ events }, { events }])
+    const ctx = await harness(server.url)
+    const request = { model: 'deepseek-flash', messages: [] }
+    const standalone = await assemble(ctx, request)
+    expect(standalone.finish).toMatchObject({ kind: 'error', failure: { code: 'EMPTY_RESPONSE' } })
+    const loop = await assemble(ctx, { ...request, preserveEmptyStop: true })
+    expect(loop.finish).toEqual({ kind: 'stop' })
+    expect(loop.message.content).toEqual([])
+    expect(loop.usage).toEqual({ inputTokens: 3, outputTokens: 1, totalTokens: 4 })
+  })
+
   it('keeps prepared model metadata and dispatch on one profile snapshot', async () => {
     const first = await mockServer([{ events: textEvents }])
     const second = await mockServer([])

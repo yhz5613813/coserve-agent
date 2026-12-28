@@ -34,19 +34,37 @@ $py = "$Payload\runtime\python\python.exe"
 & $py -I -B -m pip --isolated install --no-index --no-deps --no-compile --force-reinstall $wheels[0].FullName
 Must 'stage bundled CadFlow'
 @'
-import sys, zipfile
+import json, sys, zipfile
 from pathlib import Path
 import cadflow
 with zipfile.ZipFile(sys.argv[1]) as wheel:
     files = [n for n in wheel.namelist() if n.startswith('cadflow/') and n.lower().endswith(('.py', '.dll'))]
     if 'cadflow/cadflow_core.dll' not in files:
         sys.exit('Missing native CadFlow core')
+    if 'cadflow/design.py' not in files:
+        sys.exit('Bundled CadFlow lacks design.py. Repack the wheel from the current Python frontend.')
     for name in files:
         if (Path(cadflow.__file__).parent.parent / name).read_bytes() != wheel.read(name):
             sys.exit('CadFlow payload mismatch: ' + name)
-if abs(cadflow.Model().box(2, 3, 4).volume - 24) > 1e-6:
-    sys.exit('CadFlow volume check failed')
-print('CADFLOW_PAYLOAD_OK', len(files))
+
+def check_record(shape, engine, op):
+    record = json.loads(json.dumps(cadflow.design_record(shape), allow_nan=False))
+    node, = record['nodes']
+    if not (record['version'] == 2 and record['engine'] == engine and node['id'] == record['root']
+            and node['op'] == op and node['params']['width'] == 2
+            and node['direct_parameters']['width'] == 'W' and node['parameter_refs']['width'] == ['W']
+            and any(p['name'] == 'W' and p['value'] == 2 for p in record['parameters'])):
+        sys.exit('CadFlow design_record v2 check failed for ' + engine)
+
+with cadflow.Model() as model:
+    box = model.box(cadflow.var('W', 2), 3, 4)
+    if not abs(box.volume - 24) <= 1e-6:
+        sys.exit('CadFlow volume check failed')
+    check_record(box, 'Model', 'box')
+with cadflow.GraphSession():
+    box = cadflow.make_box_rsolid(cadflow.var('W', 2), 3, 4)
+check_record(box, 'GraphSession', 'make_box_rsolid')
+print('CADFLOW_PAYLOAD_OK', len(files), 'design_record v2 Model GraphSession', Path(sys.argv[1]).name)
 '@ | & $py -I -B - $wheels[0].FullName
 Must 'verify bundled CadFlow'
 # The payload Python was staged once; refresh castudio_runtime from this app build so editor fixes ship.

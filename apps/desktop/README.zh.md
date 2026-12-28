@@ -16,6 +16,8 @@ CAD 任务由 DSH 原生对话和 harness 负责。右侧工作区从 `coserve-c
 
 参数化 CAD 编辑为可选组件，不随应用安装。CAD 任务需要时运行一次内置安装脚本——安装目录下的 `resources\castudio\scripts\setup-cad-env.mjs`——通过应用自带的 Node 运行时执行（与服务启动器相同，使用 `ELECTRON_RUN_AS_NODE=1` 和 `CoServe AI.exe`）。脚本会查找或创建 Python 3.12 环境（约占用 1.1 GB 磁盘），联网安装锁定的依赖，并在 CAStudio 数据目录中登记解释器。重复运行会复用健康环境；`--dry-run` 只打印计划、不做任何更改。
 
+在 Windows 上，桌面端自行管理 Studio 服务且随包 Python 可用时，用户可以在插件面板选择本机的 CAD 插件 ZIP。主窗口显示插件标识和版本，用户确认信任后再安装已检查的内容。新装插件默认停用，已有目录不会被覆盖。打开插件设置时可能加载本机代码。客户端只附带安装工具，外部 Studio 服务和网页端不提供安装接口。
+
 ## 概述
 
 Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用行为、开发与集成；打包、Windows 签名和发布指南分别维护构建与发布操作。

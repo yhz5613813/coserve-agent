@@ -16,6 +16,8 @@ Packaged builds bundle the CAStudio service under `resources/castudio`, staged a
 
 Parametric CAD editing is optional and is not installed with the app. When a CAD task needs it, run the bundled installer once — `resources\castudio\scripts\setup-cad-env.mjs` inside the install directory — through the app's own Node runtime (`ELECTRON_RUN_AS_NODE=1` with `CoServe AI.exe`, the same mechanism the service launcher uses). It finds or creates a Python 3.12 environment (about 1.1 GB on disk), installs the pinned dependencies over the network, and registers the interpreter in the CAStudio data directory. Rerunning reuses a healthy environment; `--dry-run` prints the plan without changing anything.
 
+On Windows, the plugin panel can install a local CAD provider ZIP when the desktop manages Studio and its bundled Python runtime is available. The main window chooses the file and asks for trust before the installer writes the inspected bytes. Installation leaves the provider disabled and refuses to overwrite an existing directory. Opening its settings can load local code. The app ships the installer only. External Studio servers and web clients have no installation endpoint.
+
 ## Summary
 
 Desktop runs the Harness workspace in a native application. This reference covers application behavior, development and integration; the packaging, Windows signing and publication guides own build and release operations.

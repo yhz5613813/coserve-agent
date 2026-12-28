@@ -32,8 +32,8 @@ export interface PartChoiceFace {
 
 function PartIcon() {
   return <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-        <path d="m10 2 7 4v8l-7 4-7-4V6zM3 6l7 4 7-4m-7 4v8"/>
-      </svg>
+    <path d="m10 2 7 4v8l-7 4-7-4V6zM3 6l7 4 7-4m-7 4v8"/>
+  </svg>
 }
 
 function hasPart(item: CadPart) {
@@ -67,7 +67,7 @@ export function CadDock(props: PropsRuntime<'conversation.input.dock'> & PropsLo
         { id: 'normal', label: t('normalMode') },
         { id: 'constraints', label: project ? t('constraintMode') : <span>{t('constraintMode')}<span className={css.modeHint}>{t('chooseProject')}</span></span> },
       ]}
-      onSelect={id => {
+      onSelect={(id) => {
         close()
         if (locked) return
         if (!project && id === 'constraints') {
@@ -92,7 +92,7 @@ export function CadDock(props: PropsRuntime<'conversation.input.dock'> & PropsLo
   {!project && <div className={css.mode}>
     <Menu portal compact open={picking} onClose={() => setPicking(false)} listClassName={css.modeList}
       items={[...projects.map(item => ({ id: 'project:' + item.id, label: item.name })), { id: 'workbench', label: t('workspace') }]}
-      onSelect={id => {
+      onSelect={(id) => {
         setPicking(false)
         if (!locked) props.showProjects(id === 'workbench' ? undefined : id.slice('project:'.length))
       }}
@@ -181,7 +181,7 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
   if (!project) return null
   const anchorName = '--part-' + titleId.replace(/[^a-z0-9_-]/gi, '')
   const target = chosen ? readPartReference(chosen.ref)?.part : active?.slug
-  const refs = new Set(input.occurrences.flatMap(item => {
+  const refs = new Set(input.occurrences.flatMap((item) => {
     const ref = item.source === 'castudio-reference' && readPartReference(item.ref)
     return ref && ref.projectId === project.id ? [ref.part] : []
   }))
@@ -196,50 +196,51 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
 
   // Closing keeps "None": the agent then creates a new part after the user confirms.
   const content = visible && <div className={css.body}>
-      <div className={css.head}>
-        <div className={css.title} id={titleId}>{t('partChoiceTitle')}</div>
-        <Button size="sm" onClick={() => { if (initial) props.decline(); close() }}>{t('dismiss')}</Button>
-      </div>
-      {(offer?.parts.length ?? 0) > 5 && <input className={css.search} type="search" placeholder={t('searchParts')} aria-label={t('searchParts')}
-        value={query} onChange={event => setQuery(event.target.value)} />}
-      {!failure && !offer && <div className={css.hint}>{t('loading')}</div>}
-      {offer?.parts.length === 0 && <div className={css.hint}>{t('noMatchingParts')}</div>}
-      {term && !parts.length && <div className={css.hint}>{t('noMatchingParts')}</div>}
-      {failure !== undefined && <div className={css.failure} role="alert">{failure}</div>}
-      {parts.length > 0 && <div className={css.list}>
-        {parts.map((item) => {
-          const status = item.flags.length > 0 ? item.flags.map(flag => t(FLAG_LABELS[flag])).join(' · ') : t('partNoStatus')
-          const added = refs.has(item.slug)
-          const info = [item.name, status, item.updatedAt !== undefined && relativeTime(item.updatedAt, now, locale)].filter(Boolean).join(' · ')
-          return <div key={item.slug} className={css.option} data-selected={item.slug === pick}>
-            <label title={info}>
+    <div className={css.head}>
+      <div className={css.title} id={titleId}>{t('partChoiceTitle')}</div>
+      <Button size="sm" onClick={() => { if (initial) props.decline(); close() }}>{t('dismiss')}</Button>
+    </div>
+    <div className={css.hint}>{t('referenceFileHint')}</div>
+    {(offer?.parts.length ?? 0) > 5 && <input className={css.search} type="search" placeholder={t('searchParts')} aria-label={t('searchParts')}
+      value={query} onChange={event => setQuery(event.target.value)} />}
+    {!failure && !offer && <div className={css.hint}>{t('loading')}</div>}
+    {offer?.parts.length === 0 && <div className={css.hint}>{t('noMatchingParts')}</div>}
+    {term && !parts.length && <div className={css.hint}>{t('noMatchingParts')}</div>}
+    {failure !== undefined && <div className={css.failure} role="alert">{failure}</div>}
+    {parts.length > 0 && <div className={css.list}>
+      {parts.map((item) => {
+        const status = item.flags.length > 0 ? item.flags.map(flag => t(FLAG_LABELS[flag])).join(' · ') : t('partNoStatus')
+        const added = refs.has(item.slug)
+        const info = [item.name, status, item.updatedAt !== undefined && relativeTime(item.updatedAt, now, locale)].filter(Boolean).join(' · ')
+        return <div key={item.slug} className={css.option} data-selected={item.slug === pick}>
+          <label title={info}>
             <input type="radio" name={titleId} checked={item.slug === pick} disabled={locked} onChange={() => setSelected(item.slug)} />
             <span className={css.name}>{item.name}</span>
             {item.slug === preferred && <span className={css.meta}>{item.slug === target ? t('currentTarget') : t('partRecommended')}</span>}
-            </label>
-            {item.partId && <button type="button" className={css.reference} disabled={locked} aria-pressed={added}
-              aria-label={(added ? t('removeReference') : t('addReference')) + ' · ' + item.name} title={added ? t('removeReference') : t('addReference')}
-              onClick={() => added ? props.removeReference(project.id, item.slug) : props.choosePart(project.id, item, undefined, true)}>
-              {added ? <IconCheckOutlineRegular size={14}/> : '+'} {added ? t('referenceAdded') : t('pinnedPart')}
-            </button>}
-          </div>
-        })}
-      </div>}
-      <div className={css.actions}>
-        <span className={css.hint}>{t('partChoiceHint')}</span>
-        {chosen && chosen.offset !== 0 && <span role="alert">{t('removeTarget')}</span>}
-        {!!offer && <Button variant="outline" size="sm" disabled={locked || !part || !!chosen && chosen.offset !== 0} onClick={() => {
-          if (!part) return
-          props.choosePart(project.id, part, offer?.expectedVersion)
-          close()
-        }}>{t('partContinue')}</Button>}
-      </div>
+          </label>
+          {item.partId && <button type="button" className={css.reference} disabled={locked} aria-pressed={added}
+            aria-label={(added ? t('removeReference') : t('addReference')) + ' · ' + item.name} title={added ? t('removeReference') : t('addReference')}
+            onClick={() => added ? props.removeReference(project.id, item.slug) : props.choosePart(project.id, item, undefined, true)}>
+            {added ? <IconCheckOutlineRegular size={14}/> : '+'} {added ? t('referenceAdded') : t('pinnedPart')}
+          </button>}
+        </div>
+      })}
+    </div>}
+    <div className={css.actions}>
+      <span className={css.hint}>{t('partChoiceHint')}</span>
+      {chosen && chosen.offset !== 0 && <span role="alert">{t('removeTarget')}</span>}
+      {!!offer && <Button variant="outline" size="sm" disabled={locked || !part || !!chosen && chosen.offset !== 0} onClick={() => {
+        if (!part) return
+        props.choosePart(project.id, part, offer?.expectedVersion)
+        close()
+      }}>{t('partContinue')}</Button>}
     </div>
+  </div>
   const label = chosen?.label ?? active?.name ?? t('partNone')
   const control = <div className={css.controls}>
     <button type="button" ref={trigger} style={{ anchorName }} aria-haspopup="dialog" aria-expanded={visible}
       disabled={locked} aria-label={t('editTarget') + ' · ' + label} title={t('editTarget') + ' · ' + t('addReference')}
-      onClick={event => { event.preventDefault(); visible ? close() : setExpanded(sessionId) }}>
+      onClick={(event) => { event.preventDefault(); if (visible) close(); else setExpanded(sessionId) }}>
       <PartIcon/>
       <span key={label}>{label}</span>
       <IconChevronDownOutlineRegular size={12} />

@@ -29,6 +29,16 @@ test('checked publication requires matching fresh STEP evidence and all checks p
       features:{faces:[],checks:[{request:{target:1},status:'pass'}]}} };
   const publish = (record=job) => checkedPublication(record,'candidate',model,sha256);
   assert.deepEqual(publish(),{run:'check',sha256,count:1});
+  const row = '安装孔 · 直径 6 mm';
+  const reading = { request:{confirmed:true,evidence:row,toleranceSource:row,target:6,tolerance:0.0001},
+    status:'unknown' as const, reviewOnly:true as const, actual:6, unit:'mm' as const, target:6 };
+  job.result!.features!.checks[0] = reading;
+  const pin = publish();
+  assert.equal(publishedReadings(pin, job).get(row)?.ok, undefined);
+  assert.equal(verify([row], undefined, undefined, [], publishedReadings(pin, job))[0].status, 'unknown');
+  job.result!.features!.checks[0] = {...reading,actual:9};
+  assert.throws(()=>publish());
+  job.result!.features!.checks[0] = {request:{target:1},status:'pass'};
   const guard = (build='candidate') => requireResolvedChecks([job],build,model,sha256);
   guard();
   job.result!.features!.checks[0] = {status:'unknown',request:{target:18,evidence:'总长 18 mm'},actual:19,target:18};
@@ -126,9 +136,15 @@ test('local checks read the isolated build artifact even when the current STEP h
   try {
     const build = randomUUID(), source = { path: 'part.step', build };
     const station = { kind: 'section', origin: [-1, 0, 2], direction: [1, 0, 0], depths: [1, 2, 4, 8] };
+    const side = { kind: 'side', a: 0, b: 1, direction: [0.6, 0, -0.8] };
+    const sample = { kind: 'surface_sample', origin: [8, -12, 40], direction: [0, 0, -1], evidence: 'Outer shoulder' };
     const checks = [{ kind: 'alignment', a: 1, b: 2, axis: 'y', evidence: 'end elevation' }, station,
-      { kind: 'radius', a: 2, annotation: 'R8±0.1' }, { kind: 'normal_angle', a: 3, origin: [1, 0, 2], direction: [1, 0, 0], normal: [1, 0, 0] }];
-    for (const invalid of [{ ...station, depths: [1, 2, 4] }, { ...station, depths: [3, 1] }, { ...station, target: 2 },
+      { kind: 'radius', a: 2, annotation: 'R8±0.1' }, { kind: 'normal_angle', a: 3, origin: [1, 0, 2], direction: [1, 0, 0], normal: [1, 0, 0] }, side, sample];
+    for (const invalid of [{ ...side, direction: [0, 0, 0] }, { ...side, b: undefined }, { ...side, target: 3 },
+      { ...side, annotation: '3 mm' }, { ...side, tolerance: 1 }, { ...side, depths: [2, 3] },
+      { ...sample, origin: [0, 0] }, { ...sample, direction: [0, 0, 0] }, { ...sample, target: 0 },
+      { ...sample, tolerance: 1 }, { ...sample, annotation: '1 mm' }, { ...sample, evidence: ' ' }, { ...sample, a: 2 },
+      { ...station, depths: [1, 2, 4] }, { ...station, depths: [3, 1] }, { ...station, target: 2 },
       { ...checks[2], annotation: 5 }, { ...checks[3], normal: [1] }]) {
       assert.equal((await f.start({ source, checks: [invalid], expected_source_hash: hash('part') })).status, 400);
     }
@@ -149,7 +165,10 @@ test('CAD inspection freezes current and historical STEP inputs, publishes resul
     assert.equal((await f.start({ checks, expected_source_hash: hash('stale') })).status, 409);
     assert.equal((await f.start({ checks: [{ ...checks[0], tolerance: false }], expected_source_hash: hash('original source') })).status, 400);
     await fs.writeFile(path.join(f.store.workspace(f.project.id), 'reference.stp'), 'edited baseline');
-    const response = await f.start({ baseline: { path: 'reference.stp', revision: revision.id }, density_kg_m3: 2700, expected_source_hash: hash('original source') });
+    const baseline = { path: 'reference.stp', revision: revision.id };
+    assert.equal((await f.start({ baseline, expected_baseline_hash: hash('edited baseline') })).status, 409);
+    assert.equal((await f.start({ expected_baseline_hash: hash('original baseline') })).status, 400);
+    const response = await f.start({ baseline, expected_baseline_hash: hash('original baseline'), density_kg_m3: 2700, expected_source_hash: hash('original source') });
     assert.equal(response.status, 202); const started = await response.json();
     const job = await f.wait(started.id);
     assert.equal(job.state, 'succeeded', job.error); assert.equal(job.density_kg_m3, 2700); assert.equal(job.stale, false);
@@ -326,18 +345,20 @@ test('a publication verifies only the immutable confirmed row and matching run',
   const row = '槽口 · 半径 9 mm ±0.1 mm';
   const pin = {run:'a',sha256:'current',count:1};
   const job: CadInspectionJob = {id:'a',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'current'},result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},source:{name:'part.step',sha256:'current',input_units:['mm']},features:{faces:[],
-    checks:[{request:{evidence:row,toleranceSource:row,target:9,tolerance:.1},target:9,actual:9.02,unit:'mm',status:'pass'}]
+    checks:[{request:{confirmed:true,evidence:row,toleranceSource:row,target:9,tolerance:.1},target:9,actual:9.02,unit:'mm',status:'pass',binding:'unique'}]
   }}};
   assert.deepEqual(verify([row,'其他槽口 · 半径 9 mm ±0.1 mm'],undefined,undefined,[],publishedReadings(pin,job))
     .map(c=>c.status),['pass','unknown']);
   assert.equal(publishedReadings(pin,{...job,stale:true}).size,0);
   assert.equal(publishedReadings({...pin,run:'b'},job).size,0);
   assert.equal(publishedReadings({...pin,sha256:'old'},job).size,0);
+  delete job.result!.features!.checks[0].binding;
+  assert.equal(publishedReadings(pin,job).get(row)?.ok, undefined);
 });
 test('an inspection of the current STEP turns a violated confirmed row red and keeps an unjudged row open', () => {
   const row = '主腹板 · 宽度 120 mm', open = '板件 · 厚度 2 mm';
   const check = (evidence: string, actual: number, target: number, status: 'pass' | 'fail' | 'unknown') =>
-    ({request:{evidence,toleranceSource:evidence,target,tolerance:0.0001},target,actual,unit:'mm' as const,status,
+    ({request:{confirmed:true,evidence,toleranceSource:evidence,target,tolerance:0.0001},target,actual,unit:'mm' as const,status,binding:'unique' as const,
       ...(status === 'unknown' ? {reason:'Face numbering changed since the checked version'} : {})});
   const job: CadInspectionJob = {id:'re',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'next'},
     result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},

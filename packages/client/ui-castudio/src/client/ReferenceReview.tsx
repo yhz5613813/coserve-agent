@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { reviewRegion, type Assessment, type Reference, type SourceRegion } from './reference-review.ts'
+import { pendingReview, reviewRegion, type Assessment, type Reference, type SourceRegion } from './reference-review.ts'
 import type { StudioKey } from './locales.ts'
 import css from './ReferenceReview.module.css'
 export type EvidenceLoader = (index:number) => Promise<string | undefined>
@@ -20,13 +20,16 @@ export function DrawingPreview({ source, close, t }:{ source:SourcePreview;close
 export async function assess(
   ref:Reference, load:EvidenceLoader, t:Translate, views?:Uint8Array[],
 ):Promise<Assessment & { source?:SourcePreview }> {
-  if (!ref.evidence) return { status:'unknown',message:t('sourceMissingRegion') }
+  if (!ref.evidence) return pendingReview(t('sourceMissingRegion'),ref.title)
   const region=ref.evidence
+  let url: string | undefined
   try {
-    const url=await load(region.image)
-    if (!url) return { status:'unknown',message:t('sourceMissingImage') }
-    return { ...await reviewRegion(url,region,views), source:{ url,region,title:ref.title } }
-  } catch { return { status:'unknown',message:t('sourceReadFailed') } }
+    url=await load(region.image)
+    if (!url) return pendingReview(t('sourceMissingImage'),ref.title)
+    return { ...await reviewRegion(url,region,views,ref.title), source:{ url,region,title:ref.title } }
+  } catch {
+    return { ...pendingReview(t('sourceReadFailed'),ref.title), ...(url && { source:{ url,region,title:ref.title } }) }
+  }
 }
 
 const LABELS: Record<Assessment['status'], StudioKey> = { similar: 'referenceSimilar', different: 'referenceDifferent', unknown: 'referencePending' }
@@ -57,6 +60,7 @@ export function ReferenceReview(
       const row=rows[i]
       return <div key={i} data-result={row?.status ?? 'unknown'}><i>{t('referenceKind')}</i><span>{title}
         {evidence && <button type="button" disabled={!row?.source} onClick={()=>setPreview(row?.source)}>{t('referenceViewMark').replace('{image}', String(evidence.image))}</button>}
+        {row?.status==='unknown' && <small>{row.message}</small>}
       </span><b title={row?.message}>{row?referenceLabel(row.status,t):t('referenceChecking')}</b></div>
     })}
     {preview && <DrawingPreview source={preview} close={()=>setPreview(undefined)} t={t}/>}

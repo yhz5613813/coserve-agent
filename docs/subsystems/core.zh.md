@@ -881,6 +881,27 @@ Types: [Scoped](scope.zh.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 
+<a id="agentawaiting-result--serial"></a>
+
+#### `agent/awaiting-result` — serial
+
+Confirm that an explicit silent stop can yield to a pending result. Only the owner of work that will wake this Agent may return true.
+
+```ts cordis-catalog
+/**
+ * Confirm that an explicit silent stop can yield to a pending result.
+ * Only the owner of work that will wake this Agent may return true.
+ * @mode serial
+ * @param payload.agent - the Agent awaiting the result.
+ * @param payload.signal - the current turn's cancellation signal.
+ */
+'agent/awaiting-result'(this: Scoped<Agent>, payload: { agent: Agent; signal: AbortSignal }): true | undefined
+```
+
+Types: [Scoped](scope.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
 <a id="agentcreated--serial"></a>
 
 #### `agent/created` — serial

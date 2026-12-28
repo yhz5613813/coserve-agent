@@ -37,14 +37,14 @@ export function ParametricPanel({projectId,model,adjust,changed,simulate,open,de
  const refresh=async()=>{const next=await request<any>(base);setState(next);setUrl(next.url||'');return next;};
  useEffect(()=>{if(!active)return;let live=true;const update=()=>request<any>(base).then(s=>{if(live){setState(s);setUrl(s.url||'');}}).catch(e=>live&&setError(e.message));void update();const t=setInterval(update,2000);return()=>{live=false;clearInterval(t);};},[base,active]);
  useEffect(()=>{if(state?.job?.state==='succeeded')void changed();},[state?.job?.id,state?.job?.state]);
- const act=async(action:string,body:any={})=>{setBusy(true);setError('');try{const editor=action==='publish'?await prepareEditor():undefined;await post(action,action==='publish'?{editor}:body);await refresh();await changed();return true;}catch(e){setError((e as Error).message);return false;}finally{setBusy(false);}};
+ const act=async(action:string,body:any={})=>{setBusy(true);setError('');try{await post(action,action==='publish'?{...body,editor:await prepareEditor()}:body);await refresh();await changed();return true;}catch(e){setError((e as Error).message);return false;}finally{setBusy(false);}};
  const exists=!!state?.exists,step=!exists?1:picked??2,running=state?.job?.state==='running',entry=`parametric/${state?.entry}`;
  // A publication made with another template (before 更换模板) does not describe the current program.
  const published=state?.published&&(state.published.template??'cylinder')===state.template?state.published:null,manifest=published?.manifest;
  const start=async()=>{setStarting(true);setStartError('');setStopped(false);try{await post('start');await refresh();}catch(e){setStartError((e as Error).message);}finally{setStarting(false);}};
  useEffect(()=>{if(active&&!foreign&&exists&&step===2&&!url&&!starting&&!startError&&!stopped&&!running&&!busy)void start();},[active,foreign,exists,step,url,starting,startError,stopped,running,busy]);
  const choose=async(template:string,replace=false)=>{setReplacing('');if(await act('template',{template,replace})){setStartError('');setStopped(false);setPicked(2);}};
- const publish=async()=>{if(await act('publish'))setPicked(3);};
+ const publish=async()=>{if(await act('publish',{baseRevision:state.currentRevision,editorId:url?state.editorId:null}))setPicked(3);};
  const firstLine=(text:string)=>text.split('\n').find(line=>line.trim())||text,noRuntime=/未配置参数化建模环境|Parametric modeling environment is not configured/.test(startError);
  const status=running?tr('发布中，可继续编辑','Publishing; you can keep editing'):published?tr(`最近发布 ${new Date(published.createdAt).toLocaleString()}`,`Last published ${new Date(published.createdAt).toLocaleString()}`):tr('尚未发布','Not published yet');
  const cells=manifest&&tr(`构建步骤：${manifest.cells.filter((c:any)=>c.status==='cached').length} 个缓存命中，${manifest.cells.filter((c:any)=>c.status==='ran').length} 个实际运行。${manifest.timings?` 总耗时 ${manifest.timings.total_seconds.toFixed(1)} 秒。`:''}`,`Build steps: ${manifest.cells.filter((c:any)=>c.status==='cached').length} cached, ${manifest.cells.filter((c:any)=>c.status==='ran').length} run.${manifest.timings?` Total time ${manifest.timings.total_seconds.toFixed(1)} s.`:''}`);
@@ -98,6 +98,6 @@ export function ParametricPanel({projectId,model,adjust,changed,simulate,open,de
      {state.job?.log&&<pre className="ui-log">{state.job.log}</pre>}
     </div></details>
    </>}
-  {url&&<iframe ref={frame} title={tr('CAStudio 参数化建模编辑器','CAStudio parametric modeling editor')} src={url} className="parametric-frame" hidden={step!==2||!!foreign}/>}
+  {url&&<iframe key={state.editorId} ref={frame} title={tr('CAStudio 参数化建模编辑器','CAStudio parametric modeling editor')} src={url} className="parametric-frame" hidden={step!==2||!!foreign}/>}
  </div>;
 }

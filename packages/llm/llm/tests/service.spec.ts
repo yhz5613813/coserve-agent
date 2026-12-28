@@ -297,6 +297,13 @@ describe('LlmRuntime', () => {
     }
     const cases = [
       {
+        name: 'a tool-owned file never offers a host read path',
+        attachments: { fileHostPath: () => '/host/notes.txt' },
+        fs: { processPathFromHostPath: () => '/sandbox/notes.txt' },
+        access: 'tool-only' as const,
+        expected: '[File "notes.txt" (3 bytes). Use the workspace tool for this attachment.]',
+      },
+      {
         name: 'native tools under read-only permission receive the mapped read path',
         attachments: { fileHostPath: () => '/host/notes.txt' },
         fs: { processPathFromHostPath: () => '/sandbox/notes.txt' },
@@ -341,7 +348,7 @@ describe('LlmRuntime', () => {
         provider: 'test-provider',
         model: 'test-model',
         messages: [createUserMessage({
-          content: [{ type: 'file', attachment }],
+          content: [{ type: 'file', attachment: fixture.access ? { ...attachment, access: fixture.access } : attachment }],
           source: { kind: 'user' },
         })],
       }))
@@ -350,7 +357,10 @@ describe('LlmRuntime', () => {
       expect(projected, fixture.name).toMatchObject({ type: 'text' })
       if (projected?.type !== 'text') throw new Error(`expected projected text for ${fixture.name}`)
       expect(projected.text, fixture.name).toContain(fixture.expected)
-      if (fixture.fs !== undefined) {
+      if (fixture.access === 'tool-only') {
+        expect(projected.text).toBe(ctx.llm.fileRequestText({ ...attachment, access: fixture.access }))
+        expect(projected.text).not.toContain('/sandbox')
+      } else if (fixture.fs !== undefined) {
         expect(projected.text, fixture.name).toContain('include this saved path in the delegation prompt')
       }
     }

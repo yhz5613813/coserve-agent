@@ -1096,6 +1096,7 @@ export class LlmRuntime extends TypertRemoteService {
    * reference through the mounted attachment and filesystem providers.
    */
   private fileReadPath(ref: FileAttachmentRef): string | undefined {
+    if (ref.access === 'tool-only') return undefined
     let hostPath: string | undefined
     try {
       hostPath = this.ctx.get('attachments')?.fileHostPath(ref)

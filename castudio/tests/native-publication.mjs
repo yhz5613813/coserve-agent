@@ -26,7 +26,10 @@ const post=(route,body)=>fetch(base+route,{method:'POST',headers:{'Content-Type'
 const entry=path.join(store.workspace(id),'parametric/blank.py')
 async function publish(code,ok=true){
   await fs.writeFile(entry,code)
-  const response=await post('/publish',{})
+  const status=await (await fetch(base)).json()
+  assert.equal(status.running,false)
+  assert.ok(Object.hasOwn(status,'currentRevision'))
+  const response=await post('/publish',{partId,baseRevision:status.currentRevision,editorId:null})
   assert.equal(response.status,202,await response.text())
   for(let i=0;i<600;i++){
     const {job}=await (await fetch(base)).json()

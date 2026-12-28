@@ -5,37 +5,18 @@ import { compareOrRefreshGolden, launchWebScaffold, watchConsole, webSnapshotMod
 
 const EXPECTED = fileURLToPath(new URL('./expected/plugin-manager/header-natural-motion.expected.md', import.meta.url))
 
-/** Measure the accepted resting or compact flex layout without changing the live header. */
-async function reference(page: Page, compact: boolean) {
-  return page.locator('[data-plugin-bar]').evaluate((bar, compact) => {
-    const clone = bar.cloneNode(true) as HTMLElement
-    clone.removeAttribute('data-natural')
-    clone.toggleAttribute('data-compact', compact)
-    clone.setAttribute('data-measuring', '')
-    clone.inert = true
-    clone.style.width = `${bar.getBoundingClientRect().width}px`
-    clone.querySelectorAll('[data-plugin-header-part]').forEach((element) => { element.removeAttribute('style') })
-    bar.parentElement!.append(clone)
-    try {
-      const origin = clone.querySelector('header')!.getBoundingClientRect()
-      const box = (selector: string) => {
-        const element = clone.querySelector(selector)
-        if (element === null) return null
-        const rect = element.getBoundingClientRect()
-        return { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }
-      }
-      return {
-        height: clone.getBoundingClientRect().height,
-        title: box('h1')!, intro: box('[data-plugin-header-part="intro"]')!,
-        toolbar: box('[data-plugin-toolbar]')!, tabs: box('[role="tablist"]'),
-      }
-    } finally { clone.remove() }
-  }, compact)
+const options = '[data-shortcut-modal="settings"] > [class*="_options"]'
+
+async function openPlugins(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.locator('[data-shortcut-modal="settings"]').getByRole('button', { name: 'Plugins', exact: true }).click()
+  await page.locator('[data-plugin-package]').first().waitFor()
+  await page.evaluate(() => document.fonts.ready)
 }
 
 /** Wait for scroll delivery before sampling the resulting layout. */
 async function scrollTo(page: Page, offset: number): Promise<void> {
-  await page.locator('[data-plugin-body]').evaluate(async (body, offset) => {
+  await page.locator(options).evaluate(async (body, offset) => {
     body.scrollTop = offset
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })
@@ -44,28 +25,23 @@ async function scrollTo(page: Page, offset: number): Promise<void> {
 }
 
 async function geometry(page: Page) {
-  return page.locator('[data-plugin-bar]').evaluate((bar) => {
-    const origin = bar.querySelector('header')!.getBoundingClientRect()
-    const body = bar.parentElement!
-    const box = (selector: string) => {
-      const element = bar.querySelector(selector)
-      if (element === null) return null
-      const rect = element.getBoundingClientRect()
-      return { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }
-    }
+  return page.locator(options).evaluate((pane) => {
+    const bar = pane.querySelector('[data-plugin-bar]')!
+    const body = pane.querySelector('[data-plugin-body]')!
+    const bounds = pane.getBoundingClientRect()
+    const header = bar.getBoundingClientRect()
+    const top = (selector: string) => bar.querySelector(selector)?.getBoundingClientRect().top
     return {
-      title: box('h1')!, intro: box('[data-plugin-header-part="intro"]')!,
-      toolbar: box('[data-plugin-toolbar]')!, tabs: box('[role="tablist"]'),
-      barHeight: bar.getBoundingClientRect().height,
-      paintHeight: Number.parseFloat(getComputedStyle(bar, '::before').height),
-      travel: Number.parseFloat((bar as HTMLElement).style.getPropertyValue('--plugin-header-travel')),
-      range: body.scrollHeight - body.clientHeight, offset: body.scrollTop,
+      top: header.top, height: header.height, paneTop: bounds.top,
+      title: top('h1')!, intro: top('p')!, toolbar: top('[data-plugin-toolbar]')!, tabs: top('[role="tablist"]'),
+      range: pane.scrollHeight - pane.clientHeight, offset: pane.scrollTop,
+      innerRange: body.scrollHeight - body.clientHeight,
       first: body.querySelector('[data-plugin-group]')!.getBoundingClientRect().top,
     }
   })
 }
 
-it('preserves both header layouts and follows the scroll position without changing the scroll range', async () => {
+it('scrolls the entire plugin section with Settings in both directions without replacing controls', async () => {
   const browser = await chromium.launch()
   const facts: string[] = []
   try {
@@ -74,79 +50,41 @@ it('preserves both header layouts and follows the scroll position without changi
         profile: { packages: [], bundles: ['@deepseek-ai/dsh-experimental-plugin-market-bundle'] },
       } : {})
       try {
+        await scaffold.ctx.settings.update('locale', { preference: 'en' })
         const page = await browser.newPage({ viewport: { width: 1280, height: 480 }, locale: 'en-US' })
         const consoleWatch = watchConsole(page)
         try {
           await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-          await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-          await page.locator('[data-plugin-package]').first().waitFor()
-          await page.locator('[data-plugin-bar][data-natural]').waitFor()
-          await page.evaluate(() => document.fonts.ready)
-          // Without tabs, whether the actions fit beside the title at 470px depends on the platform font,
-          // so that width is pinned only with tabs. At 320px the tabs and actions wrap onto separate rows.
+          await openPlugins(page)
+          if (hasTabs) await page.locator('[data-plugin-bar]').getByRole('tablist').waitFor()
           for (const width of hasTabs ? [1280, 600, 470, 390, 320] : [1280, 600, 390]) {
             await page.setViewportSize({ width, height: 480 })
             await scrollTo(page, 0)
-            const resting = await reference(page, false)
-            const compact = await reference(page, true)
             const initial = await geometry(page)
-            expect(initial.title).toEqual(resting.title)
-            expect(initial.toolbar).toEqual(resting.toolbar)
-            expect(initial.tabs).toEqual(resting.tabs)
-            if (hasTabs && width <= 600) {
-              const tabs = initial.tabs!
-              if (width === 320) {
-                expect(initial.toolbar.y).toBeGreaterThanOrEqual(tabs.y + tabs.height)
-              } else {
-                expect(initial.toolbar.x).toBeGreaterThanOrEqual(tabs.x + tabs.width)
-                expect(initial.toolbar.y + initial.toolbar.height / 2).toBeCloseTo(tabs.y + tabs.height / 2, 5)
-              }
-            }
-            const refresh = await page.getByRole('button', { name: 'Refresh', exact: true }).elementHandle()
+            expect(initial.tabs !== undefined).toBe(hasTabs)
+            expect(initial.innerRange).toBe(0)
+            expect(initial.range).toBeGreaterThan(initial.height)
+            expect(initial.top).toBeCloseTo(initial.paneTop, 0)
+            const refresh = await page.locator('[data-plugin-toolbar]').getByRole('button', { name: 'Refresh', exact: true }).elementHandle()
             if (refresh === null) throw new Error('The refresh control is missing')
-            const samples: Awaited<ReturnType<typeof geometry>>[] = []
-            const offsets = [...new Set([
-              0, 1, 4, 8, 9, ...Array.from({ length: Math.ceil(initial.travel / 4) + 1 }, (_, i) => i * 4),
-              initial.travel, initial.travel + 16,
-            ])].sort((a, b) => a - b)
-            for (const offset of offsets) {
+            for (const offset of [8, Math.ceil(initial.height), initial.range, 8, 0]) {
               await scrollTo(page, offset)
               const current = await geometry(page)
+              expect(current.offset).toBe(offset)
               expect(current.range).toBe(initial.range)
-              expect(current.barHeight).toBe(resting.height)
-              if (hasTabs && width <= 600) {
-                expect(current.toolbar.y - current.tabs!.y).toBeCloseTo(initial.toolbar.y - initial.tabs!.y, 5)
-                expect(current.toolbar.x).toBe(initial.toolbar.x)
-                expect(current.tabs!.x).toBe(initial.tabs!.x)
+              expect(current.innerRange).toBe(0)
+              expect(current.height).toBe(initial.height)
+              expect(current.paneTop).toBe(initial.paneTop)
+              for (const key of ['top', 'title', 'intro', 'toolbar', 'first'] as const) {
+                expect(current[key]).toBeCloseTo(initial[key] - offset, 1)
               }
-              expect(current.first).toBeCloseTo(initial.first - current.offset, 5)
-              const previous = samples.at(-1)
-              if (previous !== undefined) {
-                expect(current.toolbar.y).toBeLessThanOrEqual(previous.toolbar.y + 0.02)
-                if (current.tabs !== null && previous.tabs !== null) expect(current.tabs.y).toBeLessThanOrEqual(previous.tabs.y + 0.02)
-              }
-              if (offset === 8) {
-                expect(current.paintHeight).toBeGreaterThan(compact.height)
-                if (hasTabs) expect(current.tabs!.y).toBeCloseTo(resting.tabs!.y - 8, 5)
-              }
-              samples.push(current)
+              if (hasTabs) expect(current.tabs).toBeCloseTo(initial.tabs! - offset, 1)
+              if (offset === initial.range) expect(current.top + current.height).toBeLessThanOrEqual(current.paneTop)
             }
-            const terminal = await geometry(page)
-            expect(terminal.toolbar).toEqual(compact.toolbar)
-            expect(terminal.tabs).toEqual(compact.tabs)
-            expect(terminal.paintHeight).toBe(compact.height)
-            if (!hasTabs) expect(terminal.title).toEqual(compact.title)
-            expect(await refresh.evaluate(element => element.isConnected)).toBe(true)
+            expect(await geometry(page)).toEqual(initial)
             await refresh.focus()
-            expect(await refresh.evaluate(element => element === document.activeElement)).toBe(true)
-            await scrollTo(page, terminal.offset)
-            expect(await geometry(page)).toEqual(terminal)
-            for (const sample of samples.toReversed()) {
-              await scrollTo(page, sample.offset)
-              expect(await geometry(page)).toEqual(sample)
-            }
-            expect(await page.locator('[data-measuring]').count()).toBe(0)
-            facts.push(`- ${hasTabs ? 'Tabs' : 'Title'} / ${width}px: resting title ${resting.title.y}, actions ${resting.toolbar.y}, tabs ${resting.tabs?.y ?? 'none'}; pinned actions ${compact.toolbar.y}, tabs ${compact.tabs?.y ?? 'none'}, bar ${compact.height}; stable range, reversible coordinates, same controls.`)
+            expect(await refresh.evaluate(element => element.isConnected && element === document.activeElement)).toBe(true)
+            facts.push(`- ${hasTabs ? 'Tabs' : 'Title'} / ${width}px: header and cards scroll together in Settings, stable range, reversible positions, same controls.`)
           }
           expect(consoleWatch.pageErrors).toEqual([])
           expect(consoleWatch.warnings).toEqual([])
@@ -157,59 +95,60 @@ it('preserves both header layouts and follows the scroll position without changi
   await compareOrRefreshGolden(EXPECTED, `# Plugin header natural scrolling\n\n${facts.join('\n')}`, webSnapshotMode())
 })
 
-it('preserves the full header width when the list reserves a scrollbar gutter', async () => {
+it('aligns the header and cards inside the Settings scrollbar gutter', async () => {
   const scaffold = await launchWebScaffold({
     profile: { packages: [], bundles: ['@deepseek-ai/dsh-experimental-plugin-market-bundle'] },
   })
   try {
+    await scaffold.ctx.settings.update('locale', { preference: 'en' })
     const browser = await chromium.launch()
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 480 }, locale: 'en-US' })
       await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      await page.locator('[data-plugin-package]').first().waitFor()
-      await page.locator('[data-plugin-bar][data-natural]').waitFor()
-      await scrollTo(page, 0)
-      const initial = await geometry(page)
-      const compact = await reference(page, true)
-      const headerBounds = await page.locator('[data-plugin-bar] > header').boundingBox()
-      await page.locator('[data-plugin-body]').evaluate((body) => { body.style.scrollbarGutter = 'stable' })
-      await expect.poll(() => page.locator('[data-plugin-body]').evaluate(body => (body as HTMLElement).offsetWidth - body.clientWidth))
-        .toBeGreaterThan(0)
-      await expect.poll(() => page.locator('[data-plugin-bar] > header').boundingBox()).toEqual(headerBounds)
-      const withGutter = await geometry(page)
-      expect(withGutter.toolbar).toEqual(initial.toolbar)
-      expect(withGutter.tabs).toEqual(initial.tabs)
-      await scrollTo(page, 300)
-      expect((await geometry(page)).toolbar).toEqual(compact.toolbar)
-      expect((await geometry(page)).tabs).toEqual(compact.tabs)
+      await openPlugins(page)
+      await page.locator('[data-plugin-bar]').getByRole('tablist').waitFor()
+      const pane = page.locator(options)
+      await pane.evaluate((element) => { element.style.scrollbarGutter = 'stable' })
+      const layout = await pane.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        const left = box.left + parseFloat(style.paddingLeft)
+        const right = box.left + element.clientWidth - parseFloat(style.paddingRight)
+        const aligned = ['[data-plugin-bar]', '[data-plugin-group] li'].every((selector) => {
+          const rect = element.querySelector(selector)!.getBoundingClientRect()
+          return Math.abs(rect.left - left) < 1 && Math.abs(rect.right - right) < 1
+        })
+        return { aligned, overflow: element.scrollWidth > element.clientWidth }
+      })
+      expect(layout).toEqual({ aligned: true, overflow: false })
     } finally { await browser.close() }
   } finally { await scaffold.close() }
 })
 
-it('does not manufacture extra scroll range or clamp a nearly fitting list while the header moves', async () => {
+it('lets the Settings pane scroll a nearly fitting plugin list to both ends', async () => {
   const scaffold = await launchWebScaffold()
   try {
+    await scaffold.ctx.settings.update('locale', { preference: 'en' })
     const browser = await chromium.launch()
     try {
       const page = await browser.newPage({ viewport: { width: 1000, height: 480 }, locale: 'en-US' })
       await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      await page.locator('[data-plugin-package]').first().waitFor()
-      await page.locator('[data-plugin-bar][data-natural]').waitFor()
+      await openPlugins(page)
+      // Below the desktop breakpoint the Settings panel occupies the viewport without a height cap.
+      await page.setViewportSize({ width: 600, height: 480 })
       await scrollTo(page, 0)
       const initial = await geometry(page)
-      await page.setViewportSize({ width: 1000, height: 480 + initial.range - 12 })
+      await page.setViewportSize({ width: 600, height: 480 + initial.range - 12 })
       await scrollTo(page, 0)
       const before = await geometry(page)
       expect(before.range).toBe(12)
-      await page.mouse.move(500, 300)
+      await page.locator(options).hover()
       await page.mouse.wheel(0, 200)
       await expect.poll(async () => (await geometry(page)).offset).toBe(12)
       const bottom = await geometry(page)
       expect(bottom.range).toBe(12)
-      expect(bottom.barHeight).toBe(before.barHeight)
-      expect(bottom.paintHeight).toBe(before.barHeight - 12)
+      expect(bottom.height).toBe(before.height)
+      expect(bottom.top).toBeCloseTo(before.top - 12, 1)
       await page.mouse.wheel(0, -200)
       await expect.poll(async () => (await geometry(page)).offset).toBe(0)
       expect(await geometry(page)).toEqual(before)

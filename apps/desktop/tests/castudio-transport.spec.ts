@@ -46,10 +46,10 @@ describe('CAStudio local transport', () => {
   })
 
   it('forwards frame uploads, preserves event cursors and cancels live streams', async () => {
-    const closed = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<undefined>()
     const server = createServer(async (req, res) => {
       if (req.url === '/api/events') {
-        res.on('close', closed.resolve)
+        res.on('close', () => closed.resolve(undefined))
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write(`data: ${req.headers['last-event-id']}\n\n`)
         return
@@ -89,6 +89,23 @@ describe('CAStudio local transport', () => {
     }
     expect(caStudioProjectId('design-123')).toBe('design-123')
     expect(() => caStudioProjectId('../design')).toThrow()
+  })
+
+  it('only sends native settings authorization to the two fixed POST endpoints', async () => {
+    const received: (string | string[] | undefined)[] = []
+    const server = createServer((request,response)=>{
+      received.push(request.headers['x-studio-settings'])
+      response.end()
+    })
+    servers.push(server)
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing test port')
+    const origin = 'http://127.0.0.1:'+address.port
+    for (const action of ['detect','show-paths','browse','show-paths/extra']) {
+      await requestCAStudio(origin,'/api/native-plugins/example/'+action+'?locale=zh','POST',{},'private')
+    }
+    expect(received).toEqual(['private','private',undefined,undefined])
   })
 
   it('preserves request bodies and reports real server failures without retrying mutations', async () => {

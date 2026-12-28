@@ -1,6 +1,11 @@
 import { sourceParameters } from './source-parameters.js';
 
 type Node = { source: string; kind: string; line: number; name: string; parameters: string[]; inputs: string[] };
+export const parameterLinksAdvisory =
+  'Values are source declarations, not saved overrides or evaluated values. Features list direct lexical references and cell inputs only. ' +
+  'Derived parameters and repeated instances may share a driver. Check source, saved overrides and published graph use before editing. ' +
+  'Neither features nor affectedLines proves isolation or authorizes parameterEdit.';
+
 export type ParameterLink = {
   source: string; name: string; label: string; value: number; unit?: string;
   features: { name: string; line: number }[];

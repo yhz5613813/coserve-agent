@@ -213,6 +213,7 @@ def _cut_material(left, right, destination):
 
 def compare_models(baseline, current, baseline_summary, current_summary, output):
     result = {"status": "unavailable", "missing_volume_mm3": None,
+              "missing_bbox_mm": None, "excess_bbox_mm": None,
               "excess_volume_mm3": None, "volume_delta_mm3": None,
               "centroid_distance_mm": None, "boolean_valid": False,
               "volume_balance_valid": False, "exported_files": {},
@@ -245,8 +246,10 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
                                           max(em, ee, baseline_summary["volume_relative_error"], current_summary["volume_relative_error"])},
                       volume_balance_error_mm3=balance, volume_balance_tolerance_mm3=tolerance)
         exports = []
-        for key, expected_volume in (("missing_material", missing), ("excess_material", excess)):
+        bounds = {}
+        for direction, expected_volume in (("missing", missing), ("excess", excess)):
             if expected_volume:
+                key = direction + "_material"
                 name = key + ".step"
                 generated = staged / name
                 # Validate the exact file the viewer will consume, including
@@ -259,6 +262,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
                 relative_error = abs(actual_volume - expected_volume) / max(abs(expected_volume), 1.0)
                 if relative_error > 1e-9:
                     raise ValueError("Difference STEP material volume changed on reimport")
+                bounds[direction + "_bbox_mm"] = exported_summary["bbox_mm"]
                 data = generated.read_bytes()
                 exports.append((name, data))
                 result["exported_files"][key] = name
@@ -268,6 +272,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
                     "relative_error": relative_error}
         for name, data in exports:
             disk_path(Path(output) / name).write_bytes(data)
+        result.update(bounds)
     except Exception as error:
         print(f"CAD comparison failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         result.update(status="failed", missing_volume_mm3=None, excess_volume_mm3=None,

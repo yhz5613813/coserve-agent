@@ -115,14 +115,37 @@ export class Store {
    * plus the records under `.coserve/<id>/`; it defaults inside the data root and may live on another drive.
    */
   constructor(readonly root: string, readonly projectsDir = path.join(root, 'projects')) {}
-  private mutations = new Map<string, string>();
+  private mutations = new Map<string, {holder:string; waiters?:Set<()=>void>}>();
+  /** Returns one active writer to wait on. Recheck the complete set after each release. */
+  busyWriter(ids:Iterable<string>) {
+    for (const id of ids) if (this.mutations.has(id)) return id;
+  }
+  /** Wait only for the current writer. The caller must still acquire the lock and revalidate its inputs. */
+  async waitForWriter(id:string, signal:AbortSignal) {
+    const current=this.mutations.get(id);
+    if (!current || signal.aborted) return;
+    await new Promise<void>(resolve=>{
+      const waiters=current.waiters ??= new Set();
+      const done=()=>{
+        waiters.delete(done);
+        signal.removeEventListener('abort',done);
+        resolve();
+      };
+      waiters.add(done);
+      signal.addEventListener('abort',done,{once:true});
+    });
+  }
   /** Takes the project's single mutation lock; `holder` names the operation in the 409 that other writers receive. */
   acquire(id: string, holder = '修改'): () => void {
     this.projectRoot(id);
-    const current = this.mutations.get(id);
+    const current = this.mutations.get(id)?.holder;
     if (current) throw new HttpError(409, current === 'Agent' ? tr('项目正在由 Agent 修改，请等待完成或停止 Agent', 'The Agent is modifying the project; wait for it to finish or stop the Agent') : tr(`项目正在${current}，请等待完成后重试`, `The project is busy (${holderNames[current] ?? current}); try again when it finishes`));
-    this.mutations.set(id, holder);
-    return () => { this.mutations.delete(id); };
+    const writer:{holder:string; waiters?:Set<()=>void>} = {holder};
+    this.mutations.set(id, writer);
+    return () => {
+      this.mutations.delete(id);
+      writer.waiters?.forEach(done=>done());
+    };
   }
   async init() {
     const records = path.join(this.projectsDir, RECORDS);

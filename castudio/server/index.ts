@@ -6,8 +6,11 @@ import { createApp, apiGuard, healthRoute } from './app.js';
 import { mountParametricProxy } from './parametric-proxy.js';
 import { refreshDshGuides } from './dsh-workspace.js';
 import { acquireLock } from './instance-lock.js';
+import { drainNativePlugins } from './native-plugins.js';
 import { localeMiddleware } from './locale.js';
 import { tr } from '../shared/i18n.js';
+const settingsToken = process.env.STUDIO_SETTINGS_TOKEN;
+delete process.env.STUDIO_SETTINGS_TOKEN;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = path.resolve(process.env.STUDIO_DATA_DIR || path.join(root, '.studio'));
 const port = Number(process.env.STUDIO_PORT || 4317);
@@ -24,16 +27,18 @@ const server = front.listen(port, '127.0.0.1', () => console.log(`CadFlow Studio
 server.on('error', error => { console.error(`CAStudio: cannot listen on 127.0.0.1:${port}: ${error.message}`); process.exit(76); });
 server.on('upgrade', (req, socket, head) => { if (upgradeParametric) upgradeParametric(req, socket, head); else socket.destroy(); });
 let disposing = false;
-const shutdown = () => {
+const shutdown = async () => {
   if (disposing) return; disposing = true;
+  server.close();
+  await drainNativePlugins();
   if (!studio) process.exit(0);
   const { optimizations, builds, thermal, thermalEditor, structural, parametric, cadInspections } = studio;
   void optimizations.dispose().then(() => Promise.allSettled([builds.dispose(), thermal.dispose(), thermalEditor.dispose(), structural.dispose(), parametric.dispose(), cadInspections.dispose()])).finally(() => process.exit(0));
 };
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, shutdown);
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, shutdown);
 // The desktop holds our stdin open; its end means the desktop is gone.
 if (process.env.STUDIO_PARENT_PIPE === '1') { process.stdin.on('end', shutdown); process.stdin.on('close', shutdown); process.stdin.resume(); }
-const created = await createApp(dataRoot, { projects: process.env.STUDIO_PROJECTS_DIR ? path.resolve(process.env.STUDIO_PROJECTS_DIR) : undefined });
+const created = await createApp(dataRoot, { settingsToken, projects: process.env.STUDIO_PROJECTS_DIR ? path.resolve(process.env.STUDIO_PROJECTS_DIR) : undefined });
 upgradeParametric = mountParametricProxy(created.app, created.parametric.workerPort);
 if (process.argv.includes('--dev')) {
   const { createServer } = await import('vite');

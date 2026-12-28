@@ -122,6 +122,10 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 ### 失败与恢复
 
+pi-ai 的 `done` 事件若以 `stop` 结束且没有内容块，默认返回 `EMPTY_RESPONSE`。智能体循环设置 `preserveEmptyStop` 后可收到原始结束信号。上下文溢出和流错误仍优先处理。
+
+适配器将明确的 Qwen4 和 Glimmer 工具解析错误标为 `TOOL_CALL_FORMAT`。识别出 Qwen4 或 Muse Glimmer 模型时，也会拦截已完成但参数无效的调用，以及工具可用时出现在正文开头的未解析调用标记。断流、取消和长度上限沿用各自的处理方式。默认策略允许当前步骤最多重新生成三次，依次提示参数边界、单次调用和转义与闭合检查，受提供商重试预算限制。循环将格式提示写入运行时上下文，保留已完成的工具结果，丢弃失败尝试中的全部调用。下一步刷新上下文时清除提示。
+
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
 `openai-completions` 连接失败会在会话失败消息中保留原始 fetch 错误及其 cause 链，因此 DNS、TLS 和 socket 故障在 SDK 通用的 `Connection error.` 消息之下仍然可见。

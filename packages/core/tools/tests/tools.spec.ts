@@ -10,7 +10,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import ApprovalService, { type ApprovalOutcome, type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
+import ApprovalService, { setApprovalPolicy, type ApprovalOutcome, type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import ToolRuntime, { defineTool, JsonSchemaError, parameterSchemaSpecToJsonSchema, validateArgs, ToolArgsError, ToolNotFoundError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, type InferArgs, type ParameterSchemaSpec, type PreToolDecision, type PostToolDecision, type JsonSchemaNode, type ToolDefinition, type ToolDispatchExecution, type ToolExecutionResult, type ToolExecutionToken } from '@deepseek-ai/dsh-tools'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -846,7 +846,7 @@ describe('ToolRuntime', () => {
       return { session } as unknown as Agent
     }
 
-    async function approvalSetup() {
+    async function approvalSetup(policy: 'ask' | 'never' = 'ask') {
       const ctx = new Context()
       await ctx.plugin(LlmRuntime)
       await ctx.plugin(SessionStore)
@@ -856,7 +856,7 @@ describe('ToolRuntime', () => {
       await ctx.plugin(NativeToolExecutor)
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(AgentLoop, { agents: [] })
-      await ctx.plugin(ApprovalService)
+      await ctx.plugin(ApprovalService, { policy })
       ctx.tools.register(echoTool)
       return ctx
     }
@@ -893,6 +893,17 @@ describe('ToolRuntime', () => {
       const result = await executeToolFixture(ctx, { signal: testToolSignal, callId: ToolCallId('c1'), name: 'echo', arguments: {}, agent: fakeAgent() })
       expect(result.isError).toBe(true)
       expect(result.content[0]).toMatchObject({ text: 'Error: the user rejected tool "echo"' })
+      expect(result).toMatchObject({ error: { info: { name: 'ApprovalRejectedError', code: 'APPROVAL_REJECTED' } } })
+    })
+
+    it.each(['default', 'override'])('does not label a never-policy %s as a user rejection', async (source) => {
+      const ctx = await approvalSetup(source === 'default' ? 'never' : 'ask')
+      const agent = fakeAgent()
+      if (source === 'override') setApprovalPolicy(agent.session, 'never')
+      ctx.on('tools/pre-execute', async (): Promise<PreToolDecision> => ({ kind: 'ask' }))
+      const result = await executeToolFixture(ctx, { signal: testToolSignal, callId: ToolCallId('c1'), name: 'echo', arguments: {}, agent })
+      expect(result).toMatchObject({ isError: true, error: { message: 'the user rejected tool "echo"' } })
+      expect(result).not.toHaveProperty('error.info')
     })
 
     it('denies with the cancellation reason on cancelled', async () => {
@@ -903,6 +914,7 @@ describe('ToolRuntime', () => {
       const result = await executeToolFixture(ctx, { signal: testToolSignal, callId: ToolCallId('c1'), name: 'echo', arguments: {}, agent: fakeAgent() })
       expect(result.isError).toBe(true)
       expect(result.content[0]).toMatchObject({ text: 'Error: approval for tool "echo" was cancelled' })
+      expect(result).not.toHaveProperty('error.info')
     })
 
     it('returns ABORTED_BEFORE_DISPATCH when caller cancellation overtakes approval', async () => {
@@ -970,7 +982,7 @@ describe('ToolRuntime', () => {
       // stand-in that violates the outcome contract.
       const ctx = await setup()
       ctx.tools.register(echoTool)
-      ctx.provide('approval', { request: () => Promise.resolve('yolo') } as unknown as ApprovalService)
+      ctx.provide('approval', { overrideOf: () => 'ask', request: () => Promise.resolve('yolo') } as unknown as ApprovalService)
       ctx.on('tools/pre-execute', async (_exec, _next): Promise<PreToolDecision> => ({ kind: 'ask' }))
 
       const result = await executeToolFixture(ctx, { signal: testToolSignal, callId: ToolCallId('c1'), name: 'echo', arguments: {}, agent: fakeAgent() })

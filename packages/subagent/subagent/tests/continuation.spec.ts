@@ -2805,6 +2805,180 @@ function settlementNotices(agent: Agent) {
 }
 
 describe('continuable adjacent-Agent delivery', () => {
+  it('yields a reasoning-only parent turn until its child delivers, then requires a real answer again', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('child answer'), gate: release.promise },
+      { chunks: [
+        { type: 'block-start', index: 0, blockType: 'reasoning' },
+        { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'waiting privately' } },
+        { type: 'finish', reason: { kind: 'stop' } },
+      ] },
+      { chunks: textResponse('final answer') },
+      { chunks: textResponse(' ') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const failures: string[] = []
+    ctx.on('agent/request-error', async ({ failure }, next) => {
+      failures.push(failure.code)
+      return next()
+    })
+    try {
+      const run = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      parent.followup(createUserMessage({ content: message('collect results'), source: { kind: 'user' } }))
+      await parent.whenIdle()
+      expect(adapter.requests).toHaveLength(2)
+      expect(failures).toEqual([])
+      expect(parent.session.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+      expect(parent.session.deriveMessages().some(item => item.role === 'assistant')).toBe(false)
+      release.resolve(undefined)
+      await run.result
+      await parent.whenIdle()
+      expect(settlementNotices(parent).map(notice => notice.sender)).toEqual([run.childId])
+      expect(hasAssistantText(parent.session.snapshotEvents(), 'final answer')).toBe(true)
+      parent.followup(createUserMessage({ content: message('new request'), source: { kind: 'user' } }))
+      await parent.whenIdle()
+      expect(failures).toEqual(['EMPTY_RESPONSE'])
+      expect(parent.session.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'error' } } })
+    } finally {
+      release.resolve(undefined)
+    }
+  })
+
+  it('consumes a result delivered during the silent request without retrying the old history', async () => {
+    const childDone = Promise.withResolvers<undefined>()
+    const parentDone = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('child answer'), gate: childDone.promise },
+      { chunks: [{ type: 'finish', reason: { kind: 'stop' } }], gate: parentDone.promise },
+      { chunks: textResponse('final answer') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    try {
+      const run = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      parent.followup(createUserMessage({ content: message('collect results'), source: { kind: 'user' } }))
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(2) })
+      childDone.resolve(undefined)
+      await run.result
+      expect(parent.inbox.nextStep.some(item => item.source.kind === 'subagent-settled')).toBe(true)
+      parentDone.resolve(undefined)
+      await parent.whenIdle()
+      expect(adapter.requests).toHaveLength(3)
+      expect(hasAssistantText(parent.session.snapshotEvents(), 'final answer')).toBe(true)
+      expect(parent.session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.data.reason))
+        .toEqual([{ kind: 'completed' }])
+    } finally {
+      childDone.resolve(undefined)
+      parentDone.resolve(undefined)
+    }
+  })
+
+  it.each(['caller', 'missing', 'other-root', 'parked'] as const)('rejects a silent parent without a promised result (%s)', async (scenario) => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('child answer'), gate: release.promise },
+      { chunks: scenario === 'missing' ? [] : [{ type: 'finish', reason: { kind: 'stop' } }] },
+      { chunks: textResponse('final answer') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const creator = scenario === 'other-root'
+      ? await ctx.agentLoop.create(SessionId('other-root'), { provider: 'mock', model: 'mock' }) : parent
+    try {
+      const run = await ctx.subagents.startActivation({ ...startSpec(creator), delivery: scenario === 'caller' ? 'caller' : 'parent' })
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      const child = ctx.agents.get(run.childId)!
+      if (scenario === 'parked') {
+        const lock = await holdChildLock(ctx, run.childId)
+        release.resolve(undefined)
+        await child.whenIdle()
+        child.inject(createUserMessage({ content: message('parked'), source: { kind: 'user' } }))
+        lock.release()
+        await lock.held
+        await passSettlementCheck(ctx, run.childId)
+      }
+      parent.followup(createUserMessage({ content: message('answer'), source: { kind: 'user' } }))
+      await parent.whenIdle()
+      expect(parent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason)
+        .toMatchObject({ kind: 'error', error: { code: 'EMPTY_RESPONSE' } })
+      if (scenario === 'parked') child.inbox.clear()
+      release.resolve(undefined)
+      await run.result
+      await creator.whenIdle()
+    } finally {
+      release.resolve(undefined)
+    }
+  })
+
+  it('keeps a silent intermediate agent resident until the grandchild wakes it', async () => {
+    const yieldTurn = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: [{ type: 'finish', reason: { kind: 'stop' } }], gate: yieldTurn.promise },
+      { chunks: textResponse('grandchild answer'), gate: release.promise },
+      { chunks: textResponse('combined answer') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    try {
+      const run = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+      const child = ctx.agents.get(run.childId)!
+      await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+      const grandchild = await ctx.subagents.startActivation({ ...startSpec(child), delivery: 'parent' })
+      yieldTurn.resolve(undefined)
+      await child.whenIdle()
+      await passSettlementCheck(ctx, run.childId)
+      expect(ctx.agents.get(run.childId)).toBe(child)
+      release.resolve(undefined)
+      await grandchild.result
+      await expect(run.result).resolves.toMatchObject({ stopReason: 'completed', output: message('combined answer') })
+      expect(settlementNotices(child).map(notice => notice.sender)).toEqual([grandchild.childId])
+    } finally {
+      yieldTurn.resolve(undefined)
+      release.resolve(undefined)
+    }
+  })
+
+  it('ends a silent intermediate with an error when its only result is parked without a wakeup', async () => {
+    const yieldTurn = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: [{ type: 'finish', reason: { kind: 'stop' } }], gate: yieldTurn.promise },
+      { chunks: textResponse('grandchild answer'), gate: release.promise },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const run = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'caller' })
+    const child = ctx.agents.get(run.childId)!
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const grandchild = await ctx.subagents.startActivation({ ...startSpec(child), delivery: 'parent' })
+    const leaf = ctx.agents.get(grandchild.childId)!
+    try {
+      yieldTurn.resolve(undefined)
+      await child.whenIdle()
+      await passSettlementCheck(ctx, run.childId)
+      const joined = Promise.all([run.result, ctx.subagents.waitForTreeWork(parent)])
+      const lock = await holdChildLock(ctx, grandchild.childId)
+      try {
+        release.resolve(undefined)
+        await leaf.whenIdle()
+        leaf.inject(createUserMessage({ content: message('parked'), source: { kind: 'user' } }))
+      } finally {
+        lock.release()
+        await lock.held
+      }
+      await passSettlementCheck(ctx, grandchild.childId)
+      await waitNoActivation(ctx, run.childId)
+      await expect(joined).resolves.toEqual([{ stopReason: 'error', output: [] }, true])
+      expect(ctx.agents.get(grandchild.childId)).toBe(leaf)
+      expect(adapter.requests).toHaveLength(2)
+    } finally {
+      yieldTurn.resolve(undefined)
+      release.resolve(undefined)
+      leaf.inbox.clear()
+      await grandchild.result
+    }
+  })
+
   it('rejects a stale sender before resolving either adjacent target', async () => {
     const { ctx, parent } = await setup([])
     const stale = { ...parent, id: parent.id } as Agent

@@ -29,7 +29,7 @@ export type ImageAttachmentAccessResolver = (ref: ImageAttachmentRef) => ImageAt
  * @param attachments - provider that owns the normalized attachment object.
  * @param mapHostPath - map one absolute host path into the current tool execution world.
  * @param ref - durable normalized attachment reference.
- * @returns a read-only execution-world path, or undefined when either provider exposes no mapping.
+ * @returns no path for inline-only images or when either provider exposes no mapping.
  * @throws an attachment error when the durable reference is invalid.
  */
 export function resolveImageAttachmentAccess(
@@ -37,6 +37,7 @@ export function resolveImageAttachmentAccess(
   mapHostPath: (hostPath: string) => string | undefined,
   ref: ImageAttachmentRef,
 ): ImageAttachmentAccess | undefined {
+  if (ref.access === 'inline-only') return undefined
   const hostPath = attachments.imageHostPath(ref)
   if (hostPath === undefined) return undefined
   const readonlyPath = mapHostPath(hostPath)
@@ -147,9 +148,12 @@ export function contentHasFile(content: readonly ContentBlock[]): boolean {
  * the only representation a provider ever receives for a file.
  * @param ref - durable verbatim file reference.
  * @param readonlyPath - execution-world path of the stored copy, when resolvable.
- * @returns deterministic handle text naming the file, its size, and its address.
+ * @returns the name and size with the applicable access instructions.
  */
 export function fileHandleText(ref: FileAttachmentRef, readonlyPath: string | undefined): string {
+  if (ref.access === 'tool-only') {
+    return `[File ${quoted(ref.name)} (${ref.bytes} bytes). Use the workspace tool for this attachment.]`
+  }
   const digest = String(ref.attachmentId).slice('sha256:'.length, 'sha256:'.length + 8)
   const identity = `File ${quoted(ref.name)} (${ref.bytes} bytes, sha256:${digest})`
   if (readonlyPath === undefined) {

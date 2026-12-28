@@ -16,7 +16,8 @@ const INDEX = new URL('./fixtures/plugin-market/toolbar.index.json', import.meta
 async function measure(toolbar: Locator) {
   return toolbar.evaluate((element) => {
     const bounds = element.getBoundingClientRect()
-    const panel = element.closest('[data-plugin-panel]')!.getBoundingClientRect()
+    const pane = element.closest('[data-shortcut-modal="settings"] > [class*="_options"]')!
+    const panel = pane.getBoundingClientRect()
     const controls = Array.from(element.querySelectorAll('button, input'))
     const rects = controls.map(control => control.getBoundingClientRect())
     const contained = rects.every((rect, index) => {
@@ -34,14 +35,22 @@ async function measure(toolbar: Locator) {
     const separated = rects.every((rect, index) => rects.slice(index + 1).every(other =>
       rect.right <= other.left || other.right <= rect.left || rect.bottom <= other.top || other.bottom <= rect.top))
     const centers = rects.map(rect => rect.top + rect.height / 2)
+    const gap = parseFloat(getComputedStyle(element).columnGap)
+    const required = controls.reduce((sum, control) => {
+      const item = control instanceof HTMLInputElement ? control.parentElement! : control
+      const style = getComputedStyle(item)
+      const width = control instanceof HTMLInputElement ? parseFloat(style.minWidth) : item.getBoundingClientRect().width
+      return sum + width + parseFloat(style.marginLeft) + parseFloat(style.marginRight)
+    }, gap * (controls.length - 1))
     return {
       controls: controls.length,
       contained,
       reachable,
       separated,
       overflow: element.scrollWidth > element.clientWidth,
-      pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      pageOverflow: pane.scrollWidth > pane.clientWidth || document.documentElement.scrollWidth > document.documentElement.clientWidth,
       singleLine: Math.max(...centers) - Math.min(...centers) < 1,
+      fits: required <= bounds.width,
       focused: document.activeElement === element.querySelector('input'),
     }
   })
@@ -78,10 +87,10 @@ it('keeps Discover controls reachable when the toolbar wraps and retains search 
         const page = await browser.newPage({ viewport: { width: 1280, height: 844 }, locale: ZH_BROWSER_LOCALE, reducedMotion: 'reduce' })
         const consoleWatch = watchConsole(page)
         await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-        await page.getByRole('button', { name: '插件', exact: true }).click()
+        await page.getByRole('button', { name: '设置', exact: true }).click()
+        await page.locator('[data-shortcut-modal="settings"]').getByRole('button', { name: '插件', exact: true }).click()
         await page.getByRole('tab', { name: '发现', exact: true }).click()
         await page.locator('[data-market-entry="dsh-toolbar-layout-fixture"]').waitFor()
-        await page.getByRole('button', { name: '收起侧边栏', exact: true }).click()
         await page.evaluate(() => document.fonts.ready)
         const toolbar = page.locator('[data-discover-toolbar]')
         const search = toolbar.getByRole('searchbox', { name: '搜索插件' })
@@ -91,9 +100,9 @@ it('keeps Discover controls reachable when the toolbar wraps and retains search 
           await page.setViewportSize({ width, height: 844 })
           await expect.poll(async () => {
             const layout = await measure(toolbar)
-            return validLayout(layout) && layout.singleLine === (width >= 768) ? true : layout
+            return validLayout(layout) && layout.singleLine === layout.fits ? true : layout
           }, { message: `Discover toolbar at ${width}px` }).toBe(true)
-          facts.push(`- ${width}px: ${width >= 768 ? 'single row' : 'wrapped rows'}; index, search, labels, sort, and refresh are contained, reachable, and separate; no horizontal overflow; search focus retained.`)
+          facts.push(`- ${width}px: wraps only when required by the Settings column; index, search, labels, sort, and refresh are contained, reachable, and separate; no horizontal overflow; search focus retained.`)
         }
         await page.setViewportSize({ width: 390, height: 844 })
         await expect.poll(async () => validLayout(await measure(toolbar))).toBe(true)

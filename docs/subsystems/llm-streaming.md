@@ -657,6 +657,8 @@ type LlmRequestPurpose = Extract<keyof LlmRequestPurposeMap, string>
  * @typeParam Purpose - declared purpose keys for callers; forwarding adapters may accept `string`.
  */
 interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
+  /** Preserve an explicit content-less stop for callers that apply their own no-answer policy. */
+  preserveEmptyStop?: boolean
   /** Registered provider route selecting the adapter instance. */
   provider: string
   model: string

@@ -2716,6 +2716,60 @@ describe('built-in conversation node Definitions', () => {
     expect((node(current, 'tool-call')?.data as ToolChatData).root).not.toHaveProperty('kind')
   })
 
+  it('distinguishes a silent yield from a retry followed by an answer', () => {
+    const stream = new AssistantStreamAccumulator()
+    stream.push({ time: 1, chunk: { type: 'finish', reason: { kind: 'stop' } } })
+    const prefix = [
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/attempt', { turn: 1, step: 1, stream: stream.snapshot() }),
+    ]
+    const ending = [
+      at(5, 'step/end', { turn: 1, step: 1 }),
+      at(6, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ]
+    const waiting = assembler([...prefix, ...ending])
+    expect(node(snapshot(waiting), 'turn-tail')?.data).toMatchObject({ awaitingResult: true })
+    const missing = assembler([...prefix.slice(0, 2), at(3, 'assistant/attempt', { turn: 1, step: 1, stream: [] }), ...ending])
+    expect(node(snapshot(missing), 'turn-tail')?.data).not.toHaveProperty('awaitingResult')
+    const answer = at(4, 'assistant/message', {
+      turn: 1, step: 1, message: assistantMessage('answer', 'ready'),
+    }, { surfaceOp: 'append' })
+    const recovered = assembler([...prefix, answer, ...ending])
+    expect(node(snapshot(recovered), 'turn-tail')?.data).not.toHaveProperty('awaitingResult')
+  })
+
+  it('projects a missing reply identically on live append and replay without showing private output', () => {
+    const failure = { code: 'EMPTY_RESPONSE', message: 'provider diagnostic' }
+    const stream = new AssistantStreamAccumulator()
+    stream.push({ time: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'private analysis' } })
+    stream.push({ time: 2, chunk: { type: 'finish', reason: { kind: 'stop' } } })
+    const entries = [
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'request/header', { turn: 1, step: 1, header: { config: { provider: 'venus', model: 'fake' }, tools: [] } }),
+      at(4, 'assistant/attempt', { turn: 1, step: 1, stream: stream.snapshot() }),
+      at(5, 'llm/retry', {
+        retryId: 'empty', turn: 1, step: 1, provider: 'venus', mode: 'normal', policyKey: 'test',
+        retry: 1, maxRetries: 2, delayMs: 10, failure,
+      }),
+      at(6, 'llm/retry-started', { retryId: 'empty', turn: 1, step: 1, retry: 1 }),
+      at(7, 'assistant/attempt', { turn: 1, step: 1, stream: stream.snapshot() }),
+      at(8, 'step/end', { turn: 1, step: 1 }),
+      at(9, 'turn/end', { turn: 1, reason: { kind: 'error', error: failure } }),
+    ]
+    const live = assembler(entries.slice(0, 3))
+    for (const entry of entries.slice(3)) live.append(entry)
+    live.flush()
+    for (const view of [snapshot(live), snapshot(assembler(entries))]) {
+      expect(node(view, 'assistant-step')).toBeUndefined()
+      expect(node(view, 'turn-error')?.data).toMatchObject({ step: 1, code: 'EMPTY_RESPONSE', message: '' })
+      expect(node(view, 'model-retry')?.data).toMatchObject({
+        attempts: [{ failure: { code: 'EMPTY_RESPONSE', message: '' }, retryState: 'started' }],
+      })
+    }
+  })
+
   it('assembles retry chains and keeps manual and automatic compaction ownership separate', () => {
     const retry = assembler([
       at(1, 'turn/start', { turn: 1 }),

@@ -24,9 +24,63 @@ import { ParameterControls, type Rebuild } from './ParameterControls';
 import { StageCard, StageContext, StageRows, StageValues, type Tone } from './Stage';
 import { faceInBox, readFaces } from '../scene/changes';
 
-const labels = (): Record<string, string> => ({ diameter: tr('直径', 'Diameter'), profile: tr('母线截面', 'Profile section'), tangent: tr('接缝切平面夹角', 'Seam tangent angle'), gap: tr('接缝间隙', 'Seam gap'), alignment: tr('对齐偏差', 'Alignment deviation'), axis_angle: tr('轴线夹角', 'Axis angle'), axis_distance: tr('轴线距离', 'Axis distance') });
+const labels = (): Record<string, string> => ({ diameter: tr('直径', 'Diameter'), profile: tr('母线截面', 'Profile section'), tangent: tr('接缝切平面夹角', 'Seam tangent angle'), gap: tr('接缝间隙', 'Seam gap'), surface_sample: tr('可见表面采样', 'Visible surface sample'), side: tr('图面相对位置', 'Relative position in view'), alignment: tr('对齐偏差', 'Alignment deviation'), axis_angle: tr('轴线夹角', 'Axis angle'), axis_distance: tr('轴线距离', 'Axis distance') });
 const verdicts = () => ({ pass: tr('满足', 'Met'), fail: tr('不满足', 'Not met'), unknown: tr('未验证', 'Unverified') });
 const shorten = (value: number) => String(Number(value.toPrecision(6)));
+type FeatureCheck = NonNullable<NonNullable<CadInspectionJob['result']>['features']>['checks'][number];
+
+function measuredFacesOf(check: FeatureCheck) {
+  if (check.face == null) return [];
+  return typeof check.request.b === 'number' ? [check.face, check.request.b] : [check.face];
+}
+
+function priorAnchor(faces: { face: number; anchor?: string | null }[], index: number | undefined) {
+  if (index == null || faces[index]?.face !== index) return null;
+  return faces[index].anchor ?? null;
+}
+
+/** Only an intact publication can supply a same-STEP measurement for fresh subject verification. */
+export function legacyInspection(pin: InspectionPin | undefined, job: CadInspectionJob | undefined, path: string | undefined, rows: Set<string>) {
+  if (!pin || !job || job.id !== pin.run || job.source.path !== path || job.state !== 'succeeded' ||
+      job.stale || job.staleInputs?.length || job.source.sha256 !== pin.sha256 || job.result?.source.sha256 !== pin.sha256 ||
+      job.result.features?.checks.length !== pin.count) return;
+  if (job.result.features.checks.some(c => judgedCheck(c) && !c.binding && c.status === 'pass' &&
+      typeof c.request.evidence === 'string' && rows.has(c.request.evidence) && c.request.toleranceSource === c.request.evidence)) return job;
+}
+
+/** Recover each row from the newest complete measurement, skipping unresolved intermediate versions. */
+export function automaticChecks(jobs: CadInspectionJob[], path: string | undefined, sha: string | undefined, rows: Set<string>, legacy?: CadInspectionJob) {
+  const remaining = new Set(rows);
+  const result = [];
+  for (const job of jobs) {
+    const features = job.result?.features;
+    if (job.state !== 'succeeded' || job.source.path !== path || (job.source.sha256 === sha && job !== legacy) ||
+        job.result?.source.sha256 !== job.source.sha256 || !features) continue;
+    const checks = features.checks.filter(c => c.request.confirmed === true && judgedCheck(c) &&
+      typeof c.request.evidence === 'string' && c.request.toleranceSource === c.request.evidence);
+    for (const evidence of remaining) {
+      const group = checks.filter(c => c.request.evidence === evidence);
+      if (!group.length) continue;
+      const requests = group.flatMap(check => {
+        // Uniform readings establish a shared value, never the identity of one candidate.
+        if (check.status === 'unknown' || check.binding === 'uniform' || (!check.binding && job !== legacy)) return [];
+        const [a, b] = measuredFacesOf(check);
+        const first = priorAnchor(features.faces, a), second = priorAnchor(features.faces, b);
+        const pair = typeof check.request.b === 'number';
+        if (!first || (pair && !second)) return [];
+        const anchors = { a: first, ...(pair && { b: second }) };
+        // The endpoint requires numeric slots. Neither slot may select a face without relocation.
+        return [{ ...check.request, confirmed: true, evidence, a: Number.MAX_SAFE_INTEGER,
+          ...(pair && { b: Number.MAX_SAFE_INTEGER }), expect: { run: job.id, sha256: job.source.sha256, anchors } }];
+      });
+      if (requests.length !== group.length) continue;
+      result.push(...requests);
+      remaining.delete(evidence);
+    }
+    if (!remaining.size) break;
+  }
+  return result.length ? result : undefined;
+}
 const runs = () => ({ succeeded: [tr('已完成', 'Completed'), 'pass'], failed: [tr('失败', 'Failed'), 'fail'], running: [tr('计算中', 'Running'), 'busy'] } as const);
 const visibleMeshes = 8;
 type Release = { id: string; createdAt: string; formats: string[]; primarySource: string; sources?: string[]; restoredFrom?: string;
@@ -219,13 +273,30 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     if (checklist || !matching || job.id !== current?.inspection?.run) return [];
     return (job.result?.features?.checks ?? []).map((check, i): Constraint => ({
       key: job.id + ':' + i, title: labels()[String(check.request.kind)] ?? tr('测量', 'Measurement'), state: building ? tr('重建中', 'Rebuilding') : verdicts()[check.status], tone: building ? 'busy' : check.status !== 'unknown' ? check.status : undefined,
-      rows: [[tr('实测', 'Measured'), check.actual == null ? null : `${shorten(check.actual)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined],
+      rows: check.request.kind === 'surface_sample' ? [
+        [tr('首交距离', 'First hit'), check.actual == null ? null : `${shorten(check.actual)} mm`],
+        [tr('交点 (mm)', 'Hit (mm)'), check.point_mm?.map(shorten).join(', ')],
+        [tr('外法向', 'Outward normal'), check.normal?.map(shorten).join(', ')],
+        [tr('主曲率 (mm⁻¹)', 'Principal curvatures (mm⁻¹)'), check.principal_curvatures_per_mm?.map(shorten).join(', ')],
+      ] : check.request.kind === 'side' ? [
+        [tr('投影正方向', 'Positive direction'), Array.isArray(check.request.direction) ? check.request.direction.join(', ') : null],
+        [tr('面 B 相对面 A', 'Face B from face A'), check.actual == null ? null : `${shorten(check.actual)} mm`],
+      ] : [[tr('实测', 'Measured'), check.actual == null ? null : `${shorten(check.actual)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined],
         [tr('目标', 'Target'), typeof check.request.target === 'number' ? `${shorten(check.request.target)} ${check.unit}` : null],
         [tr('允许公差', 'Tolerance'), typeof check.request.tolerance === 'number' ? `± ${shorten(check.request.tolerance)} ${check.unit}` : tr('待确认', 'To be confirmed')],
         [tr('偏差', 'Deviation'), check.deviation == null ? null : `${shorten(check.deviation)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined]],
-      faces: [check.request.a, check.request.b].flatMap(index => typeof index === 'number' ? job.result!.features!.faces[index]?.bbox_mm ?? [] : []),
+      faces: measuredFacesOf(check).flatMap(index => job.result!.features!.faces[index]?.bbox_mm ?? []),
       evidence: check.request.evidence == null ? undefined : String(check.request.evidence),
-      detail: [check.reason && tr('请核对实体、单位、测量基准和公差来源', 'Check the entities, units, measurement datum and tolerance source'), `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
+      detail: [check.request.kind === 'surface_sample'
+        ? check.available
+          ? tr('仅代表此处的可见表面。主曲率按外法向计算，凸球面为负。', 'Local observation only. With the outward normal, a convex sphere has negative curvature.')
+          : tr('未取得可靠交点。请核对视角、遮挡和模型状态。', 'No reliable hit. Check the view, occlusion and model state.')
+        : check.request.kind === 'side'
+        ? check.side === 'negative' || check.side === 'positive'
+          ? tr('仅测量两面投影中心的相对位置，请对照原图确认方向和形态。', 'Projected face centers only. Check the direction and shape against the drawing.')
+          : tr('无法确定侧别，请核对所选面、方向和单位。', 'Side unresolved. Check the faces, direction and units.')
+        : check.reason, check.face != null && tr('实测面 ', 'Measured faces ') + measuredFacesOf(check).join(', '),
+        `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
     }));
   });
   const declaredValues = sourceParameters(['# ---- params', ...values].join('\n'));
@@ -347,34 +418,28 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const pin = canRead && matching && current?.inspection?.sha256 === sha ? current?.inspection : undefined;
   // The inspection a publication was gated on decides. Otherwise the newest finished inspection of this
   // exact STEP that quotes confirmed rows decides, such as the automatic re-check below, failures included.
-  const ownJobs = canRead && matching ? jobs.filter(j => j.source.sha256 === sha) : [];
-  const pinned = publishedReadings(pin, jobs.find(j => j.id === pin?.run));
-  const evidenceJob = pinned.size ? jobs.find(j => j.id === pin?.run) : ownJobs.find(j => inspectionReadings(j, sha).size);
+  const ownJobs = canRead && matching ? jobs.filter(j => j.source.sha256 === sha && j.source.path === path &&
+    (!j.source.revision || j.source.revision === current?.id)) : [];
+  const pinJob = jobs.find(j => j.id === pin?.run);
+  const legacy = legacyInspection(pin, pinJob, path, new Set(numeric));
+  const pinned = publishedReadings(legacy ? undefined : pin, pinJob);
+  const evidenceJob = pinned.size ? pinJob : ownJobs.find(j => j !== legacy &&
+    j.result?.features?.checks.some(c => c.request.confirmed === true && numeric.includes(String(c.request.evidence))) && inspectionReadings(j, sha).size);
   const evidenceMap = pinned.size ? pinned : inspectionReadings(evidenceJob, sha);
   const rechecking = ownJobs.some(j => j.state === 'queued' || j.state === 'running');
-  // A later version, from the model or from the sliders, keeps the confirmed numeric rows checked: re-run the newest
-  // row-quoting checks of an earlier STEP on this one. Face numbers carry over only while the surfaces they name match.
-  const recheck = useMemo(() => {
-    const rows = new Set(checkRows);
-    for (const job of jobs) {
-      const faces = job.result?.features?.faces;
-      if (job.state !== 'succeeded' || job.source.sha256 === sha || !faces) continue;
-      const checks = job.result!.features!.checks.filter(c => judgedCheck(c) && typeof c.request.evidence === 'string'
-        && c.request.toleranceSource === c.request.evidence && rows.has(c.request.evidence));
-      if (!checks.length) continue;
-      return checks.map(({ request }) => ({ ...request, expect: { faces: faces.length, surfaces: Object.fromEntries(['a', 'b']
-        .flatMap(name => typeof request[name] === 'number' ? [[name, faces[request[name] as number]?.surface]] : [])) } }));
-    }
-  }, [jobs, sha, JSON.stringify(checkRows)]);
+  const recheck = useMemo(() => automaticChecks(jobs, path, sha, new Set(numeric), legacy), [jobs, path, sha, JSON.stringify(numeric), legacy]);
+  const priorRows = useMemo(() => new Set(jobs.flatMap(j => j.state === 'succeeded' && j.source.path === path &&
+    j.result?.source.sha256 === j.source.sha256 ? (j.result.features?.checks ?? []).flatMap(c =>
+      c.request.confirmed === true && judgedCheck(c) && c.request.evidence === c.request.toleranceSource ? [c.request.evidence] : []) : [])), [jobs, path]);
   const rechecked = useRef(new Set<string>());
   useEffect(() => {
-    if (!recheck || !sha || !path || !current || pin || agent || evidenceJob || rechecking || rechecked.current.has(sha)) return;
-    rechecked.current.add(sha);
+    if (!recheck || !sha || !path || !current || !canRead || (pin && !legacy) || agent || evidenceJob || rechecking || rechecked.current.has(scope)) return;
+    rechecked.current.add(scope);
     request<CadInspectionJob>(base + '/cad-inspections', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: { path, revision: current.id }, expected_source_hash: sha, checks: recheck }) })
       .then(job => setJobs(rows => [job, ...rows]))
-      .catch(() => { rechecked.current.delete(sha); /* the project was busy; the next refresh tries again */ });
-  }, [recheck, sha, path, current?.id, !!pin, agent, !!evidenceJob, rechecking, base]);
+      .catch(() => { rechecked.current.delete(scope); /* the project was busy; the next refresh tries again */ });
+  }, [recheck, sha, path, current?.id, canRead, scope, !!pin, legacy, agent, !!evidenceJob, rechecking, base]);
   const readings = verify(pending, geometry, baseline?.id === previous?.id ? baseline?.value : undefined, surfaces, evidenceMap);
   const failed = [...new Set(readings.filter(row => row.status === 'fail').flatMap(row => row.faces))];
   const failedIds = failed.map(f => f.mesh + ':' + f.face).join(',');
@@ -385,17 +450,33 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const numericRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [] : [i]);
   const referenceRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [i] : []);
   const requirements = readings.map(({ title, actual, status, faces, evidence }, index): Constraint => {
+    const row = pending[index];
+    const inspected = evidenceMap.get(row);
+    const checks = inspected && evidenceJob?.result?.features?.checks.filter(c => c.request.evidence === row && c.request.toleranceSource === row);
+    const ids = checks?.flatMap(measuredFacesOf) ?? [];
+    // An unresolved STEP selection must not fall back to a similarly sized preview feature.
+    if ((inspected && inspected.ok === undefined) || (!inspected && ((numeric.includes(row) && priorRows.has(row)) ||
+        legacy?.result?.features?.checks.some(c => c.request.evidence === row)))) {
+      status = 'unknown';
+      faces = [];
+      actual = checks?.flatMap(c => c.actual == null ? [] : [`${shorten(c.actual)} ${c.unit}`]).join(' / ') || tr('未取得读数', 'No reading');
+    }
     const waiting = loading || morphing || rechecking || (current && graph?.revision !== current.id && !error) || (priorPath && canonicalRow(title).includes('不变') && baseline?.id !== previous?.id);
     const state = building ? tr('重建中', 'Rebuilding') : waiting ? tr('校验中', 'Checking') : !path ? tr('待校验', 'Not checked') : status === 'pass' ? tr('标称吻合', 'Nominal match') : status === 'unknown' ? tr('未验证', 'Unverified') : tr('不满足', 'Not met');
     const ready = !waiting && !building && canRead && !!matching && !assemblyPanel && index < numeric.length;
     const binding = ready && graph?.parameterLinks ? linkDimension(title, graph.parameterLinks) : undefined;
-    const measuredBy = ready && evidenceJob && evidenceMap.has(pending[index]) ? (pin ? tr('发布检测 ', 'Publish inspection ') : tr('STEP 检测 ', 'STEP inspection ')) + evidenceJob.id.slice(0, 8)
+    const measuredBy = ready && evidenceJob && evidenceMap.has(pending[index]) ? (pinned.size ? tr('发布检测 ', 'Publish inspection ') : tr('STEP 检测 ', 'STEP inspection ')) + evidenceJob.id.slice(0, 8)
       : !waiting && !building && status !== 'unknown' ? tr('当前 STEP 几何', 'Current STEP geometry') : undefined;
     return { binding, measuredBy, key: JSON.stringify([project.id, current?.id, path, index, pending[index]]), title, state, row: numericRows[index], tone: building || waiting ? 'busy' : !path || status === 'unknown' ? undefined : status,
-      rows: [[tr('实测', 'Measured'), waiting || building || !path ? null : actual], [tr('版本', 'Version'), current && matching ? current.id.slice(0, 8) : tr('当前预览', 'Current preview')]],
+      rows: [[tr('实测', 'Measured'), waiting || building || !path ? null : actual],
+        [tr('实测面', 'Measured faces'), ready && ids.length ? ids.join(', ') : null],
+        [tr('未验证原因', 'Reason unverified'), ready && status === 'unknown' ? inspected?.reason ??
+          (!inspected && priorRows.has(row) ? tr('缺少可复用的定位证据，请重新选择测量面', 'No reusable location evidence. Select the measurement faces again.') : null) : null],
+        [tr('版本', 'Version'), current && matching ? current.id.slice(0, 8) : tr('当前预览', 'Current preview')]],
       evidence: evidence && tr(`附图 ${evidence.image} · 左上起 X ${evidence.x}% Y ${evidence.y}%`, `Attachment ${evidence.image} · from top left X ${evidence.x}% Y ${evidence.y}%`),
       detail: tr('STEP 标称几何 · 不代替加工公差检验', 'STEP nominal geometry · not a substitute for manufacturing tolerance inspection'),
-      faces: faces.map(f => ({ min: f.low, max: f.high, size: f.high.map((v,i) => v - f.low[i]) })) };
+      faces: ids.length ? ids.flatMap(id => evidenceJob?.result?.features?.faces[id]?.bbox_mm ?? [])
+        : faces.map(f => ({ min: f.low, max: f.high, size: f.high.map((v,i) => v - f.low[i]) })) };
   });
   // A contour comparison only helps the eye, so a reference never takes the pass or fail tone.
   const referenced = references.map(({ title, evidence }, index): Constraint => {
@@ -409,12 +490,12 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const count = (test: (c: Constraint) => boolean) => constraints.filter(test).length;
   const review = orientationReview(numeric, geometry);
   const violations = count(c => c.tone === 'fail'), satisfied = count(c => c.tone === 'pass'), busy = count(c => c.tone === 'busy');
-  const similar = count(c => !c.tone && c.reference?.status === 'similar');
-  const open = constraints.length - violations - satisfied - busy - similar;
+  // A similar silhouette cannot confirm the side or relief of a local feature.
+  const open = constraints.length - violations - satisfied - busy;
   const problems = [violations && tr(`${violations} 不满足`, `${violations} not met`), open && tr(`${open} 待核对`, `${open} to review`), busy && tr(`${busy} 处理中`, `${busy} in progress`)].filter(Boolean);
-  const summary = checklist && satisfied > 0 && !busy && !violations && open > 0 && !similar
+  const summary = checklist && satisfied > 0 && !busy && !violations && open > 0
     ? tr(`${satisfied}/${constraints.length} 吻合 · ${open} 待核对`, `${satisfied}/${constraints.length} match · ${open} to review`)
-    : (problems.length ? problems : [satisfied && tr(`${satisfied} 项吻合`, `${satisfied} matched`), similar && tr(`${similar} 项轮廓相近`, `${similar} similar contour${similar === 1 ? '' : 's'}`)].filter(Boolean)).join(' · ');
+    : (problems.length ? problems : satisfied ? [tr(`${satisfied} 项吻合`, `${satisfied} matched`)] : []).join(' · ');
   const priority = (c: Constraint) => c.tone === 'fail' ? 0 : c.tone === 'pass' ? 4 : c.reference?.status === 'different' ? 1 : c.reference?.status === 'similar' ? 3 : 2;
   constraints.sort((a,b) => priority(a) - priority(b));
   const constraintRow = (c: Constraint) => {

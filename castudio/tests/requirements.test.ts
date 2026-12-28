@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import type { Face } from '../src/scene/changes';
 import { orientationReview, plate, sourceChecks, splitConfirmed, verify } from '../src/scene/requirements';
 
+test('a scalar inspection cannot certify a visual shape or position on the same row', () => {
+  const rows = ['按钮 · 直径 8 mm（照片推断位于主轴左侧）', 'Photo shows an oval boss · height 8 mm',
+    '凸台 · 高度 8 mm（相对基准面 A）', '左侧孔 · 直径 8 mm【附图1 左上起 X10% Y20%】', 'Photo 1 · diameter 8 mm'];
+  const readings = new Map(rows.map(row => [row, { ok: true, values: ['8 mm'] }]));
+  const check = () => verify(rows, undefined, undefined, [], readings);
+  assert.deepEqual(check().map(r => r.status), ['unknown', 'unknown', 'pass', 'pass', 'pass']);
+  readings.set(rows[0], { ok: false, values: ['9 mm'] });
+  assert.equal(check()[0].status, 'fail');
+});
+
 test('a slot needs inward semicircles and both tangent sides, independent of seam and target', () => {
   const faces: Face[] = [];
   for (const y of [10,37]) {
@@ -108,6 +118,13 @@ function flange(count = 8, angleError = 0) {
 }
 
 const rows = ['保持法兰外径和板厚不变', '中心孔直径 80 mm', '分度圆直径 125 mm', '均布 8 个 Ø18 mm 安装孔'];
+test('an unresolved inspected face cannot pass by matching preview geometry', () => {
+  const row = '外径 165 mm';
+  assert.equal(verify([row],flange())[0].status, 'pass');
+  const readings = new Map([[row, { values: [], reason: 'No matching anchor for a' }]]);
+  assert.equal(verify([row],flange(),undefined,[],readings)[0].status, 'unknown');
+});
+
 test('a drawing pin is evidence, never part of a dimension', () => {
   const rect = splitConfirmed(['【参考】轮廓【附图3 左上起 X5.0% Y20.0% W90.0% H45.0%】'])
   assert.deepEqual(rect.references,[{title:'轮廓',evidence:{image:3,x:5,y:20,width:90,height:45}}])

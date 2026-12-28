@@ -59,9 +59,13 @@ function ruleBody(selector: string): string {
 }
 
 describe('plugin page touch rules', () => {
-  it('keeps the settings gutter between plugin actions and the scrollbar at every width', () => {
-    expect(ruleBody('.page')).toContain('--plugin-page-inset: 20px')
-    expect(ruleBody('.page > .pageBody')).toContain('scrollbar-gutter: stable')
+  it('uses the settings scroller and the same inset card surface for the list and details', () => {
+    expect(ruleBody('.page')).not.toMatch(/height:|margin-inline:/)
+    expect(ruleBody('.page,\n.pageBody,\n.installedPanel,\n.tabPanel')).not.toContain('overflow')
+    const card = ruleBody('.card,\n.detailHead')
+    expect(card).toContain('var(--dsw-alias-settings-card-fill)')
+    expect(card).toContain('var(--dsw-alias-settings-card-stroke)')
+    expect(card).not.toContain('margin:')
   })
 
   it('fences every hover affordance behind a hover-capable pointer', () => {
@@ -71,7 +75,7 @@ describe('plugin page touch rules', () => {
     const unguarded = statesIn(rules, /^:hover$/).filter(state => !state.hoverMedia)
     expect(unguarded.map(state => state.line)).toEqual([])
     for (const selector of [
-      '.groupMore:hover', '.cardLink:hover', '.iconButton:hover', '.deleteButton:hover', '.guideToggle:hover',
+      '.groupMore:hover', '.cardLink:has(.cardOpen:hover)', '.iconButton:hover', '.deleteButton:hover', '.guideToggle:hover',
       '.registryToggle:hover', '.registryOption:hover', '.wizardClose:hover', '.crumb:hover', '.rowOpen:hover',
     ]) {
       expect(rules).toContain(selector)
@@ -88,10 +92,18 @@ describe('plugin page touch rules', () => {
   it('gives touch clients a press state where the hover state is fenced off', () => {
     // Touch-down feedback is the only cue left once hover is fenced: without it a
     // card reads as inert until its detail page appears.
-    expect(ruleBody('.cardLink:active')).toContain('background: var(--dsw-alias-interactive-bg-active)')
+    expect(ruleBody('.cardLink:has(.cardOpen:active)')).toContain('background: var(--dsw-alias-interactive-bg-active)')
     expect(ruleBody('.iconButton:active:not(:disabled)')).toContain('background: var(--dsw-alias-interactive-bg-active)')
     expect(ruleBody('.deleteButton:active:not(:disabled)'))
       .toContain('background: var(--dsw-alias-interactive-bg-hover-danger, var(--dsw-alias-interactive-bg-hover))')
+  })
+
+  it('keeps switch and diagnostic interactions above the stretched detail button', () => {
+    const interactive = ruleBody('.cardEnd,\n.card > .reason')
+    expect(interactive).toContain('position: relative')
+    expect(interactive).toContain('z-index: 1')
+    expect(ruleBody('\n.reason')).toContain('user-select: text')
+    expect(rules).not.toMatch(/\.cardLink:(?:active|hover)/)
   })
 
   it('keeps focused text fields at 16px under a coarse pointer', () => {

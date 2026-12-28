@@ -7,8 +7,10 @@ import { Plugins } from './plugins.js';
 import { dshWorkspaceRoutes } from './dsh-workspace.js';
 import { viewportRoutes, type ViewportRouteOptions } from './viewport.js';
 import { cadInspectionRoutes } from './cad-inspections.js';
+import { candidateViewsRoute } from './reference-file.js';
 import { cadConvertRoutes, isCatiaUpload } from './cad-convert.js';
 import { exportRoutes } from './exports.js';
+import { designContextRoutes } from './design-context.js';
 import { structuralRoutes } from './structural.js';
 import { localeMiddleware } from './locale.js';
 import { tr } from '../shared/i18n.js';
@@ -29,7 +31,7 @@ import { watchWorkspace } from './watch.js';
 import { History } from './history.js';
 import { validateArchive } from './scene-package.js';
 import { Reviews } from './reviews.js';
-import { Builds } from './builds.js';
+import { Builds, ParameterEditError } from './builds.js';
 import { Parameters } from './parameters.js';
 import { Measurements } from './measurements.js';
 
@@ -48,7 +50,7 @@ export const healthRoute = (ready: () => boolean): express.RequestHandler => (_r
   res.status(ok ? 200 : 503).json({ ok, ready: ok, instance: process.env.STUDIO_INSTANCE ?? null, pid: process.pid });
 };
 
-export async function createApp(dataRoot: string, options: { viewport?: ViewportRouteOptions; projects?: string } = {}) {
+export async function createApp(dataRoot: string, options: { viewport?: ViewportRouteOptions; projects?: string; settingsToken?: string } = {}) {
   const store = new Store(dataRoot, options.projects); await store.init();
   const drafts = new Map<string, { partId: string; window: string; expires: number }>();
   function draftWindows(partId?: string) {
@@ -109,8 +111,10 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   const parametric=parametricRoutes(app,store,history,(id,open)=>{events.emit(id,'parametric_changed',{});partsChanged(id);if(open)events.emit(id,'artifacts_changed',{open});},
     (id,operation)=>events.emit(id,'parametric_changed',{operation}));
   const cadInspections=cadInspectionRoutes(app,store,history,{builds,changed:id=>events.emit(id,'artifacts_changed',{})});
+  candidateViewsRoute(app, store, builds, history);
   const structural=structuralRoutes(app,store,partsChanged);
   assemblyRoutes(app,store,history,events);
+  designContextRoutes(app,history);
   /** The latest run record under `dir/<run id>/run.json`, as the services write them. */
   const latestRun = async (dir: string) => {
     const names = await fs.readdir(dir).catch(error => { if (error.code === 'ENOENT') return [] as string[]; throw error; });
@@ -236,7 +240,12 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     res.json(await reviewPublication(history, id, req.body.requestId, req.body.rows, run => cadInspections.read(id, run)));
   });
   app.get('/api/projects/:id/publications', async (req, res) => res.json(await history.publications(req.params.id)));
-  app.get('/api/projects/:id/publications/:revision/features', async (req, res) => res.json(await history.features(req.params.id, req.params.revision)));
+  app.get('/api/projects/:id/publications/:revision/features', async (req, res) => {
+    const view = await history.features(req.params.id, req.params.revision);
+    const parameterLinks = view.parameterLinks.map(link => link.source === view.primarySource && link.features.length > 1
+      ? { ...link, affectedLines: link.features.map(feature => feature.line) } : link);
+    res.json({ ...view, parameterLinks });
+  });
   app.post('/api/projects/:id/publications/:revision/restore', async (req, res) => {
     const { id, revision } = req.params;
     const { baseRevision, requestId, partId } = req.body;
@@ -386,7 +395,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     res.status(201).json(await modify(id, () => history.snapshot(id, String(req.body.label || '手动保存版本'))));
     events.emit(id, 'history_changed', {});
   });
-  app.get('/api/projects/:id/history/:revision/compare', async (req, res) => res.json(await history.compare(req.params.id, req.params.revision)));
+  app.get('/api/projects/:id/history/:revision/compare', async (req, res) => res.json(await history.compare(req.params.id, req.params.revision, { design: true })));
   app.get('/api/projects/:id/history/:revision/diff', async (req, res) => res.json(await history.diff(req.params.id, req.params.revision, String(req.query.path || ''))));
   app.get('/api/projects/:id/history/:revision/file', async (req, res) => {
     const bytes = await history.file(req.params.id, req.params.revision, String(req.query.path || ''));
@@ -442,7 +451,7 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
     });
     events.emit(req.params.id, 'artifacts_changed', {}); res.json({ ok: true });
   });
-  const cadConvert = cadConvertRoutes(app, store, history, modify, events); exportRoutes(app, store, history, modify, events);
+  const cadConvert = cadConvertRoutes(app, store, history, modify, events); exportRoutes(app, store, history, modify, events, {settingsToken:options.settingsToken});
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 128 * 1024 * 1024, files: 1 } });
   app.post('/api/projects/:id/upload', upload.single('file'), async (req, res) => {
     const id = String(req.params.id);
@@ -473,6 +482,10 @@ export async function createApp(dataRoot: string, options: { viewport?: Viewport
   });
   app.use('/api', (_req, res) => res.status(404).json({ error: tr('接口不存在', 'API endpoint not found') }));
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof ParameterEditError) {
+      const next = tr('未启动构建。用 cad_part source 核对驱动来源和影响范围；需要完整修改时用 expectedSourceHash 和完整 candidate，省略 parameterEdit。', 'No build started. Review the driver and affected uses with cad_part source. For a full edit, use expectedSourceHash and a complete candidate without parameterEdit.');
+      return res.status(err.status).json({ code: err.code, error: err.message, next });
+    }
     const error = err as Error & { status?: number; code?: string; confirmFiles?: string; models?: string[] };
     const status = error.code === 'ENOENT' ? 404 : error.code === 'LIMIT_FILE_SIZE' ? 413 : error.status || 500;
     res.status(status).json({ error: error.code === 'LIMIT_FILE_SIZE' ? tr('文件不能超过 128 MB', 'Files cannot exceed 128 MB') : error.message || tr('请求失败', 'Request failed'), confirmFiles: error.confirmFiles, models: error.models });

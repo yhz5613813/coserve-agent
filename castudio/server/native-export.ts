@@ -5,14 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { currentCapture, frozenDesign, observedDesign, type frozenPublication, type ObservedPattern, type ObservedWorkplane } from './design-context.js';
 import { safePath, HttpError } from './storage.js';
+import { DESIGN_INLINE_BYTES, DESIGN_STORED_BYTES, InvalidDesignArchive, openDesignManifest, StaleDesignArchive } from './design-storage.js';
 import { tr } from '../shared/i18n.js';
+import { parseDesignRecord, withholdDerivedGridRules, type DesignRecord, type ExactSlope } from '../shared/design-record.js';
 
 const run = promisify(execFile);
 const resources = fileURLToPath(new URL('../resources/parametric/', import.meta.url));
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
 const ps = ['-NoProfile', '-NonInteractive', '-NoLogo'];
-const catia = [...ps, '-File', path.join(resources, 'catia.ps1')];
 const probeOptions = { windowsHide: true, timeout: 8000 };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -31,12 +33,6 @@ async function freecad() {
     const exe = path.join(path.dirname(icon),'FreeCADCmd.exe');
     if ((await fs.stat(exe).catch(() => null))?.isFile()) return exe;
   }
-}
-
-async function activeCatia() {
-  if (process.platform !== 'win32') return false;
-  const {stdout} = await run(powershell,catia,probeOptions);
-  return stdout.trim() === 'ready';
 }
 
 // Fast path for the unchanged bundled template, including older installations.
@@ -98,19 +94,122 @@ export function validateTree(tree:any): Node[] | undefined {
   if (used.size===nodes.length-1) return nodes;
 }
 
-async function historyRecord(root:string,source:string,bytes:Buffer,archive?:string) {
+type ModelRecord = {
+  manifest?:Buffer;
+  /** Small facts from these same bytes. No capture authority is implied. */
+  manifestInfo?:{engine:unknown;geometry_kind:unknown;design_status:unknown;hasCapture:boolean};
+  legacyCapture?:true;
+  observedAnalysis?:number;
+  observedParameters?:string[];
+  observedHeadingIds?:string[];
+  observedWorkplanes?:ObservedWorkplane[];
+  observedPatterns?:ObservedPattern[];
+  observedStock?:{node:string;step:string};
+  /** Frozen, unplaced base for explicit stock-prism reconstruction only. */
+  observedPrismStock?:{node:string;step:string};
+  observedControlAnalysis?:2;
+  observedSurfaceGridAnalysis?:1;
+  withheldSurfaceGrid?:true;
+  observedExactSlopes?:ExactSlope[];
+  tree?:unknown; design?:DesignRecord; issue?:'invalid'|'stale'; capture?:'missing'|'too-large'|'unavailable'|'failed'; revision?:string;
+};
+
+type Reader = (relative:string)=>Promise<Buffer>;
+type Frozen = Awaited<ReturnType<typeof frozenPublication>>;
+const publications = new WeakMap<Reader,{publication:Frozen; source:string; root:string}>();
+
+/** Only readers issued for a verified publication can attest to capture. */
+export function manifestReader(publication:Frozen, root:string, source:string):Reader {
+  const {original,origin,release:{archive}} = publication;
+  const read:Reader = async name => {
+    const manifest = archive.startsWith('parametric/exports/')
+      ? path.posix.dirname(name) === archive && name.endsWith('.build.json')
+      : name === archive + '/studio-build-manifest.json';
+    if (!manifest || !original.formats.includes(source))
+      throw new HttpError(404,tr('找不到此发布的构建记录','Publication manifest not found'));
+    return origin.file(name);
+  };
+  publications.set(read,{publication,root,source});
+  return read;
+}
+
+/** Read only the manifest belonging to the selected STEP, including immutable assembly publications. */
+export async function modelRecord(root:string,source:string,bytes:Buffer,archive?:string,readPublished?:(relative:string)=>Promise<Buffer>,includeManifest=false):Promise<ModelRecord|undefined> {
   const folder = archive ?? path.posix.dirname(source);
   const files = /^builds\/[a-f0-9-]{36}$/.test(folder) ? ['studio-build-manifest.json']
     : /^parametric\/exports\/[a-zA-Z0-9_-]+$/.test(folder) ? ['blank.build.json','plate.build.json','cylinder.build.json'] : [];
+  let issue:ModelRecord['issue'];
+  const expected=files.length ? digest(bytes) : undefined;
+  const frozen = readPublished && publications.get(readPublished);
+  const local = async (relative:string, limit:number) => {
+    const file = await safePath(root,relative);
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size>limit) throw new InvalidDesignArchive();
+    return fs.readFile(file);
+  };
+  const readArchive = frozen?.publication.origin.file ?? readPublished ?? (name=>local(name,DESIGN_STORED_BYTES));
   for (const name of files) {
     try {
-      const file = await safePath(root,folder+'/'+name);
-      const stat = await fs.stat(file);
-      if (!stat.isFile() || stat.size>1024*1024) continue;
-      const record = JSON.parse(await fs.readFile(file,'utf8'));
-      if (record.source_sha256===digest(bytes) && record.native_tree?.version===1) return record.native_tree;
-    } catch { /* Legacy publications may have no matching build record. */ }
+      const relative = folder+'/'+name;
+      const index = readPublished ? await readPublished(relative) : await local(relative,DESIGN_INLINE_BYTES);
+      const {bytes:contents, data:record, opened} = await openDesignManifest(index,folder,readArchive,false,expected);
+      const design=parseDesignRecord(record.design_record);
+      const revision=typeof record.revision==='string' && /^[a-f0-9-]{36}$/.test(record.revision) ? record.revision : undefined;
+      const tree=record.native_tree?.version===1 ? record.native_tree : undefined;
+      const capture=['missing','too-large','unavailable','failed'].includes(record.design_status) ? record.design_status : undefined;
+      const result:ModelRecord = {tree,design,revision,capture,
+        issue:(record.design_record!==undefined && !design) || record.design_status==='invalid' ? 'invalid' : undefined};
+      if (includeManifest) {
+        result.manifest=contents;
+        result.manifestInfo={engine:record.engine,geometry_kind:record.geometry_kind,
+          design_status:record.design_status,hasCapture:record.design_capture!==undefined};
+      }
+      // Only the frozen source can distinguish pre-capture scripts with
+      // sliders from deliberate symbolic graphs that have no capture.
+      const unmarkedGrid=frozen && design && record.design_capture===undefined ? withholdDerivedGridRules(design) : undefined;
+      if (frozen && frozen.root===root && frozen.source===source && frozen.publication.release.archive===archive
+        && design && !result.issue && !capture && (record.design_capture || unmarkedGrid?.affected.size)) {
+        const verified = await frozenDesign(frozen.publication,{root,source,hash:expected!,manifest:index,opened});
+        if (verified?.unverifiedGridInputs && unmarkedGrid?.affected.size) {
+          result.design=unmarkedGrid.record;
+          result.withheldSurfaceGrid=true;
+        }
+        if (verified && record.design_capture) Object.assign(result,await observedDesign(frozen.publication,verified,{name,parsed:record,root}));
+      }
+      // Explicit symbolic graphs have no automatic capture. For recorded
+      // scripts a matching current shape alone cannot prove a branch invariant.
+      if (design && record.design_capture !== undefined && ((!currentCapture(record.design_capture,design) && !result.observedStock && !result.observedPrismStock)
+        || (design.parameters.length && result.observedControlAnalysis!==2))) {
+        result.legacyCapture = true;
+        delete result.observedAnalysis;
+        delete result.observedParameters;
+        delete result.observedExactSlopes;
+        delete result.observedPatterns;
+        delete result.observedStock;
+        delete result.observedPrismStock;
+        const names = design.parameters.map(p=>p.name);
+        if (names.length) result.design = {...design,nodes:design.nodes.map(node=>{
+          const {direct_parameters,parameter_scales,parameter_affines,parameter_combinations,...geometry} = node;
+          return {...geometry,parameter_refs:{},...(node.id===design.root ? {untraced_parameters:names} : {})};
+        })};
+      } else if (design && record.design_capture!==undefined && result.observedSurfaceGridAnalysis!==1) {
+        const withheld=withholdDerivedGridRules(design);
+        result.design=withheld.record;
+        if (withheld.affected.size) result.withheldSurfaceGrid=true;
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof StaleDesignArchive) { issue='stale'; continue; }
+      if (error instanceof InvalidDesignArchive) { issue='invalid'; continue; }
+      if (frozen && !(error instanceof SyntaxError) && !(error instanceof HttpError && error.status===404 && !frozen.publication.origin.hash(folder+'/'+name))) throw error;
+      if ((error as NodeJS.ErrnoException).code!=='ENOENT' && !(error instanceof HttpError && error.status===404)) issue='invalid';
+    }
   }
+  if (issue) return {issue};
+}
+
+export async function historyRecord(...args:Parameters<typeof modelRecord>) {
+  return (await modelRecord(...args))?.tree;
 }
 
 export function surfaceSpec(surface:any) {
@@ -130,92 +229,24 @@ export function surfaceSpec(surface:any) {
   return {kind:'surface',op,profiles};
 }
 
-// V5 Boolean tools are consumed. Shared operands and oblique axes stay geometry-only.
-export function catiaHistory(nodes:Node[]) {
-  const features = [], consumed = new Set<number>();
-  for (const node of nodes) {
-    if ('inputs' in node) {
-      for (const index of node.inputs) {
-        if (consumed.has(index)) return;
-        consumed.add(index);
-      }
-      features.push(node);
-      continue;
-    }
-    const round = node.op==='cylinder';
-    const axis = round ? node.axis : [0,0,1];
-    const normal = axis.findIndex(x=>x!==0);
-    if (normal<0 || axis.filter(x=>x!==0).length!==1) return;
-    const [a,b,c] = node.dims;
-    const height = round ? b : c;
-    features.push({kind:round?'round':'plate',label:node.label, normal,
-      offset:node.base[normal]-(axis[normal]<0?height:0),
-      cx:node.base[(normal+1)%3],cy:node.base[(normal+2)%3],
-      LENGTH:round?2*a:a,WIDTH:round?2*a:b,THICKNESS:height});
-  }
-  return {kind:'history',features};
+export async function nativeStatus() {
+  return {freecad:!!await freecad().catch(()=>undefined)};
 }
 
-async function catiaSpec(root:string, source:string, bytes:Buffer, archive:string|undefined, python:string|undefined, cwd:string, geometry=false) {
-  const plate = !geometry && await plateSpec(root,source,bytes,archive);
-  if (plate) return {...plate,kind:'plate'};
-  if (!python || !path.isAbsolute(python)) return;
-  await fs.writeFile(path.join(cwd,'input.step'),bytes);
-  await run(python,['-I',path.join(resources,'catia_spec.py'),...(geometry?['--geometry']:[])],{cwd,windowsHide:true,timeout:60000});
-  const spec = JSON.parse(await fs.readFile(path.join(cwd,'spec.json'),'utf8'));
-  if (!geometry && spec?.kind==='geometry') {
-    const tree = await historyRecord(root,source,bytes,archive);
-    const nodes = validateTree(tree);
-    return nodes ? catiaHistory(nodes) ?? spec : surfaceSpec(tree?.surface) ?? spec;
-  }
-  return spec;
-}
-
-export async function nativeStatus(root:string, source:string, archive?:string, python?:string) {
-  const [cmd,active] = await Promise.all([freecad().catch(()=>undefined),activeCatia().catch(()=>false)]);
-  const status = {freecad:!!cmd,catia:false};
-  if (!active) return status;
-  const file = await safePath(root,source);
-  if ((await fs.stat(file)).size > 128*1024*1024) return status;
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'coserve-probe-'));
-  try {
-    const spec = await catiaSpec(root,source,await fs.readFile(file),archive,python,cwd).catch(error => {
-      console.warn('CATIA availability check failed:', error.message);
-      return undefined;
-    });
-    return spec ? {...status,catia:true,catiaKind:spec.kind} : status;
-  } finally { await fs.rm(cwd,{recursive:true,force:true}); }
-}
-
-export async function nativeExport(root:string, source:string, format:'FCStd'|'CATPart', archive?:string, python?:string, expectedKind?:string) {
+export async function nativeExport(root:string, source:string, format:'FCStd', archive?:string, readPublished?:Reader) {
   const file = await safePath(root,source);
   if ((await fs.stat(file)).size > 128*1024*1024) throw new HttpError(413,tr('STEP 文件超过 128 MB', 'STEP file exceeds 128 MB'));
   const bytes = await fs.readFile(file);
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(),'coserve-native-'));
   const options = {cwd, windowsHide:true, timeout:120000, maxBuffer:4*1024*1024};
   try {
-    if (format==='FCStd') {
-      const exe = await freecad().catch(()=>undefined);
-      if (!exe) throw new HttpError(409,tr('未找到本机 FreeCADCmd', 'FreeCADCmd was not found on this computer'));
-      await fs.writeFile(path.join(cwd,'input.step'),bytes);
-      const nodes = validateTree(await historyRecord(root,source,bytes,archive));
-      if (nodes) await fs.writeFile(path.join(cwd,'tree.json'),JSON.stringify(nodes));
-      await run(exe,[path.join(resources,'freecad_tree.py')],options);
-      if (await fs.stat(path.join(cwd,'unsupported')).catch(()=>null)) throw new HttpError(422,tr('无法等效重建此模型。支持带构建记录的长方体、圆柱和布尔运算，以及板件、圆盘、轴向通孔和三圆截面放样，请改用 STEP。', 'This model cannot be rebuilt equivalently. Supported: boxes, cylinders and Boolean operations with a build record, plus plates, discs, axial through holes and three-section lofts. Use STEP instead.'));
-    } else {
-      if (!await activeCatia().catch(()=>false)) throw new HttpError(409,tr('CATIA 不可用', 'CATIA is not available'));
-      const plate = await catiaSpec(root,source,bytes,archive,python,cwd,expectedKind==='geometry');
-      if (!plate) throw new HttpError(422,tr('请选择包含有效实体或曲面的 STEP 模型', 'Choose a STEP model that contains a valid solid or surface'));
-      if ((expectedKind || plate.kind==='geometry') && expectedKind!==plate.kind)
-        throw new HttpError(409,tr('可用的 CATIA 导出类型已变化，请重新打开导出菜单', 'The available CATIA export type has changed; reopen the export menu'));
-      const partName = path.parse(source).name.replace(/[^\p{L}\p{N}_ -]/gu, '_').slice(0,80);
-      await fs.writeFile(path.join(cwd,'plate.json'),JSON.stringify({...plate,partName}));
-      await run(powershell,[...catia,'-ExportPlate'],options);
-      if (['geometry','history','surface'].includes(plate.kind)) {
-        await run(python!,['-I',path.join(resources,'catia_spec.py'),'--verify',...(plate.kind==='history'?['--history']:[])],options)
-          .catch(()=>{ throw new HttpError(422,tr('CATIA 回读未通过几何校验，请导出原始 STEP', 'CATIA readback failed the geometry check; export the original STEP')); });
-      }
-    }
+    const exe = await freecad().catch(()=>undefined);
+    if (!exe) throw new HttpError(409,tr('未找到本机 FreeCADCmd', 'FreeCADCmd was not found on this computer'));
+    await fs.writeFile(path.join(cwd,'input.step'),bytes);
+    const nodes = validateTree(await historyRecord(root,source,bytes,archive,readPublished));
+    if (nodes) await fs.writeFile(path.join(cwd,'tree.json'),JSON.stringify(nodes));
+    await run(exe,[path.join(resources,'freecad_tree.py')],options);
+    if (await fs.stat(path.join(cwd,'unsupported')).catch(()=>null)) throw new HttpError(422,tr('无法等效重建此模型。支持带构建记录的长方体、圆柱和布尔运算，以及板件、圆盘、轴向通孔和三圆截面放样，请改用 STEP。', 'This model cannot be rebuilt equivalently. Supported: boxes, cylinders and Boolean operations with a build record, plus plates, discs, axial through holes and three-section lofts. Use STEP instead.'));
     const output = await fs.readFile(path.join(cwd,'model.'+format));
     if (!output.length) throw Error('empty output');
     return output;

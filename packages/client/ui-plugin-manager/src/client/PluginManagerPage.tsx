@@ -14,7 +14,7 @@ import type { PluginInstallFailureKind, Registry } from '@deepseek-ai/dsh-api-re
 import {
   Button, IconCheckCircleFillRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineMedium,
   IconChevronRightOutlineRegular, IconCloseOutlineMedium,
-  IconDownloadOutlineRegular, IconInfoOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
+  IconDownloadOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, IconTrashOutlineRegular,
   IconWarningOutlineRegular, Input, Menu, MenuItemButton, Modal, pointerModality,
   PluginArtworkDefault, PluginArtworkLoop, PluginArtworkSearch, PluginArtworkSubagent, PluginArtworkTerminal,
   SegmentedTabs, StateDot, Switch, Tag, TerminalBlock, Toast, Tooltip, useDismissOnOutsidePointer,
@@ -23,7 +23,7 @@ import {
 import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import { EXTENSION_BUNDLES, HIDDEN_BUNDLES, MORE_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import type { createNavigationStore } from './navigation-store.ts'
-import type { PluginHeaderLayoutFace } from './header-scroll.ts'
+import { revealPluginHeader } from './header-scroll.ts'
 import { rowConfigKey, type OfficialItem } from './config-ledger.ts'
 import { INSTALL_GIT_EXAMPLE, INSTALL_PATH_EXAMPLE, type PluginManagerLocaleKey } from './locales.ts'
 import {
@@ -44,10 +44,10 @@ export type PluginManagerPageProps =
   & PropsLocale<'pluginManager'>
   & PropsRenderSlots<
     | 'plugins.item' | 'plugins.bundle.config' | 'plugins.row.config' | 'plugins.bundle.activation'
-    | 'plugins.add.actions' | 'plugins.tab'
+    | 'plugins.add.primary' | 'plugins.add.actions' | 'plugins.tab'
     | 'plugins.detail.actions' | 'plugins.detail.badge' | 'plugins.detail.section'
   >
-  & InjectFace<PluginManagerFace & PluginHeaderLayoutFace>
+  & InjectFace<PluginManagerFace>
   & PropsStore<ReturnType<typeof createNavigationStore>>
 
 /** The page's slot renderer, narrowed to the configuration slots. */
@@ -67,12 +67,14 @@ function AddPluginMenu({ t, disabled, openInstall, renderSlot }: {
   const onDismiss = (): void => { setOpen(false) }
   return (
     <span className={css.addGroup} role="group" aria-label={t('addPlugin')}>
-      <Tooltip label={t('addPlugin')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={disabled}>
-        <Button variant="primary" size="sm" className={css.addPrimary} icon={<IconPlusOutlineRegular size={13} />}
-          aria-label={t('addPlugin')} disabled={disabled} onClick={() => { onDismiss(); openInstall() }}>
-          <span className={css.toolbarLabel}>{t('addPlugin')}</span>
-        </Button>
-      </Tooltip>
+      {renderSlot('plugins.add.primary', { onDismiss, disabled, buttonClass: css.addPrimary, labelClass: css.toolbarLabel }, { fallback: (
+        <Tooltip label={t('addPlugin')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={disabled}>
+          <Button variant="primary" size="sm" className={css.addPrimary} icon={<IconPlusOutlineRegular size={13} />}
+            aria-label={t('addPlugin')} disabled={disabled} onClick={() => { onDismiss(); openInstall() }}>
+            <span className={css.toolbarLabel}>{t('addPlugin')}</span>
+          </Button>
+        </Tooltip>
+      ) })}
       <Menu open={open} onClose={onDismiss} align="end" portal autoFocus listClassName={css.addMenu}
         anchor={(
           <Button variant="primary" size="sm" className={css.addMore}
@@ -193,8 +195,8 @@ interface RowConfigure {
 /** Rows beyond this count get a filter box above the list. */
 const ROW_FILTER_THRESHOLD = 10
 
-/** The size the 36-viewBox plugin artwork renders at inside a card's 48px frame. */
-const CARD_ARTWORK_SIZE = 36
+/** Artwork inside the settings card's 36px frame. */
+const CARD_ARTWORK_SIZE = 28
 
 /** The size the artwork renders at inside a row's 40px frame. */
 const ROW_ARTWORK_SIZE = 30
@@ -447,6 +449,7 @@ function CardHead({ title, t, onOpen, icon, tags, description, end }: {
         {description === undefined ? null : <span className={css.cardDesc} id={descriptionId}>{description}</span>}
       </div>
       {end === undefined ? null : <div className={css.cardEnd}>{end}</div>}
+      <IconChevronRightOutlineRegular className={css.cardArrow} size={14} aria-hidden="true" />
     </div>
   )
 }
@@ -484,25 +487,27 @@ function ListSkeleton({ label }: { readonly label: string }): ReactNode {
   )
 }
 
-/** The top every page shares: the crumb that leads back, then the icon with the page's actions at its right. */
-function DetailTop({ crumbLabel, crumbText, onBack, icon, actions }: {
+/** The back link and identity card shared by bundle, row and built-in settings. */
+function DetailTop({ crumbLabel, crumbText, onBack, icon, actions, children }: {
   readonly crumbLabel: string
   readonly crumbText: string
   readonly onBack: () => void
   readonly icon: ReactNode
   readonly actions?: ReactNode
+  readonly children: ReactNode
 }): ReactNode {
   return (
-    <div className={css.detailTop} data-window-drag>
+    <header className={css.detailTop} ref={revealPluginHeader}>
       <button type="button" className={css.crumb} aria-label={crumbLabel} onClick={onBack}>
-        <IconChevronDownOutlineRegular className={css.crumbIcon} aria-hidden="true" />
+        <IconChevronLeftOutlineMedium size={16} aria-hidden="true" />
         <span>{crumbText}</span>
       </button>
       <div className={css.detailHead}>
         <span className={css.cardIcon} aria-hidden="true">{icon}</span>
+        <div className={css.detailMain}>{children}</div>
         {actions}
       </div>
-    </div>
+    </header>
   )
 }
 
@@ -628,14 +633,13 @@ function ItemDetail({ item, t, onBack, renderSlot, form }: {
         onBack={onBack}
         icon={itemArtwork(item.id)}
         actions={<div className={css.detailActions}>{renderSlot('plugins.detail.actions', { subject })}</div>}
-      />
-      <div className={css.detailMain}>
+      >
         <div className={css.titleRow}>
           <h3 className={css.detailTitle}>{item.label}</h3>
           {renderSlot('plugins.detail.badge', { subject })}
         </div>
         <p className={css.detailDesc}>{renderSlot('plugins.item', { view: 'summary' }, { only: item.id })}</p>
-      </div>
+      </DetailTop>
       <div className={css.detailSections}>
         <section className={css.detailSection} data-plugin-config>
           {renderSlot('plugins.item', { view: 'page', form }, { only: item.id })}
@@ -671,8 +675,7 @@ function RowDetail({ pkg, row, t, resolveText, onBack, renderSlot, form }: {
         onBack={onBack}
         icon={<PackageArtwork key={row.meta?.icon} src={row.meta?.icon} row size={CARD_ARTWORK_SIZE} />}
         actions={<div className={css.detailActions}>{renderSlot('plugins.detail.actions', { subject })}</div>}
-      />
-      <div className={css.detailMain}>
+      >
         <div className={css.titleRow}>
           <h3 className={css.detailTitle}>{rowTitle}</h3>
           {renderSlot('plugins.detail.badge', { subject })}
@@ -680,7 +683,7 @@ function RowDetail({ pkg, row, t, resolveText, onBack, renderSlot, form }: {
         {rowTitle === row.rowId || row.rowId.includes('deepseek') ? null : <p className={css.detailName}><code>{row.rowId}</code></p>}
         {row.moduleName.startsWith('@deepseek-ai/') ? null : <p className={css.detailName}><code>{row.moduleName}</code></p>}
         <p className={css.detailDesc}>{description ?? renderSlot('plugins.row.config', { view: 'summary' }, { entryKey: key })}</p>
-      </div>
+      </DetailTop>
       <MetadataError error={row.meta?.error} t={t} />
       <RuntimeError error={row.diagnostic} t={t} />
       <div className={css.detailSections} data-plugin-config>
@@ -773,8 +776,7 @@ function PackageDetail({
             <EnableSwitch pkg={pkg} title={title} t={t} busy={busy} onSetEnabled={onSetEnabled} />
           </div>
         )}
-      />
-      <div className={css.detailMain}>
+      >
         <div className={css.titleRow}>
           <h3 className={css.detailTitle}>{title}</h3>
           {pkg.version === undefined ? null : <Tag className={css.versionTag} tone="neutral">{t('versionTag', { version: pkg.version })}</Tag>}
@@ -786,12 +788,11 @@ function PackageDetail({
         </div>
         {pkg.name.startsWith('@deepseek-ai/') ? null : <p className={css.detailName}><code data-plugin-name>{pkg.name}</code></p>}
         {description === undefined ? null : <p className={css.detailDesc}>{description}</p>}
-      </div>
+      </DetailTop>
       <MetadataError error={pkg.meta?.error} t={t} />
       {pkg.error === undefined ? null : <p className={css.reason} role="status">{t('reasonLabel')}: {managementText(pkg.error, t)}</p>}
       {pkg.readOnlyReason === undefined ? null : <p className={css.reason} role="status">{managementText({ code: pkg.readOnlyReason }, t)}</p>}
       <div className={css.detailSections}>
-        {detail}
         {configured
           ? (
             <section className={css.detailSection} data-plugin-config>
@@ -799,6 +800,7 @@ function PackageDetail({
             </section>
           )
           : null}
+        {detail}
         {pkg.availability === 'missing' ? null : (<RowsSection
           rows={pkg.rows}
           t={t}
@@ -1555,7 +1557,6 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
   useEffect(() => { if (tab !== selectedTab) setTab(tab) }, [tab, selectedTab, setTab])
   const tabsId = useId()
   const [activation, setActivation] = useState<string | null>(null)
-  const [headerRef] = useState(props.createHeaderRef)
   useEffect(() => { ensure() }, [ensure])
   // Installation highlights visible cards without changing the user's current page.
   const { highlight, clearHighlight } = { highlight: state.highlight, clearHighlight: props.clearHighlight }
@@ -1657,7 +1658,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
   return (
     <section className={css.page} data-plugin-panel aria-busy={state.status === 'loading' || refreshing}>
       {showsMoreList ? (
-        <header className={css.moreHead} data-window-drag>
+        <header className={css.moreHead} ref={revealPluginHeader}>
           <Button size="sm" className={css.moreBack} aria-label={t('backToList')} onClick={() => { setView({ kind: 'list' }) }}>
             <IconChevronLeftOutlineMedium size={20} aria-hidden="true" />
           </Button>
@@ -1667,24 +1668,13 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
       <div className={css.pageBody} data-plugin-body>
         {showsMainList
           ? (
-            <div
-              className={`${css.pageBar}${tabs.length > 0 ? ` ${css.pageBarWithTabs}` : ''}`}
-              data-plugin-bar
-              ref={headerRef}
-            >
-              <header className={css.pageHead} data-window-drag>
+            <div data-plugin-bar ref={revealPluginHeader}>
+              <header className={css.pageHead}>
                 <div className={css.pageHeading}>
-                  <h1 className={css.pageTitle} data-plugin-header-part="title">{t('title')}</h1>
-                  <div className={css.pageIntro} data-plugin-header-part="intro">
-                    <span>{t('intro')}</span>
-                    <Tooltip label={t('infoDescription')} side="bottom" delayMs={300} maxWidth={300} portal openOnClick>
-                      <Button variant="ghost" size="sm" className={css.infoButton} aria-label={t('infoLabel')}>
-                        <IconInfoOutlineRegular size={11} aria-hidden="true" />
-                      </Button>
-                    </Tooltip>
-                  </div>
+                  <h1 className={css.pageTitle}>{t('title')}</h1>
+                  <p className={css.pageIntro}>{t('intro')}</p>
                 </div>
-                <div className={css.toolbar} data-plugin-toolbar data-plugin-header-part="toolbar" hidden={!onInstalled}>
+                <div className={css.toolbar} data-plugin-toolbar hidden={!onInstalled}>
                   {updates === undefined ? null : <span className={css.updatesNote} data-tone={updates.tone}>{updates.text}</span>}
                   <Tooltip label={t('refresh')} delayMs={500} focusDelayMs={500} side="bottom" portal disabled={!loaded || refreshing}>
                     <Button variant="outline" size="sm" className={css.addButton} aria-label={t('refresh')} aria-busy={refreshing}
@@ -1706,7 +1696,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
                 </div>
                 {tabs.length > 0
                   ? (
-                    <div className={css.pageTabs} data-plugin-header-part="tabs">
+                    <div className={css.pageTabs}>
                       <SegmentedTabs
                         size="sm"
                         className={css.pageTabList}

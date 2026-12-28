@@ -148,6 +148,9 @@ export interface DisplayFailure {
  * @returns Sanitized message and optional stable provider code.
  */
 export function displayFailure(failure: unknown, provider?: string): DisplayFailure {
+  if (failure !== null && typeof failure === 'object' && 'code' in failure && failure.code === 'EMPTY_RESPONSE') {
+    return { code: failure.code, message: '' }
+  }
   if (provider === 'venus' || provider?.startsWith('venus-')) {
     return { code: 'VENUS_NETWORK', message: '' }
   }

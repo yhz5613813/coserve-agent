@@ -47,7 +47,9 @@ kind: "package-reference"
 - name: '@deepseek-ai/dsh-llm-retry'
 ```
 
-省略 `retryPolicy` 时使用 normal mode：对 `EMPTY_RESPONSE`、`RATE_LIMIT`、`SERVER`、`TIMEOUT` 与 `TRANSPORT` 最多重试五次，退避从 500 毫秒到 10 秒、带 10% 抖动。normal mode 可以更改其有界预算、合格 code 与退避；always mode 先询问下游恢复，然后无尝试上限地重试每个模型请求失败，只在成功、取消或插件释放时停止。
+省略 `retryPolicy` 时使用 normal 模式，对 `TOOL_CALL_FORMAT`、`EMPTY_RESPONSE`、`RATE_LIMIT`、`SERVER`、`TIMEOUT` 与 `TRANSPORT` 设置五次重试预算，指数退避从 500 毫秒到 10 秒，带 10% 抖动。normal 模式可以更改重试预算、适用错误码与退避。always 模式先询问下游能否恢复，自身不限制重试次数。两种模式下，[智能体循环](../../core/agent-loop/README.zh.md#understand-the-implementation)都只把每步的第一次空回复交给恢复机制。
+
+适配器将明确的 Qwen4 和 Glimmer 工具解析错误标为 `TOOL_CALL_FORMAT`。识别出 Qwen4 或 Muse Glimmer 模型时，也会拦截已完成但参数无效的调用，以及工具可用时出现在正文开头的未解析调用标记。断流、取消和长度上限沿用各自的处理方式。默认策略允许当前步骤最多重新生成三次，依次提示参数边界、单次调用和转义与闭合检查，受提供商重试预算限制。循环将格式提示写入运行时上下文，保留已完成的工具结果，丢弃失败尝试中的全部调用。下一步刷新上下文时清除提示。
 
 ### 你可以观察到什么
 

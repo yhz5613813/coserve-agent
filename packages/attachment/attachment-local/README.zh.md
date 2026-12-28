@@ -67,6 +67,8 @@ kind: "package-reference"
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
+`cropImage` 先校验已存图片的摘要和元数据，再提取一个区域。它拒绝动画对象，也不会读取通用文件存储区。裁剪与其他图片处理任务共用压缩队列，裁剪结果经过图片准入校验和规范化，不会放大。
+
 <details>
 <summary>实现细节——点击展开</summary>
 

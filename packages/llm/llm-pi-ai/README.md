@@ -122,6 +122,10 @@ The plugin answers "which models can this provider serve?" for a route a configu
 
 ### Failures and recovery
 
+A pi-ai `done` event with `stop` and no content blocks produces `EMPTY_RESPONSE` by default. The agent loop sets `preserveEmptyStop` to receive the original stop. Context overflow and stream errors still take precedence.
+
+The adapter maps explicit Qwen4 and Glimmer tool parser failures to `TOOL_CALL_FORMAT`. For recognized Qwen4 and Muse Glimmer models it also rejects invalid completed argument objects and leading unparsed call markup when tools are available. Transport failures, cancellation and length limits retain their own handling. The default policy allows up to three regenerations with progressively more specific syntax checks in the same step within the provider retry budget. The loop records a format hint in runtime context, retains completed tool results and discards every call from the failed attempt. The next step refreshes the context and clears the hint.
+
 A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
 
 `openai-completions` connection failures retain the original fetch error and its cause chain in the session failure message, so DNS, TLS, and socket failures remain visible beneath the SDK's generic `Connection error.` message.

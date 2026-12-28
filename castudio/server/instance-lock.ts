@@ -4,7 +4,7 @@ import path from 'node:path';
 
 /** `<STUDIO_DATA_DIR>/castudio.lock`: the CAStudio process that owns the data directory. */
 export type LockRecord = { pid: number; parentPid: number; instance: string | null; startedAt: string };
-/** Another live CAStudio (with a live parent) owns the data directory; index.ts exits with code 75. */
+/** Another live CAStudio owns the data directory; index.ts exits with code 75. */
 export class LockHeld extends Error {}
 
 export const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; } };
@@ -34,10 +34,27 @@ const parse = (text: string): LockRecord | null => { try { const value = JSON.pa
 const read = (file: string) => fs.readFile(file, 'utf8').then(parse, error => { if (error.code === 'ENOENT') return null; throw error; });
 const delay = (ms: number) => new Promise(ok => setTimeout(ok, ms));
 async function gone(pid: number, ms: number) { for (const end = Date.now() + ms; Date.now() < end; await delay(100)) if (!alive(pid)) return true; return !alive(pid); }
-/** Stops an orphaned holder and its process tree; throws when it is still running after about 10 s. */
-async function terminate(pid: number) {
+async function checkNativeReaders(dataDir:string,pid:number) {
+  const entries=await fs.readdir(path.join(dataDir,'native-plugins')).catch(error=>{
+    if (error.code==='ENOENT') return [];
+    throw error;
+  });
+  const reader=new RegExp(`^\\.running-[a-z][a-z0-9-]{0,63}\\.${pid}\\.`);
+  if (entries.some(name=>reader.test(name)))
+    throw new LockHeld(`CAStudio 进程 ${pid} 仍在使用原生插件，请等待操作结束后重试。`);
+}
+/** Stops an idle orphaned holder and its process tree; throws while native work is still running. */
+async function terminate(dataDir:string,pid: number) {
+  await checkNativeReaders(dataDir,pid);
+  console.error(`CAStudio: stopping orphaned instance ${pid} whose parent has exited`);
   if (process.platform === 'win32') spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  else { try { process.kill(pid, 'SIGTERM'); } catch { /* ESRCH: it exited already */ } if (!await gone(pid, 3000)) { try { process.kill(pid, 'SIGKILL'); } catch { /* ESRCH: it exited meanwhile */ } } }
+  else {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* ESRCH: it exited already */ }
+    if (!await gone(pid, 3000)) {
+      await checkNativeReaders(dataDir,pid);
+      try { process.kill(pid, 'SIGKILL'); } catch { /* ESRCH: it exited meanwhile */ }
+    }
+  }
   if (!await gone(pid, 10000)) throw new LockHeld(`无法结束遗留的 CAStudio 进程 ${pid}`);
 }
 
@@ -54,7 +71,7 @@ export async function acquireLock(dataDir: string, instance: string | null): Pro
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 4) throw error; }
     const existing = await read(file), decision = lockDecision(existing, holderAlive, alive);
     if (decision === 'exit') throw new LockHeld(`数据目录 ${dataDir} 正由另一个 CAStudio 进程 ${existing!.pid}（实例 ${existing!.instance ?? '未知'}）使用`);
-    if (decision === 'kill') { console.error(`CAStudio: stopping orphaned instance ${existing!.pid} whose parent ${existing!.parentPid} has exited`); await terminate(existing!.pid); }
+    if (decision === 'kill') await terminate(dataDir,existing!.pid);
     // Remove only the record that was judged; a concurrent starter may have replaced it meanwhile.
     if ((await read(file))?.pid === existing?.pid) await fs.rm(file, { force: true });
   }

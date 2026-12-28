@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { Store, inside, jsonWrite } from '../server/storage.js';
 import { History } from '../server/history.js';
 import { Builds } from '../server/builds.js';
@@ -78,6 +79,285 @@ test('local edits build only the verified input and reject stale, shared and out
     assert.equal(await fs.readFile(path.join(f.workspace,'plate.py'),'utf8'), source);
   } finally { await f.cleanup(); }
 });
+test('shared parameter edits require the exact published feature lines and change only the pinned candidate', async () => {
+  const f = await fixture(), { app, builds } = await createApp(f.root), server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${f.id}`;
+  const post = (body: object) => fetch(url + '/builds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const source = 'body.py', file = path.join(f.workspace, source);
+    const saved = ['from pathlib import Path', '# ---- params: Dimensions ----', 'pitch = 4.0 # ui: slider(2, 10)', 'wall = 2',
+      '# ---- feature: rib ----', 'left = pitch + pitch', '# ---- feature: wall ----', 'width = wall # pitch',
+      '# ---- feature: rib ----', 'right = pitch * 3', '# ---- feature: end ----', 'end = pitch + width',
+      'Path("dims.txt").write_text(str((left, width, right, end)))'].join('\r\n');
+    await fs.writeFile(file, saved);
+    const { id } = await f.history.publish(f.id, { requestId: 'body', primarySource: source, sources: [source], archive: 'builds/body' },
+      new Map([['body.step', Buffer.from('step')]]), null);
+    const view = await (await fetch(url + '/publications/' + id + '/features')).json();
+    const [pitch, wall] = view.parameterLinks;
+    assert.equal(view.primarySource, source);
+    assert.deepEqual(pitch.affectedLines, [5, 9, 11]);
+    assert.equal(wall.affectedLines, undefined);
+    const edit = { revision: view.revision, name: pitch.name, from: pitch.value, to: 6.5, line: 9, affectedLines: [...pitch.affectedLines].reverse() };
+    const body = { source, partId: (await f.store.project(f.id)).partId, baseRevision: id,
+      expectedSourceHash: createHash('sha256').update(saved).digest('hex'), parameterEdit: edit };
+    for (const affectedLines of [null, '5,9,11', [], [9], [5, '9', 11]])
+      assert.equal((await post({ ...body, parameterEdit: { ...edit, affectedLines } })).status, 400);
+    for (const extra of [{ affectedLines: undefined }, { affectedLines: [5, 9] }, { affectedLines: [5, 9, 9, 11] },
+      { affectedLines: [5, 7, 9, 11] }, { affectedLines: [5, 7, 9] }, { line: 7 }, { from: 3 }, { revision: 'old' }])
+      assert.equal((await post({ ...body, parameterEdit: { ...edit, ...extra } })).status, 409);
+    assert.equal((await post({ ...body, parameterEdit: { ...edit, to: 11 } })).status, 400);
+    assert.equal((await post({ ...body, candidate: saved })).status, 400);
+    const changed = saved.replace('width = wall', 'width = pitch');
+    await fs.writeFile(file, changed);
+    assert.equal((await post(body)).status, 412);
+    assert.equal((await post({ ...body, expectedSourceHash: createHash('sha256').update(changed).digest('hex') })).status, 409);
+    assert.deepEqual(await builds.list(f.id), []);
+    await fs.writeFile(file, saved);
+    const response = await post(body);
+    assert.equal(response.status, 202);
+    const run = await finish(builds, f.id, (await response.json()).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal(run.candidateHash, createHash('sha256').update(saved.replace('4.0', '6.5')).digest('hex'));
+    assert.equal((await builds.file(f.id, run.id, 'dims.txt')).toString(), '(13.0, 2, 19.5, 8.5)');
+    assert.equal(await fs.readFile(file, 'utf8'), saved);
+  } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await f.cleanup(); }
+});
+test('a direct keyword value stays editable despite other keyword labels, attributes and a parser warning', async () => {
+  const f = await fixture();
+  try {
+    const source = ['from pathlib import Path', 'from types import SimpleNamespace', 'from typing import TYPE_CHECKING',
+      'if TYPE_CHECKING: from OCP.gp import gp_Pnt', 'caption = "section\\q"',
+      '# ---- params: stock ----', 'radius = 4.0', '# ---- feature: boss ----', 'boss = SimpleNamespace(radius=radius)',
+      '# ---- feature: blend ----', 'blend = SimpleNamespace(radius = 2.0)',
+      'Path("dims.txt").write_text(str((boss.radius, blend.radius)))'].join('\n');
+    await fs.writeFile(path.join(f.workspace, 'body.py'), source);
+    const { id } = await f.history.publish(f.id, { requestId: 'body', primarySource: 'body.py', sources: ['body.py'], archive: 'builds/body' },
+      new Map([['body.step', Buffer.from('step')]]), null);
+    const parameterEdit = { revision: id, line: 8, name: 'radius', from: 4, to: 6.5 };
+    const started = await f.builds.start(f.id, 'body.py', source, undefined, undefined, undefined, { baseRevision: id, parameterEdit });
+    const run = await finish(f.builds, f.id, started.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal((await f.builds.file(f.id, run.id, 'dims.txt')).toString(), '(6.5, 2.0)');
+  } finally { await f.cleanup(); }
+});
+test('parameter shortcuts reject untracked uses, ambiguous bindings and unsupported imports before executing user code', async t => {
+  for (const [reason, change, shared = true] of [
+    ['SCOPE', 'offset = pitch / 2'],
+    ['SCOPE', 'text = f"{pitch}"', false],
+    ['SCOPE', 'before = globals()["pitch"]'],
+    ['SCOPE', 'pass\n# ---- output ----\nextra = pitch'],
+    ['BINDING', 'pitch = 8.0'],
+    ['BINDING', 'pitch = 2 + 2'],
+    ['BINDING', 'pitch += 2', false],
+    ['BINDING', 'pass\npitch = 7.0'],
+    ['BINDING', 'from math import pi as pitch'],
+    ['IMPORT', 'import other_model'],
+    // An unclosed expression before the feature headings also invalidates their line mapping.
+    ['MISSING_LINES', 'broken = ('],
+    ['UNVERIFIED', 'pass\nbroken = ('],
+  ] as const) await t.test(change, async () => {
+    const f = await fixture();
+    try {
+      const [before, ...after] = change.split('\n');
+      const saved = ['# ---- params: stock ----', 'pitch = 4.0', before, '# ---- feature: base ----', 'width = pitch',
+        '# ---- feature: rib ----', shared ? 'spacing = pitch' : 'spacing = width', ...after, 'raise RuntimeError("must not execute")'].join('\n');
+      await fs.writeFile(path.join(f.workspace, 'body.py'), saved);
+      const { id } = await f.history.publish(f.id, { requestId: 'body', primarySource: 'body.py', sources: ['body.py'], archive: 'builds/body' },
+        new Map([['body.step', Buffer.from('step')]]), null);
+      const parameterEdit = { revision: id, line: 4, name: 'pitch', from: 4, to: 6, ...(shared && { affectedLines: [4, 6] }) };
+      await assert.rejects(f.builds.start(f.id, 'body.py', saved, undefined, undefined, undefined, { baseRevision: id, parameterEdit }),
+        reason === 'MISSING_LINES' ? { status: 409, message: /affectedLines/ } : { status: 422, code: 'PARAMETER_EDIT_' + reason });
+      assert.deepEqual(await f.builds.list(f.id), []);
+    } finally { await f.cleanup(); }
+  });
+});
+test('parameter edits reject fractional counts, sidecar shadows and extra Python sources while a full candidate remains available', async () => {
+  const f = await fixture(), { app, builds } = await createApp(f.root), server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${f.id}`;
+  const post = (body: object) => fetch(url + '/builds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const source = 'rack.py', saved = ['from pathlib import Path', '# ---- params: stock ----', 'count = 4',
+      '# ---- feature: teeth ----', 'teeth = count', '# ---- feature: slots ----', 'slots = count + 1',
+      'Path("counts.txt").write_text(str((teeth, slots)))'].join('\n');
+    await fs.writeFile(path.join(f.workspace, source), saved);
+    const spec = { requestId: 'rack', primarySource: source, sources: [source], archive: 'builds/rack' };
+    const outputs = new Map([['rack.step', Buffer.from('step')]]);
+    const { id } = await f.history.publish(f.id, spec, outputs, null);
+    const parameterEdit = { revision: id, line: 4, name: 'count', from: 4, to: 6, affectedLines: [4, 6] };
+    const body = { source, expectedSource: saved, baseRevision: id, parameterEdit };
+    const fractional = await post({ ...body, parameterEdit: { ...parameterEdit, to: 5.5 } });
+    assert.equal(fractional.status, 422);
+    const failure = await fractional.json();
+    assert.equal(failure.code, 'PARAMETER_EDIT_INTEGER');
+    assert.match(failure.next, /cad_part source.*expectedSourceHash.*candidate/);
+    const accepted = await post(body);
+    assert.equal(accepted.status, 202);
+    const run = await finish(builds, f.id, (await accepted.json()).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal((await builds.file(f.id, run.id, 'counts.txt')).toString(), '(6, 7)');
+    await fs.writeFile(path.join(f.workspace, 'helper.py'), 'count = 9');
+    const late = await post(body);
+    assert.equal(late.status, 202);
+    const rejected = await finish(builds, f.id, (await late.json()).id);
+    assert.equal(rejected.state, 'failed');
+    assert.match(rejected.error!, /PARAMETER_EDIT_MULTIPLE_SOURCES/);
+    await jsonWrite(path.join(f.workspace, 'rack.parameters.json'), { version: 1, title: 'Rack', constraints: [],
+      parameters: [{ name: 'count', label: 'Teeth', type: 'integer', unit: 'unitless', value: 4, min: 1, max: 20 }] });
+    const { hash } = await (await fetch(url + '/parameters?source=rack.py')).json();
+    const shadow = await post({ ...body, expectedParameters: hash });
+    assert.equal(shadow.status, 422);
+    assert.equal((await shadow.json()).code, 'PARAMETER_EDIT_SIDECAR');
+    const revision = await f.history.publish(f.id, { ...spec, requestId: 'multi', sources: [source, 'helper.py', 'rack.parameters.json'] }, outputs, id);
+    const current = { source, expectedSource: saved, baseRevision: revision.id, expectedParameters: hash };
+    const multi = await post({ ...current, parameterEdit: { ...parameterEdit, revision: revision.id } });
+    assert.equal(multi.status, 422);
+    assert.equal((await multi.json()).code, 'PARAMETER_EDIT_MULTIPLE_SOURCES');
+    const full = await post({ ...current, candidate: saved.replace('count = 4', 'from helper import count') });
+    assert.equal(full.status, 202);
+    const replacement = await finish(builds, f.id, (await full.json()).id);
+    assert.equal(replacement.state, 'succeeded', replacement.log);
+    assert.equal((await builds.file(f.id, replacement.id, 'counts.txt')).toString(), '(9, 10)');
+  } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await f.cleanup(); }
+});
+test('saved builds pin the exact HTTP bytes, publish the original entry and reject stale replacements', async () => {
+  const f = await fixture(), { app, builds } = await createApp(f.root), server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${f.id}`;
+  const post = (body: object) => fetch(url + '/builds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const source = 'design.py', file = path.join(f.workspace, source);
+    const saved = '\uFEFFfrom pathlib import Path\r\nR = 25.5  # 凸台  \r\nPath("out.step").write_text(f"#1=MANIFOLD_SOLID_BREP({R})")\r\n\r\n';
+    await fs.writeFile(file, saved);
+    const bytes = Buffer.from(await (await fetch(url + '/file?path=' + source)).arrayBuffer());
+    assert.deepEqual(bytes, Buffer.from(saved));
+    const expectedSourceHash = createHash('sha256').update(bytes).digest('hex');
+    const partId = (await f.store.project(f.id)).partId;
+    const body = { source, partId, baseRevision: null, expectedSourceHash, expectedParameters: null };
+    for (const extra of [{ expectedSourceHash: 'bad' }, { expectedSource: saved }, { expectedSource: null, candidate: 'new' },
+      { partId: undefined }, { baseRevision: undefined }, { expectedSourceHash: undefined }])
+      assert.equal((await post({ ...body, ...extra })).status, 400);
+    for (const extra of [{ partId: 'other' }, { baseRevision: 'stale' }, { expectedParameters: 'stale' }])
+      assert.equal((await post({ ...body, ...extra })).status, 409);
+    for (const changed of [saved.trimEnd(), saved.replaceAll('\r\n', '\n'), saved.replace('凸台  ', '凸台 '), saved.replace('25.5', '26')]) {
+      await fs.writeFile(file, changed);
+      assert.equal((await post(body)).status, 412);
+      assert.equal((await post({ ...body, candidate: saved })).status, 412);
+    }
+    assert.deepEqual(await builds.list(f.id), []);
+    await fs.writeFile(file, saved);
+    const response = await post(body);
+    assert.equal(response.status, 202);
+    const run = await finish(builds, f.id, (await response.json()).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal(run.sourceHash, expectedSourceHash);
+    assert.equal(run.candidateHash, undefined);
+    await builds.publish(f.id, run.id, false, body);
+    assert.deepEqual(await fs.readFile(file), bytes);
+    assert.match(await fs.readFile(path.join(f.workspace, 'design.step'), 'utf8'), /25\.5/);
+    const revision = (await f.history.publications(f.id))[0].id;
+    const next = await post({ ...body, baseRevision: revision, candidate: saved.replace('25.5', '26') });
+    assert.equal(next.status, 202);
+    const replacement = await finish(builds, f.id, (await next.json()).id);
+    assert.equal(replacement.state, 'succeeded', replacement.log);
+    await fs.writeFile(file, saved + '# concurrent edit');
+    await assert.rejects(builds.publish(f.id, replacement.id), /源码或参数已变化/);
+    assert.equal(await fs.readFile(file, 'utf8'), saved + '# concurrent edit');
+    assert.match(await fs.readFile(path.join(f.workspace, 'design.step'), 'utf8'), /25\.5/);
+  } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await f.cleanup(); }
+});
+
+test('a digest-pinned replacement from ranged reads retains the BOM, CRLF and terminal blank line', async () => {
+  const f = await fixture();
+  try {
+    const source = 'large.py', file = path.join(f.workspace, source);
+    const saved = '\uFEFFfrom pathlib import Path\r\n' + '# padding  \r\n'.repeat(3000)
+      + 'R = 25.5  \r\nPath("out.step").write_text(f"#1=MANIFOLD_SOLID_BREP({R})")\r\n\r\n';
+    const updated = saved.replace('25.5', '26');
+    const candidate = updated.slice(1).replaceAll('\r\n', '\n').trimEnd();
+    await fs.writeFile(file, saved);
+    const target = { partId: (await f.store.project(f.id)).partId, baseRevision: null, expectedSourceHash: createHash('sha256').update(saved).digest('hex') };
+    const start = await f.builds.start(f.id, source, undefined, null, undefined, candidate, target);
+    const run = await finish(f.builds, f.id, start.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal(run.candidateHash, createHash('sha256').update(updated).digest('hex'));
+    await f.builds.publish(f.id, run.id, false, target);
+    assert.equal(await fs.readFile(file, 'utf8'), updated);
+  } finally { await f.cleanup(); }
+});
+
+test('GBK source rebuilds from raw bytes and rejects lossy parameter edits and replacements', async () => {
+  const f = await fixture(), { app, builds } = await createApp(f.root), server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${f.id}`;
+  try {
+    const source = 'plate.py', file = path.join(f.workspace, source);
+    const saved = Buffer.concat([Buffer.from('# coding: gbk\n# '), Buffer.from('d6d0cec4', 'hex'),
+      Buffer.from('\nfrom pathlib import Path\n# ---- params: plate ----\nR = 5.0\n# ---- feature: notch ----\nnotch = R\nPath("out.step").write_text(f"#1=MANIFOLD_SOLID_BREP({notch})")\n')]);
+    await fs.writeFile(file, saved);
+    const bytes = Buffer.from(await (await fetch(url + '/file?path=' + source)).arrayBuffer());
+    assert.deepEqual(bytes, saved);
+    const body = { source, partId: (await f.store.project(f.id)).partId, baseRevision: null, expectedSourceHash: createHash('sha256').update(bytes).digest('hex') };
+    const post = (extra: object) => fetch(url + '/builds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...extra }) });
+    const response = await post({});
+    assert.equal(response.status, 202);
+    const run = await finish(builds, f.id, (await response.json()).id);
+    assert.equal(run.state, 'succeeded', run.log);
+    await builds.publish(f.id, run.id, false, body);
+    const baseRevision = (await f.history.publications(f.id))[0].id;
+    for (const edit of [{ parameterEdit: { revision: baseRevision, line: 6, name: 'R', from: 5, to: 6 } }, { candidate: saved.toString('utf8') }]) {
+      const rejected = await post({ baseRevision, ...edit });
+      assert.equal(rejected.status, 422);
+      assert.match((await rejected.json()).error, /UTF-8/);
+    }
+    assert.equal((await builds.list(f.id)).length, 1);
+    assert.deepEqual(await fs.readFile(file), saved);
+  } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await f.cleanup(); }
+});
+
+test('omitting the engine uses the published Gmsh run even after another build and permits explicit override', async () => {
+  const f = await fixture();
+  try {
+    const source = 'plate.py', saved = 'from pathlib import Path\nPath("out.step").write_text("#1=MANIFOLD_SOLID_BREP(25)")\n';
+    const executable = execFileSync(python, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
+    await jsonWrite(path.join(f.root, 'thermal-runtime.json'), { executable });
+    await fs.writeFile(path.join(f.workspace, source), saved);
+    const first = await f.builds.start(f.id, source, saved, null, 'gmsh');
+    assert.equal((await finish(f.builds, f.id, first.id)).state, 'succeeded');
+    await f.builds.publish(f.id, first.id);
+    const target = { partId: (await f.store.project(f.id)).partId, baseRevision: (await f.history.publications(f.id))[0].id,
+      expectedSourceHash: createHash('sha256').update(saved).digest('hex') };
+    const override = await f.builds.start(f.id, source, undefined, null, 'cadflow', undefined, target);
+    assert.equal(override.engine, 'cadflow');
+    await finish(f.builds, f.id, override.id);
+    const rebuilt = await f.builds.start(f.id, source, undefined, null, undefined, undefined, target);
+    assert.equal(rebuilt.engine, 'gmsh');
+    assert.equal(rebuilt.executable, executable);
+    assert.equal((await finish(f.builds, f.id, rebuilt.id)).state, 'succeeded');
+  } finally { await f.cleanup(); }
+});
+
+test('a digest-pinned parameter edit preserves every byte outside the literal, including mixed endings and no final newline', async () => {
+  const f = await fixture();
+  try {
+    const source = 'plate.py', file = path.join(f.workspace, source);
+    const saved = 'from pathlib import Path\r\n# ---- params: plate ----\nR = 5.0  # mm  \r\n# ---- feature: notch ----\r\nnotch = R\nPath("out.step").write_text(f"#1=MANIFOLD_SOLID_BREP({notch})")  ';
+    await fs.writeFile(file, saved);
+    const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: source, sources: [source], archive: 'builds/plate' },
+      new Map([['plate.step', Buffer.from('step')]]), null);
+    const target = { partId: (await f.store.project(f.id)).partId, baseRevision: revision.id,
+      expectedSourceHash: createHash('sha256').update(saved).digest('hex'),
+      parameterEdit: { revision: revision.id, line: 4, name: 'R', from: 5, to: 6.5 } };
+    const started = await f.builds.start(f.id, source, undefined, null, 'cadflow', undefined, target);
+    const run = await finish(f.builds, f.id, started.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.equal(await fs.readFile(file, 'utf8'), saved);
+    await f.builds.publish(f.id, run.id, false, target);
+    assert.equal(await fs.readFile(file, 'utf8'), saved.replace('5.0', '6.5'));
+  } finally { await f.cleanup(); }
+});
+
 test('runtime probes a real Python interpreter and rejects command strings without executing a shell', async () => {
   const f = await fixture();
   try { const runtime = new Runtime(f.root), probe = await runtime.save(python); assert.equal(probe.python, true); assert.equal(typeof probe.cadflow, 'boolean'); assert(probe.version); assert.deepEqual(await runtime.config(), { executable: python }); await assert.rejects(() => runtime.probe('python -c print(1)'), /绝对路径/); assert.equal((await runtime.probe(path.join(f.root, 'missing-python.exe'))).python, false); }
@@ -143,14 +423,98 @@ test('PLATE publishes eleven revisions in place, rejects stale writes and restor
   } finally { await f.cleanup(); }
 });
 
+test('only matched, bounded geometry observations reach the build status, never its publication receipt', async () => {
+  const f = await fixture();
+  try {
+    const sdk = path.join(f.workspace, 'cadflow');
+    await fs.mkdir(sdk);
+    await fs.writeFile(path.join(sdk, '__init__.py'), '');
+    const body = '#1=MANIFOLD_SOLID_BREP(part)';
+    const hash = createHash('sha256').update(body).digest('hex');
+    const example = { step: 3, operation: 'cut', label: '偏心切除', kind: 'equalMetrics',
+      solidsBefore: 1, solidsAfter: 1, facesBefore: 8, facesAfter: 8, volume: 84 };
+    const summary = { scope: 'primary-chain', total: 3, compared: 2, stopped: 'timeLimit', finalSolids: 1,
+      equalMetricCount: 1, solidCountChangeCount: 0, examples: [example] };
+    const record = { model: 'part.step', source_sha256: hash, ...summary };
+    const build = async (payload: string, extra = '') => {
+      const script = [
+        'import cadflow', 'from pathlib import Path',
+        'Path("part.step").write_text("'+body+'")',
+        'Path(".cadflow-preview/'+hash+'.observations.json").write_text('+JSON.stringify(payload)+', encoding="utf8")',
+        extra,
+      ].join('\n');
+      const started = await f.builds.start(f.id, 'part.py', null, null, 'cadflow', script);
+      const run = await finish(f.builds, f.id, started.id);
+      assert.equal(run.state, 'succeeded', run.log);
+      return run;
+    };
+    for (const invalid of [{model:'other.stp'}, {source_sha256:'a'.repeat(64)}, {compared:0},
+      {examples:[{...example, facesAfter:9}]}, {examples:[{...example, label:'x'.repeat(97)}]}]) {
+      assert.equal((await build(JSON.stringify({...record, ...invalid}))).geometryObservations, undefined);
+    }
+    assert.equal((await build('{')).geometryObservations, undefined);
+    const expected = {...summary, summary: '第3步切除前后体积、面数和实体数均相同，可能未改变材料，值得核对。最终实体数为1。这里只列出部分主链操作。指标相同不能证明几何相同，也不能代替具体尺寸或贯通检查。'};
+    const twin = await build(JSON.stringify(record), 'Path("extra.stp").write_text("'+body+'")');
+    assert.equal(twin.geometryObservations, undefined);
+    assert.deepEqual(twin.geometryByStep, {total:2, items:[{stepPath:'part.step', sha256:hash, observations:expected}]});
+    const more = (i: number) => {
+      const data = '#1=MANIFOLD_SOLID_BREP(item'+i+')';
+      const model = '零件'+i+'.STP';
+      const source_sha256 = createHash('sha256').update(data).digest('hex');
+      const note = {...record, source_sha256, model, finalSolids: i+1};
+      return ['Path("'+model+'").write_text("'+data+'")',
+        'Path(".cadflow-preview/'+source_sha256+'.observations.json").write_text('+JSON.stringify(JSON.stringify(note))+', encoding="utf8")'].join('\n');
+    };
+    const multi = await build('{', [1,2,3,4,5].map(more).join('\n'));
+    assert.equal(multi.geometryObservations, undefined);
+    assert.equal(multi.geometryByStep?.total, 6);
+    assert.equal(multi.geometryByStep?.items.length, 4);
+    for (const item of multi.geometryByStep!.items) {
+      assert.equal(item.sha256, multi.artifacts.find(a=>a.path===item.stepPath)?.hash);
+      assert.equal(item.stepPath, '零件'+(item.observations.finalSolids!-1)+'.STP');
+    }
+    const graphRow = {step:4, operation:'intersect', kind:'sameOperand', label:'求交',
+      solidsBefore:1, solidsAfter:1, facesBefore:8, facesAfter:8};
+    const graph = {source:'GraphSession', model:record.model, source_sha256:hash, scope:record.scope,
+      total:3, compared:3, finalSolids:1, sameOperandCount:1, examples:[graphRow]};
+    const observed = await build(JSON.stringify(graph));
+    assert.equal(observed.geometryObservations?.sameOperandCount, 1);
+    assert.equal(observed.geometryObservations?.source, 'GraphSession');
+    assert.equal('equalMetricCount' in observed.geometryObservations!, false);
+    assert.equal('solidCountChangeCount' in observed.geometryObservations!, false);
+    assert.deepEqual(observed.geometryObservations?.examples, [graphRow]);
+    assert.match(observed.geometryObservations!.summary!, /第4步求交返回了第一输入实体本身/);
+    assert.doesNotMatch(observed.geometryObservations!.summary!, /体积/);
+    assert.equal((await build(JSON.stringify({...graph,examples:[{...graphRow,volume:84}]}))).geometryObservations, undefined);
+    assert.equal((await build(JSON.stringify({...record,examples:[graphRow]}))).geometryObservations, undefined);
+    const run = await build(JSON.stringify({...record, extra:'ignored', examples:[{...example,other:'ignored'}]}));
+    assert.equal(run.geometryByStep, undefined);
+    assert.deepEqual(run.geometryObservations, expected);
+    assert.equal('geometryObservations' in await f.builds.publish(f.id, run.id), false);
+    assert.deepEqual((await f.builds.read(f.id, run.id)).geometryObservations, expected);
+  } finally { await f.cleanup(); }
+});
+
 test('feature frames follow the exported body, exclude tools and stay private to the build', async () => {
   const f = await fixture();
   try {
     const dir = path.join(f.workspace, 'cadflow');
     await fs.mkdir(dir);
-    await fs.writeFile(path.join(dir, '__init__.py'), '');
+    // The SDK attaches the operation when the Model method returns. A tool's
+    // own heading is only available through that recorded design node.
+    await fs.writeFile(path.join(dir, '__init__.py'), 'from .frontend import Shape');
+    await fs.writeFile(path.join(dir, 'design.py'), `
+from types import SimpleNamespace
+def record(fn):
+    def build(self, *args):
+        result = fn(self, *args)
+        result._design = SimpleNamespace(op=fn.__name__, params={}, inputs=[x._design for x in args if hasattr(x, "_design")])
+        return result
+    return build
+`);
     await fs.writeFile(path.join(dir, 'frontend.py'), `
 from pathlib import Path
+from .design import record
 class Shape:
     topology = {"faces": 2}
     @property
@@ -160,8 +524,11 @@ class Shape:
     def export_step(self, path): Path(path).write_text("#1=MANIFOLD_SOLID_BREP(part)")
 class Model:
     def faces(self, shape): return (Shape(1), shape)
+    @record
     def box(self, n): return Shape(n)
+    @record
     def union(self, left, right): return Shape(left.n + right.n)
+    @record
     def cut(self, body, tool): return Shape(body.n - tool.n)
 `);
     const code = `from cadflow.frontend import Model

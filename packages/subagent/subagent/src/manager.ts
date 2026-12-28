@@ -174,10 +174,41 @@ export class SubagentManager {
     ctx.on('agent/disposed', ({ agent }) => {
       this.closingRoots.delete(agent)
     })
+    ctx.on('agent/awaiting-result', ({ agent, signal }) => {
+      if (signal.aborted || this.ctx.agents.get(agent.id) !== agent) return
+      // A result delivered during the request already left the resident map.
+      if (agent.inbox.nextStep.some(message => message.source.kind === 'subagent-settled')) return true
+      const owner = this.resident.get(agent.id)
+      if (!this.hasPendingResult(agent, owner?.root ?? agent)) return
+      if (owner?.kind === 'local') owner.waitingForChild = signal
+      return true
+    })
     ctx.effect(function* (this: SubagentManager) {
       yield scope.dispose
       yield () => this.drain()
     }.bind(this), 'subagents.manager()')
+  }
+
+  /** Only accepted direct children with a live result route can wake a silent parent. */
+  private hasPendingResult(parent: Agent, root: Agent): boolean {
+    for (const child of this.resident.values()) {
+      if (child.root !== root || child.ancestors.at(-1) !== parent.id
+        || !child.accepted || child.delivery !== 'parent') continue
+      if (child.kind === 'local' && child.closing === undefined && child.handle.agent.status === 'idle') {
+        const inbox = child.handle.agent.inbox
+        if (inbox.nextTurn.length || inbox.nextStep.length) continue
+      }
+      return true
+    }
+    return false
+  }
+
+  /** Park a local activation only while it has unclaimed input or still expects a wakeup. */
+  private parked(activation: LocalActivation): boolean {
+    if (activation.failureAt !== undefined) return false
+    const agent = activation.handle.agent
+    return agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0
+      || (activation.waitingForChild?.aborted === false && this.hasPendingResult(agent, activation.root))
   }
 
   /**
@@ -260,8 +291,7 @@ export class SubagentManager {
           waits.push(item.handle.agent.whenIdle())
           continue
         }
-        const inbox = item.handle.agent.inbox
-        if (item.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) continue
+        if (this.parked(item)) continue
         waits.push(Promise.race([item.result.promise.catch(() => undefined), item.poke.promise]))
       }
       if (waits.length > 0) {
@@ -888,11 +918,16 @@ export class SubagentManager {
     try {
       this.assertAdmitting(root)
       inputs.signal.throwIfAborted()
-      const wakeSettlement = (): void => { this.wake(activation) }
       if (activation.kind === 'local') {
+        const wakeSettlement = (): void => {
+          this.wake(activation)
+          this.wakeWaitingParent(activation)
+        }
         observeLocalFailure(activation, wakeSettlement)
+        activation.handle.agent.ctx.on('agent/status', () => { this.wakeWaitingParent(activation) })
         activation.handle.agent.ctx.on('agent/inbox/inserted', wakeSettlement)
         activation.handle.agent.ctx.on('agent/inbox/claimed', () => {
+          delete activation.waitingForChild
           // Claimed input means the closing text may report work the child's
           // last message to its parent did not.
           activation.omitClosingText = false
@@ -960,6 +995,15 @@ export class SubagentManager {
     activation.poke = Promise.withResolvers<void>()
   }
 
+  /** A direct child's idle status and inbox both determine whether it can still deliver. */
+  private wakeWaitingParent(child: Activation): void {
+    if (!child.accepted || child.delivery !== 'parent') return
+    const parent = this.resident.get(child.ancestors.at(-1) as SessionId)
+    if (parent?.kind === 'local' && parent.root === child.root && parent.waitingForChild !== undefined) {
+      this.wake(parent)
+    }
+  }
+
   /** Follow one Activation to natural settlement. */
   private watchLocalSettlement(activation: LocalActivation): void {
     void (async () => {
@@ -1024,8 +1068,7 @@ export class SubagentManager {
   ): SettlementState {
     if (activation.closing !== undefined) return 'closed'
     if (activation.poke !== observation) return 'retry'
-    const inbox = activation.handle.agent.inbox
-    if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
+    if (this.parked(activation)) return 'wait'
     return 'ready'
   }
 
@@ -1058,6 +1101,10 @@ export class SubagentManager {
           await this.flushFinalState(activation)
         }
         result = captureLocalResult(activation)
+        // No input was claimed after yielding. A lost result route cannot complete the work.
+        if (activation.waitingForChild !== undefined && result.stopReason === 'completed') {
+          result = { output: [], stopReason: stop || activation.waitingForChild.aborted ? 'aborted' : 'error' }
+        }
       }
     } catch (error: unknown) {
       resultFailure = { error }
@@ -1093,6 +1140,7 @@ export class SubagentManager {
     activation.releaseSlot()
     const terminal: SubagentResult = failure === undefined ? result : { output: [], stopReason: 'error' }
     this.notifySettlement(activation, result)
+    this.wakeWaitingParent(activation)
     // The sole end publication follows resource release and parent notification,
     // before result delivery. Cleanup failure changes the event, not the captured result.
     this.host.emitLifecycle('subagent/end', {

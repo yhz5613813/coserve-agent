@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { projectForWorkspace, type CadState } from './cad-controller.ts'
 import { drawingKey, type CadDrawing, type CadDrawings, type CadNote, type CadReading } from './drawings.ts'
 import type { StudioKey } from './locales.ts'
-import type { CadResult } from './turn-results.ts'
+import type { CadResult, DetailResult, ReferenceResult } from './turn-results.ts'
 import css from './ResultCard.module.css'
 import { ReferenceReview, type EvidenceLoader } from './ReferenceReview.tsx'
 
@@ -24,7 +24,8 @@ export interface CadResultFace {
 type Translate = (key: StudioKey) => string
 const CHECK_NAMES: Partial<Record<string, StudioKey>> = {
   diameter: 'checkDiameter', axis_distance: 'checkAxisDistance', axis_angle: 'checkAxisAngle', gap: 'checkGap',
-  alignment: 'checkAlignment', profile: 'checkProfile', tangent: 'checkTangent',
+  alignment: 'checkAlignment', profile: 'checkProfile', tangent: 'checkTangent', side: 'checkSide',
+  surface_sample: 'checkSurfaceSample',
 }
 const READING_NAMES: Partial<Record<string, StudioKey>> = { stress: 'peakStress', displacement: 'peakDisplacement', safety: 'safetyFactor' }
 const TITLES: Record<CadResult['kind'], StudioKey> = { revision: 'resultRevision', check: 'resultCheck', structural: 'resultStructural' }
@@ -225,8 +226,100 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   </section>
 }
 
+const surfaceNames = new Map<string, StudioKey>([
+  ['Plane', 'surfacePlane'], ['Cylinder', 'surfaceCylinder'], ['Cone', 'surfaceCone'], ['Sphere', 'surfaceSphere'],
+  ['Torus', 'surfaceTorus'], ['BezierSurface', 'surfaceBezier'], ['BSplineSurface', 'surfaceSpline'],
+  ['SurfaceOfRevolution', 'surfaceRevolution'], ['SurfaceOfExtrusion', 'surfaceExtrusion'], ['OffsetSurface', 'surfaceOffset'],
+])
+
+function ReferenceCard({ source, sessionId, loadDrawing, renderFactorySlot, t }: PropsRenderFactories & {
+  source: ReferenceResult
+  sessionId: SessionId
+  loadDrawing: CadResultFace['loadDrawing']
+  t: Translate
+}) {
+  const { report } = source
+  const step = report?.step
+  const loadImage = useMemo(() => (image: NonNullable<ReferenceResult['image']>) => loadDrawing(sessionId, image), [sessionId, loadDrawing])
+  const facts = [report?.format, report?.size && t('referenceBounds') + ' ' + report.size.map(number).join(' × ') + ' mm',
+    Number.isInteger(report?.solids) && t('referenceSolids') + ' ' + report?.solids,
+    Number.isInteger(report?.faces) && t('referenceFaces') + ' ' + report?.faces].filter(Boolean)
+  const warnings = report?.warnings.slice() ?? []
+  if (!report || report.truncated) warnings.push(t('referenceIncomplete'))
+  if (!source.image && !report?.viewWarning) warnings.push(t('referenceNoViews'))
+  return <section className={css.root}>
+    <p className={css.headline}><strong>{t('pinnedPart')} #{source.index}</strong><span>{facts.join(' · ')}</span></p>
+    {source.image && <>
+      {renderFactorySlot('conversation.images.content', {
+        images: [{ attachment: source.image, label: t('referenceViews') }], loadImage, align: 'start',
+      })}
+      <span className={css.headline}>{t('referenceViews')}</span>
+    </>}
+    {(report?.bodies || step) && <details className={css.verification}>
+      <summary>{t('referenceStructure')}</summary>
+      {report?.bodies && <div className={css.checks}>
+        <small>{t('referencePartial')}</small>
+        {report.bodies.map((body, i) => <p key={i}>
+          <strong>{t('referenceBody')} {i + 1}{body.name && ' · ' + body.name}</strong><br/>
+          {body.features.map((name, j) => name || t('referenceFeature') + ' ' + (j + 1)).join(' · ')}
+        </p>)}
+      </div>}
+      {step && <>
+        <div>{[
+          Number.isInteger(step.shells) && t('referenceShells') + ' ' + step.shells,
+          Number.isInteger(step.freeFaces) && t('referenceFreeFaces') + ' ' + step.freeFaces,
+          Number.isInteger(step.usage) && t('referenceUsage') + ' ' + step.usage,
+        ].filter(Boolean).join(' · ')}</div>
+        <div>{step.surfaces.map(([kind, count]) => t(surfaceNames.get(kind) ?? 'surfaceOther') + ' ' + count).join(' · ')}</div>
+      </>}
+    </details>}
+    {warnings.length > 0 && <div className={css.warning}>
+      {warnings.slice(0, 4).map((warning, i) => <div key={i}>{warning}</div>)}
+      {warnings.length > 4 && <details>
+        <summary>{t('referenceMoreWarnings').replace('{count}', String(warnings.length - 4))}</summary>
+        {warnings.slice(4).map((warning, i) => <div key={i}>{warning}</div>)}
+      </details>}
+    </div>}
+  </section>
+}
+
+const cropLabels = { current: 'detailCurrent', previous: 'detailPrevious', confirmed: 'detailConfirmed' } as const
+
+function DetailGallery({ details, sessionId, loadDrawing, renderFactorySlot, t }: PropsRenderFactories & {
+  details: DetailResult[]
+  sessionId: SessionId
+  loadDrawing: CadResultFace['loadDrawing']
+  t: Translate
+}) {
+  const [open, setOpen] = useState(false)
+  const [limit, setLimit] = useState(6)
+  const loadImage = useMemo(() => (image: DetailResult['image']) => loadDrawing(sessionId, image), [sessionId, loadDrawing])
+  return <details className={css.verification} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t('detailCompare')} · {details.length}</summary>
+    {open && <>
+      <small>{t('detailHint')}</small>
+      <div className={css.detailGrid}>
+        {details.slice(0, limit).map(({ request, image, origin }, i) => {
+          const label = 'index' in origin
+            ? t(cropLabels[origin.source]) + ' #' + origin.index
+            : t(origin.source === 'candidate' ? 'detailCandidate' : 'detailPublished') + ' ' + origin.version
+              + ' · ' + t(origin.perspective ? 'detailPerspective' : 'detailOrtho')
+          const caption = (i + 1) + '. ' + label
+          return <div key={request}>
+            {renderFactorySlot('conversation.images.content', { images: [{ attachment: image, label: caption }], loadImage, align: 'start' })}
+            <small>{caption}</small>
+          </div>
+        })}
+      </div>
+      {limit < details.length && <Button size="sm" onClick={() => setLimit(limit + 6)}>
+        {t('detailMore').replace('{count}', String(details.length - limit))}
+      </Button>}
+    </>}
+  </details>
+}
+
 /** CAD results of one finished Turn, below its closing reply. */
-export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & PropsLocale<'castudio'> & InjectFace<CadResultFace>) {
+export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & PropsLocale<'castudio'> & InjectFace<CadResultFace> & PropsRenderFactories) {
   const projects = props.useCad(state => state.projects)
   const directory = props.useSessions(state => state.byId[props.sessionId]?.cwd)
   const project = projectForWorkspace(projects, directory)
@@ -237,10 +330,18 @@ export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & P
   if (project === undefined || results === undefined || results.length === 0) return null
   const cacheScope = JSON.stringify([props.sessionId, project.id, props.turn.turn])
   // A published model card already carries its constraint verdicts, so the turn's geometry check would repeat it.
-  const shown = results.some(r => r.kind === 'revision') ? results.filter(r => r.kind !== 'check') : results
-  return <>{shown.map(source => <Card key={cacheScope+source.kind+source.request}
-    source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }}
-    projectId={project.id} sessionId={props.sessionId} t={props.t}
-    loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings}
-    draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
+  const details = results.filter(r => r.kind === 'detail')
+  const cards = results.filter(r => r.kind !== 'detail')
+  const shown = cards.some(r => r.kind === 'revision') ? cards.filter(r => r.kind !== 'check') : cards
+  return <>{shown.map(source => source.kind === 'reference'
+    ? <ReferenceCard key={cacheScope+source.request} source={source} sessionId={props.sessionId} t={props.t}
+      loadDrawing={props.loadDrawing} renderFactorySlot={props.renderFactorySlot} />
+    : <Card key={cacheScope+source.kind+source.request}
+      source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }}
+      projectId={project.id} sessionId={props.sessionId} t={props.t}
+      loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings}
+      draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}
+  {details.length > 0 && <DetailGallery key={cacheScope} details={details} sessionId={props.sessionId}
+    loadDrawing={props.loadDrawing} renderFactorySlot={props.renderFactorySlot} t={props.t} />}
+  </>
 }

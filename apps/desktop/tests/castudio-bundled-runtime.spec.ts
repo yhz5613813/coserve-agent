@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +24,28 @@ function install(parts: readonly string[]): { runtime: string; data: string; ser
 }
 const read = (data: string, name: string): unknown => JSON.parse(readFileSync(join(data, name), 'utf8'))
 const noGpu = (): boolean => false
+
+it('exposes only managed Python for a complete pinned CATPart bundle outside projects', () => {
+  const { runtime, data, service } = install(['python/python.exe'])
+  const revision = '08ee0785dff2818c22aef735969b19c8c355eb3d'
+  const root = join(service, 'resources', 'catpart', revision)
+  const python = (parent: NodeJS.ProcessEnv = {}) =>
+    configureBundledRuntime(runtime, data, service, 'win32', parent, noGpu).STUDIO_CATPART_BUNDLED_PYTHON
+  expect(python()).toBeUndefined()
+  mkdirSync(join(root, 'catre'), { recursive: true })
+  writeFileSync(join(root, 'catre', '__init__.py'), '')
+  writeFileSync(join(root, 'LICENSE'), 'test')
+  writeFileSync(join(root, 'REVISION'), revision + '\r\n')
+  expect(python()).toBeUndefined()
+  mkdirSync(join(root, 'tools'))
+  expect(python()).toBe(join(runtime, 'python', 'python.exe'))
+  expect(python({ COSERVE_CASTUDIO_RUNTIME: runtime })).toBeUndefined()
+  expect(python({ STUDIO_PROJECTS_DIR: service })).toBeUndefined()
+  symlinkSync(runtime, join(data, 'projects'), 'junction')
+  expect(python()).toBeUndefined()
+  writeFileSync(join(root, 'REVISION'), 'incorrect')
+  expect(python({ STUDIO_PROJECTS_DIR: data })).toBeUndefined()
+})
 
 it('writes auto records for the unpacked Windows runtime and keeps a user record whose executable exists', () => {
   const { runtime, data, service } = install(['python/python.exe', 'calculix/ccx.exe', ...THERMAL])

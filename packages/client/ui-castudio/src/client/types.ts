@@ -9,8 +9,16 @@ export type StudioServiceStatus =
   | { state: 'starting' }
   | { state: 'ready' }
   | { state: 'failed' | 'exited'; reason: StudioServiceFailure; detail: string }
+/** The desktop chooses and confirms the local archive. No path or contents cross this bridge. */
+export type NativeInstallResult = {
+  state: 'available' | 'unavailable' | 'cancelled' | 'installed' | 'updated' | 'busy' | 'exists' | 'invalid' | 'failed'
+  id?: string
+  version?: string
+}
+
 /** Status and restart of the CAStudio process the desktop owns; `onStatus` delivers changes after the first `status()`. */
 export interface StudioService {
+  installNativePlugin?(action: 'available' | 'install'): Promise<NativeInstallResult>
   status(): Promise<StudioServiceStatus>
   restart(): Promise<void>
   onStatus(listener: (status: StudioServiceStatus) => void): () => void

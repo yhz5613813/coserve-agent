@@ -13,12 +13,14 @@ import type { History } from './history.js';
 import { checkAssembly } from './relations.js';
 import type { Events } from './events.js';
 import { tr } from '../shared/i18n.js';
+import { Euler, Matrix4, Vector3 } from 'three';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const componentModels = /\.(step|stp|glb|stl)$/i;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-async function publication(history: History, root: string, slug: string, partId: string, revision: string) {
+/** Look up a component by immutable part and publication IDs, even if its slug has been reused. */
+export async function publication(history: History, root: string, slug: string, partId: string, revision: string) {
   const part = (await history.store.parts(root)).find(p => p.slug === slug && p.partId === partId);
   if (!part || !partId) throw new HttpError(409, tr('引用零件不存在或已替换：', 'Referenced part does not exist or was replaced: ') + slug);
   const releases = await history.publications(part.id);
@@ -67,6 +69,93 @@ export function validateAssembly(value: unknown): Assembly {
   return { version: 1, components };
 }
 
+type Pose = Pick<AssemblyComponent,'id'|'position'|'rotation'>;
+type Group = import('../shared/types.js').AssemblyGroup;
+type Layout = Assembly | import('../shared/types.js').NestedAssembly;
+
+function placement({rotation:[x,y,z],position}:Pose) {
+  const rad = Math.PI/180;
+  return new Matrix4().makeRotationFromEuler(new Euler(x*rad,y*rad,z*rad,'XYZ')).setPosition(...position);
+}
+
+function placed(component:AssemblyComponent, transform:Matrix4):AssemblyComponent {
+  const position = new Vector3().setFromMatrixPosition(transform).toArray();
+  const {x,y,z}=new Euler().setFromRotationMatrix(transform,'XYZ');
+  const deg=180/Math.PI;
+  return {...component,position,rotation:[x*deg,y*deg,z*deg]};
+}
+
+/** Keep the stored hierarchy parent-relative. The existing viewer and relation solver consume world poses. */
+function layoutOf(input:unknown) {
+  const groups = new Map<string,string[]>();
+  const leaves:AssemblyComponent[]=[];
+  const ids=new Set<string>();
+  function visit(items:unknown, parent:Matrix4, ancestors:string[]):Group['children'] {
+    if (!Array.isArray(items) || (ancestors.length && !items.length) || ancestors.length>=16)
+      throw new HttpError(422,tr('装配组必须含子件，层级不能超过 16 层','Assembly groups need children and cannot exceed 16 levels'));
+    return items.map(item=>{
+      const {id,position,rotation,children}=item ?? {};
+      if (typeof id!=='string' || !/^[\w.-]{1,80}$/.test(id) || ['-','.','..'].includes(id) || ids.has(id.toLowerCase()) || ids.size>=200)
+        throw new HttpError(422,tr('组件标识无效、重复或节点数超过 200','Invalid component identifier, duplicate or more than 200 nodes'));
+      ids.add(id.toLowerCase());
+      if (children!==undefined) {
+        if (Object.keys(item).some(k=>!['id','position','rotation','children'].includes(k)) ||
+          ![position,rotation].every(v=>Array.isArray(v) && v.length===3 && v.every(Number.isFinite)))
+          throw new HttpError(422,tr('装配组位姿或字段无效','Invalid assembly group placement or fields'));
+        const pose:Pose={id,position,rotation};
+        return {...pose,children:visit(children,parent.clone().multiply(placement(pose)),[...ancestors,id])};
+      }
+      if (Object.keys(item).some(k=>!['id','part','partId','revision','path','name','position','rotation','visible'].includes(k)))
+        throw new HttpError(422,tr('装配零件包含未知字段','Unknown assembly component field'));
+      const [leaf]=validateAssembly({version:1,components:[item]}).components;
+      groups.set(id,ancestors);
+      leaves.push(ancestors.length ? placed(leaf,parent.clone().multiply(placement(leaf))) : leaf);
+      return leaf;
+    });
+  }
+  let document:Layout;
+  if (input && typeof input==='object' && 'version' in input && input.version===2) {
+    if (!('components' in input) || Object.keys(input).some(k=>!['version','components'].includes(k)))
+      throw new HttpError(422,tr('装配文件需要 version 和 components','Expected version and components in assembly'));
+    document={version:2,components:visit(input.components,new Matrix4(),[])};
+  } else document=validateAssembly(input);
+  const components = document.version===2 ? leaves : document.components;
+  return {document,groups,components};
+}
+
+/** Editing a world-space leaf never flattens its containing groups or changes a sibling's local pose. */
+function updateLayout(saved:ReturnType<typeof layoutOf>, edits:Assembly):Layout {
+  if (saved.document.version===1) return edits;
+  const next=new Map(edits.components.map(c=>[c.id.toLowerCase(),c]));
+  if (next.size!==edits.components.length) throw new HttpError(422,tr('装配标识不能仅大小写不同','Duplicate assembly identifiers ignoring case'));
+  const initial=new Map(saved.components.map(c=>[c.id,c]));
+  function update(nodes:Group['children'], parent:Matrix4):Group['children'] {
+    const result:Group['children']=[];
+    for (const node of nodes) {
+      if ('children' in node) {
+        const children=update(node.children,parent.clone().multiply(placement(node)));
+        if (children.length) result.push({...node,children});
+        continue;
+      }
+      const key=node.id.toLowerCase();
+      const edit=next.get(key);
+      if (!edit) continue;
+      next.delete(key);
+      const old=initial.get(node.id)!;
+      const moved=old.position.some((v,i)=>v!==edit.position[i]);
+      const rotated=old.rotation.some((v,i)=>v!==edit.rotation[i]);
+      // Reconstruct only edited channels. Euler decomposition at a pole loses
+      // the user's choice of angles even when the rotation itself is unchanged.
+      const local=moved || rotated ? placed(edit,parent.clone().invert().multiply(placement(edit))) : node;
+      result.push({...edit,position:moved ? local.position : node.position,rotation:rotated ? local.rotation : node.rotation});
+    }
+    return result;
+  }
+  const components=update(saved.document.components,new Matrix4());
+  components.push(...next.values());
+  return layoutOf({version:2,components}).document;
+}
+
 /**
  * GET /api/projects/:id/parts/:slug/file?path= (`:id` the root) reads one file of any part.
  * GET /api/projects/:id/assembly (`:id` the current part) returns the AssemblyView of its assembly.json.
@@ -84,8 +173,10 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     if (raw === null) return { version: 1, exists: false, etag: digest(''), components: [] };
     let parsed: unknown;
     try { parsed = JSON.parse(raw); } catch { throw new HttpError(422, tr('装配文件不是有效 JSON：assembly.json', 'The assembly file is not valid JSON: assembly.json')); }
-    const rootId = rootOf(id), assembly = validateAssembly(parsed);
-    const components = await Promise.all(assembly.components.map(async component => {
+    const rootId = rootOf(id), assembly = layoutOf(parsed);
+    const components = await Promise.all(assembly.components.map(async leaf => {
+      const groupPath=assembly.groups.get(leaf.id);
+      const component=groupPath?.length ? {...leaf,groupPath} : leaf;
       const url = `api/projects/${encodeURIComponent(rootId)}/parts/${encodeURIComponent(component.part)}/file?path=${encodeURIComponent(component.path)}`
         + (component.revision ? `&partId=${component.partId}&revision=${component.revision}` : '');
       try {
@@ -101,7 +192,8 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
         throw error;
       }
     }));
-    return { version: 1, exists: true, etag: digest(raw), components };
+    return { version: 1, exists: true, etag: digest(raw), components,
+      ...(assembly.document.version===2 && {layout:assembly.document}) };
   };
   app.get('/api/projects/:id/parts/:slug/file', async (req, res) => {
     const id = req.params.id;
@@ -200,18 +292,25 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
         const bytes = await history.file(id, restore, ASSEMBLY_FILE);
         try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new HttpError(422, tr('历史装配文件不是有效 JSON', 'The history assembly file is not valid JSON')); }
       }
-      const assembly = validateAssembly(value);
+      const requested = layoutOf(value);
+      const assembly:Assembly = {version:1,components:requested.components};
+      let document = requested.document;
       const { references, partId, baseRevision } = req.body;
       if (references !== undefined && (!Array.isArray(references) || (await store.project(id)).partId !== partId
         || ((await history.publications(id))[0]?.id ?? null) !== baseRevision))
         throw new HttpError(409, tr('装配目标修订已变化', 'The assembly target revision has changed'));
       let previous: AssemblyComponent[] = [];
       if (!restore && raw) {
-        try { previous = validateAssembly(JSON.parse(raw)).components; }
+        let saved:ReturnType<typeof layoutOf>|undefined;
+        try { saved = layoutOf(JSON.parse(raw)); }
         catch (error) {
           // A direct editor can repair a damaged document using its exact etag.
           if (!(error instanceof SyntaxError || error instanceof HttpError)) throw error;
           if (references) throw new HttpError(422, tr('请先修复或恢复损坏的装配文件', 'Repair or restore the damaged assembly file first'));
+        }
+        if (saved) {
+          previous=saved.components;
+          if (document.version===1) document=updateLayout(saved,assembly);
         }
       }
       const checked = new Set<string>();
@@ -232,7 +331,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       }
       await checkAssembly(history, id, assembly, req.body.relationPin);
       await history.snapshot(id, '修改装配前');
-      await jsonWrite(await safePath(store.workspace(id), ASSEMBLY_FILE, false), assembly);
+      await jsonWrite(await safePath(store.workspace(id), ASSEMBLY_FILE, false), document);
       await store.touch(id); await history.snapshot(id, '修改装配');
     } finally { release(); }
     const client = req.body.relationPin?.sessionId;

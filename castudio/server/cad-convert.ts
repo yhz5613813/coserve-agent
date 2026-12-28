@@ -15,10 +15,7 @@
  *       <input> is a .CATPart, a .CATProduct, or a .zip (or directory) holding a .CATProduct plus the parts it references.
  *       <outDir> exists and is empty. The converter writes <outDir>/model.step (STEP AP242, required) and <outDir>/model.glb (preview, optional).
  *       Anything else it leaves in <outDir> is discarded; model.step / model.glb larger than 128 MB are rejected (the project history limit).
- *   <exe> export <input.step> <output.CATPart|output.CATProduct> [--version V5-6R20xx]
- *       Writes <output>; its parent directory exists. The target kind follows the output extension; --version selects the CATIA release.
- *
- * Distinct failures (CadConvertError.code -> HTTP status): not-installed 501, no-read-license 409, no-write-license 409, failed 502 (stderr tail).
+ * Native export is provided only by separately installed workbench plugins.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -34,8 +31,8 @@ import { tr } from '../shared/i18n.js';
 
 export type CadConverterProbe = { version: string; read: boolean; write: boolean; formats: string[] };
 export type CadConversion = { state: 'unavailable' | 'no-read-license' | 'failed' | 'done'; message: string; step?: string; glb?: string };
-type ErrorCode = 'disabled' | 'not-installed' | 'no-read-license' | 'no-write-license' | 'failed';
-const statusOf: Record<ErrorCode, number> = { disabled: 501, 'not-installed': 501, 'no-read-license': 409, 'no-write-license': 409, failed: 502 };
+type ErrorCode = 'disabled' | 'not-installed' | 'no-read-license' | 'failed';
+const statusOf: Record<ErrorCode, number> = { disabled: 501, 'not-installed': 501, 'no-read-license': 409, failed: 502 };
 export class CadConvertError extends HttpError {
   constructor(readonly code: ErrorCode, message: string) { super(statusOf[code], message); }
 }
@@ -96,9 +93,9 @@ export async function probeCadConverter(): Promise<CadConverterProbe> {
   cached = { exe, at: Date.now(), probe };
   return probe;
 }
-async function require(mode: 'read' | 'write', kind?: string) {
+async function requireRead(kind?: string) {
   const probe = await probeCadConverter();
-  if (!probe[mode]) throw new CadConvertError(mode === 'read' ? 'no-read-license' : 'no-write-license', mode === 'read' ? tr('CATIA 转换器没有读取授权，无法导入 CATIA 文件', 'The CATIA converter has no read license, so CATIA files cannot be imported') : tr('CATIA 转换器没有写入授权，无法导出 CATIA 文件', 'The CATIA converter has no write license, so CATIA files cannot be exported'));
+  if (!probe.read) throw new CadConvertError('no-read-license', tr('CATIA 转换器没有读取授权，无法导入 CATIA 文件', 'The CATIA converter has no read license, so CATIA files cannot be imported'));
   if (kind && probe.formats.length && !probe.formats.some(f => f.toLowerCase() === kind.toLowerCase())) throw new CadConvertError('failed', tr(`转换器不支持 ${kind} 格式`, `The converter does not support the ${kind} format`));
 }
 /** Removes everything but the named files from the converter's output directory and checks the kept files are regular and within the history size limit. */
@@ -121,16 +118,6 @@ export async function importCad(input: string, outDir: string) {
   if (result.code !== 0 || result.timedOut) throw failure(tr('CATIA 转换', 'CATIA conversion'), result);
   await keepOnly(outDir, ['model.step'], ['model.glb']);
 }
-/** `<exe> export <input.step> <output> [--version V]`; the converter reads and writes ASCII names in the output folder, then the result takes `output`'s name. */
-export async function exportCad(input: string, output: string, version?: string) {
-  const exe = executable();
-  const dir = path.dirname(output), copy = path.join(dir, 'input.step'), written = path.join(dir, `output${path.extname(output).toLowerCase()}`);
-  await fs.copyFile(input, copy);
-  const result = await run(exe, ['export', copy, written, ...(version ? ['--version', version] : [])], convertTimeout);
-  if (result.code !== 0 || result.timedOut) throw failure(tr('CATIA 导出', 'CATIA export'), result);
-  await keepOnly(dir, [path.basename(written)]);
-  if (written !== output) await fs.rename(written, output);
-}
 
 type Modify = <T>(id: string, action: () => Promise<T>) => Promise<T>;
 /** Registers the converter routes and returns `importUploaded`, which the upload route calls for CATIA files. */
@@ -149,7 +136,7 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
     if (parts.length !== 3 || parts[0] !== 'imports' || !(catiaName.test(relative) || /\.zip$/i.test(relative))) throw new HttpError(400, tr('需要 imports/ 下已上传的 CATIA 文件', 'Needs an uploaded CATIA file under imports/'));
     const target = path.join(path.dirname(source), 'converted');
     if (!force && await exists(path.join(target, 'model.step'))) return done(target, root);
-    await require('read', relative.match(catiaName)?.[1]);
+    await requireRead(relative.match(catiaName)?.[1]);
     const temporary = path.join(path.dirname(source), `.converting-${randomUUID()}`);
     await fs.mkdir(temporary);
     try {
@@ -189,28 +176,9 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
     if (typeof relative !== 'string') throw new HttpError(400, tr('需要 path', 'path is required'));
     res.json(await convert(id, relative, true));
   }));
-  app.post('/api/projects/:id/cad-convert/export', guard(async (req, res) => {
-    const id = String(req.params.id), { path: relative, format, revision } = req.body ?? {};
-    if (typeof relative !== 'string' || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, tr('path 需要是项目内的 STEP 文件', 'path must be a STEP file in the project'));
-    if (format !== 'CATPart' && format !== 'CATProduct') throw new HttpError(400, tr("format 需要是 'CATPart' 或 'CATProduct'", "format must be 'CATPart' or 'CATProduct'"));
-    if (revision !== undefined && !(typeof revision === 'string' && /^V5-6R20\d\d$/.test(revision))) throw new HttpError(400, tr('revision 格式应为 V5-6R20xx', 'revision must look like V5-6R20xx'));
-    await store.project(id);
-    await require('write', format);
-    const root = store.workspace(id), input = await safePath(root, relative);
-    const name = `${path.basename(relative).replace(/\.(step|stp)$/i, '').replace(/[^\p{L}\p{N}._ -]/gu, '_') || 'model'}.${format}`;
-    const base = path.join(root, 'exports', 'catia'), temporary = path.join(base, `.converting-${randomUUID()}`);
-    const stamp = new Date().toISOString().replace(/[-:.]/g, ''), target = path.join(base, stamp);
-    await fs.mkdir(temporary, { recursive: true });
-    try {
-      await exportCad(input, path.join(temporary, name), revision);
-      await modify(id, async () => {
-        await fs.rename(temporary, target);
-        await history.snapshot(id, `CATIA 导出 · ${name}`, 'after-save');
-        await store.touch(id);
-      });
-    } finally { await fs.rm(temporary, { recursive: true, force: true }); }
-    changed(id);
-    res.status(201).json({ path: `exports/catia/${stamp}/${name}`, name, format, ...(revision ? { revision } : {}) });
-  }));
+  // Keep the old client contract without exposing a second export path.
+  app.post('/api/projects/:id/cad-convert/export', (_req, res) => {
+    res.status(501).json({code:'disabled',error:tr('请使用独立安装的导出插件。','Use a separately installed export plugin.')});
+  });
   return { importUploaded };
 }

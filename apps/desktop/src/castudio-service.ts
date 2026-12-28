@@ -2,13 +2,13 @@
 
 import { type SpawnOptions, spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import type { EventEmitter } from 'node:events'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createServer } from 'node:net'
 import type { Readable, Writable } from 'node:stream'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { resolveCoserveHome } from '@deepseek-ai/dsh-home-paths'
 import type { CAStudioFailure, CAStudioServiceStatus } from './castudio-protocol.ts'
@@ -28,6 +28,7 @@ const EXIT_DATA_LOCKED = 75
 const EXIT_PORT_IN_USE = 76
 const LOOPBACK_NO_PROXY = '127.0.0.1,localhost,::1,[::1]'
 const SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i
+const CATPART_REVISION = '08ee0785dff2818c22aef735969b19c8c355eb3d'
 
 /** Narrow child-process face the lifecycle needs; `ChildProcess` satisfies it. */
 export interface CAStudioServiceChild extends EventEmitter {
@@ -81,6 +82,12 @@ export interface CAStudioServiceOptions {
 }
 
 export interface CAStudioService {
+  /** Main-process only. Never include this in renderer status or health replies. */
+  settingsToken?(): string | undefined
+  /** Only an owned, ready Windows service with a bundled installer supplies this target. */
+  nativeInstaller?(): { python: string; script: string; dataDirectory: string } | undefined
+  /** Synchronous check before a manual quit or project folder change. */
+  hasNativeReader?(): boolean
   /** @returns the current status. */
   status(): CAStudioServiceStatus
   /** @returns the current status once it is no longer `starting`. */
@@ -91,7 +98,7 @@ export interface CAStudioService {
    * @returns removal of the listener.
    */
   onStatus(listener: (status: CAStudioServiceStatus) => void): () => void
-  /** Kills the owned child, if any, and starts again; resolves when the new start settles. No-op after `stop()`. */
+  /** Rejects while the owned child is using a native plugin. Otherwise restarts it unless already stopped. */
   restart(): Promise<void>
   /** Idempotent; kills only a child this module spawned. */
   stop(): Promise<void>
@@ -170,6 +177,7 @@ function serviceEnvironment(
     if (value === undefined) continue
     if (SENSITIVE_ENV_PATTERN.test(key)) continue
     if (key === 'NODE_OPTIONS' || key === 'NODE_PATH' || key === 'NODE_USE_ENV_PROXY') continue
+    if (key.toUpperCase() === 'STUDIO_CATPART_BUNDLED_PYTHON') continue
     scrubbed[key] = value
   }
   return { ...scrubbed, ...overrides }
@@ -254,6 +262,9 @@ export function configureBundledRuntime(runtime: string | undefined, dataDirecto
     : undefined)
   // Every runtime record and STUDIO_PYTHON name absolute executables; a PATH python would become thermal's fallback.
   const environment: Record<string, string> = { STUDIO_PYTHON: python, PYTHONUTF8: '1' }
+  if (hasBundledCatpart(serviceDirectory, runtime, dataDirectory, parent)) {
+    environment.STUDIO_CATPART_BUNDLED_PYTHON = python
+  }
   if (thermalPresent) {
     Object.assign(environment, {
       STUDIO_THERMAL_PYTHON: thermalPython,
@@ -271,6 +282,42 @@ export function configureBundledRuntime(runtime: string | undefined, dataDirecto
     environment[pathKey] = [...dirs, parent[pathKey]].filter(Boolean).join(';')
   }
   return environment
+}
+
+// Only the installed service and its managed Python can opt into the bundled writer.
+function hasBundledCatpart(service: string, runtime: string, data: string, parent: NodeJS.ProcessEnv): boolean {
+  if (parent.COSERVE_CASTUDIO_DIR !== undefined || parent.COSERVE_CASTUDIO_RUNTIME !== undefined) return false
+  if (!isAbsolute(service) || !isAbsolute(runtime)) return false
+  const resources = join(service, 'resources')
+  const root = join(resources, 'catpart')
+  const bundle = join(root, CATPART_REVISION)
+  const revision = join(bundle, 'REVISION')
+  const python = join(runtime, 'python')
+  if (!existsSync(bundle)) return false
+  try {
+    // lstat rejects junctions or links into a project, including intermediate directories.
+    for (const directory of [service, resources, root, bundle, join(bundle, 'catre'), join(bundle, 'tools'), runtime, python]) {
+      if (!lstatSync(directory).isDirectory()) return false
+    }
+    for (const file of [revision, join(bundle, 'LICENSE'), join(bundle, 'catre', '__init__.py'), join(python, 'python.exe')]) {
+      if (!lstatSync(file).isFile()) return false
+    }
+    const pin = readFileSync(revision, 'utf8')
+    if (pin !== CATPART_REVISION && pin !== CATPART_REVISION + '\n' && pin !== CATPART_REVISION + '\r\n') return false
+    const projects = resolve(service, parent.STUDIO_PROJECTS_DIR || join(data, 'projects'))
+    if (existsSync(projects)) {
+      const canonical = realpathSync(projects)
+      for (const directory of [service, bundle, python]) {
+        const path = relative(canonical, realpathSync(directory))
+        if (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)) return false
+      }
+    }
+    return true
+  } catch (error) {
+    // An incomplete or unreadable optional bundle must not prevent Studio startup.
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return false
+    throw error
+  }
 }
 
 function tsxLoaderEntry(serviceDirectory: string): string | undefined {
@@ -304,13 +351,31 @@ interface ChildExit {
 
 interface OwnedChild {
   readonly process: CAStudioServiceChild
+  readonly pluginDirectory: string
   readonly exited: Promise<void>
   exit: ChildExit | undefined
   stderrTail: string
   stopping: Promise<void> | undefined
 }
 
+function hasNativeReader(target: OwnedChild): boolean {
+  const pid = target.process.pid
+  if (pid === undefined || target.exit !== undefined) return false
+  try {
+    return readdirSync(target.pluginDirectory, { withFileTypes: true }).some((entry) => {
+      const marker = new RegExp(String.raw`^\.running-[a-z][a-z0-9-]{0,63}\.([1-9][0-9]{0,9})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).exec(entry.name)
+      return entry.isFile() && marker?.[1] === String(pid)
+    })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    // An unreadable directory cannot authorize a forced kill.
+    throw error
+  }
+}
+
 interface Launch {
+  readonly nativeInstaller: ReturnType<NonNullable<CAStudioService['nativeInstaller']>>
   readonly serviceDirectory: string
   readonly args: readonly string[]
   readonly env: NodeJS.ProcessEnv
@@ -337,6 +402,8 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
   const healthUrl = `${origin}${HEALTH_PATH}`
 
   let status: CAStudioServiceStatus = { state: 'starting' }
+  let nativeInstaller: Launch['nativeInstaller']
+  let settingsToken: string | undefined
   const listeners = new Set<(status: CAStudioServiceStatus) => void>()
   let child: OwnedChild | undefined
   let generation = 0
@@ -350,9 +417,14 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
   }
   const fail = (reason: CAStudioFailure, detail: string): void => report({ state: 'failed', reason, detail })
 
-  const waitForExit = (target: OwnedChild, ms: number): Promise<boolean> => {
-    if (target.exit !== undefined) return Promise.resolve(true)
-    return Promise.race([target.exited.then(() => true as const), sleep(ms).then(() => false as const)])
+  const waitForExit = async (target: OwnedChild): Promise<boolean> => {
+    // A provider may start after the restart check. Resume normal escalation
+    // only once the server has drained its readers or exited.
+    do {
+      await Promise.race([target.exited, sleep(STOP_GRACE_MS)])
+      if (target.exit !== undefined) return true
+    } while (hasNativeReader(target))
+    return false
   }
 
   const terminate = (target: OwnedChild): Promise<void> => {
@@ -360,7 +432,7 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
       if (target.exit !== undefined) return
       // CAStudio exits when its stdin closes; the forced path below covers a hung process.
       target.process.stdin?.end()
-      if (await waitForExit(target, STOP_GRACE_MS)) return
+      if (await waitForExit(target)) return
       if (platform === 'win32') {
         // Node reports SIGTERM on Windows as TerminateProcess: there is no graceful
         // console signal for a hidden child, so kill the whole tree directly.
@@ -373,7 +445,7 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
           }
         }
       } else target.process.kill('SIGTERM')
-      if (!await waitForExit(target, STOP_GRACE_MS)) target.process.kill('SIGKILL')
+      if (!await waitForExit(target)) target.process.kill('SIGKILL')
     })()
     return target.stopping
   }
@@ -413,19 +485,28 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
       STUDIO_PARENT_PIPE: '1',
       ELECTRON_RUN_AS_NODE: '1',
     })
-    return { serviceDirectory, args, env }
+    const script = join(serviceDirectory, 'scripts', 'install_native_plugin.py')
+    const python = runtime && join(runtime, 'python', 'python.exe')
+    const installer = platform === 'win32' && python && isAbsolute(python) && isAbsolute(script)
+      && existsSync(python) && existsSync(script)
+      ? { python, script, dataDirectory: resolve(serviceDirectory, dataDirectory) } : undefined
+    return { serviceDirectory, args, env, nativeInstaller: installer }
   }
 
   const spawnChild = (launch: Launch, instance: string): OwnedChild => {
+    settingsToken = randomBytes(32).toString('hex')
     const spawned = spawnFn(options.executable, launch.args, {
       cwd: launch.serviceDirectory,
-      env: { ...launch.env, STUDIO_INSTANCE: instance },
+      env: { ...launch.env, STUDIO_INSTANCE: instance, STUDIO_SETTINGS_TOKEN: settingsToken },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
     })
     let finish!: () => void
-    const owned: OwnedChild = { process: spawned, exited: new Promise((resolve) => { finish = resolve }), exit: undefined, stderrTail: '', stopping: undefined }
+    const owned: OwnedChild = {
+      process: spawned, pluginDirectory: resolve(launch.serviceDirectory, launch.env.STUDIO_DATA_DIR as string, 'native-plugins'),
+      exited: new Promise((resolve) => { finish = resolve }), exit: undefined, stderrTail: '', stopping: undefined,
+    }
     spawned.stdin?.on('error', (_error: Error) => {
       // EPIPE after the child exits; the exit event reports the outcome.
     })
@@ -500,6 +581,7 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
       if (!current() || result === 'superseded') return
       if (result === 'ready') {
         log('info', `CAStudio service ready at ${origin}`)
+        nativeInstaller = prepared.nativeInstaller
         report({ state: 'ready' })
         void spawned.exited.then(() => {
           if (!current()) return
@@ -536,14 +618,18 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
     if (launchGeneration === generation && !stopped) fail('spawn-failed', String(error))
   })
 
+  const nativeBusy = () => child !== undefined && hasNativeReader(child)
   const restart = async (): Promise<void> => {
     if (stopped) return
+    if (nativeBusy()) {
+      throw new Error(Intl.DateTimeFormat().resolvedOptions().locale.startsWith('zh')
+        ? '插件正在使用中，请在操作完成后重启。' : 'Plugin in use. Restart after the operation finishes.')
+    }
     generation += 1
     const restartGeneration = generation
     autoRestarted = false
     report({ state: 'starting' })
     const previous = child
-    child = undefined
     if (previous !== undefined) await terminate(previous)
     if (restartGeneration === generation && !stopped) await run(restartGeneration)
   }
@@ -561,6 +647,9 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
   void run(generation)
   return {
     status: () => status,
+    nativeInstaller: () => !stopped && status.state === 'ready' ? nativeInstaller : undefined,
+    hasNativeReader: nativeBusy,
+    settingsToken: () => !stopped && status.state === 'ready' ? settingsToken : undefined,
     async settled(signal) {
       signal?.throwIfAborted()
       if (status.state !== 'starting') return status

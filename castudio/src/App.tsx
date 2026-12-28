@@ -1017,7 +1017,7 @@ export default function App() {
             <i/>
             <ToolButton label={tr('适应视图', 'Fit view')} onClick={() => view.current?.fit()}><Maximize/></ToolButton>
             <ToolButton label={comparison ? tr('结束对比', 'End comparison') : tr('与上一版对比', 'Compare with previous version')} active={comparison} onClick={() => void compare()}><Columns2/></ToolButton>
-            {project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} meshes={meshes}/>}
+            {project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} meshes={preview?.status === 'ready' && preview.url === modelUrl ? meshes : []}/>}
             <Popover label={tr('显示选项', 'Display options')} icon={<MoreHorizontal/>} className="tool-button">
               <PopoverItem icon={<Spline/>} label={tr('边线', 'Edges')} checked={options.edges} onSelect={() => setOption('edges', !options.edges)}/>
               <PopoverItem icon={<Grid2X2/>} label={tr('地面网格', 'Ground grid')} checked={options.grid} onSelect={() => setOption('grid', !options.grid)}/>

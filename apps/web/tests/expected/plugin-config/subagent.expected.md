@@ -1,6 +1,6 @@
 - button "返回插件": 插件
 - heading "子智能体" [level=3]
-- paragraph: 设置子智能体的递归层级、数量和模型。
+- paragraph: 设置层级、数量与模型
 - region "运行限制":
   - heading "运行限制" [level=3]
   - text: 最大递归深度
@@ -19,7 +19,7 @@
     - text: "12"
 - region "模型选择":
   - heading "模型选择" [level=3]
-  - text: 允许 Agent 为子智能体选择模型
-  - switch "允许 Agent 为子智能体选择模型"
+  - text: 允许为子智能体选模型
+  - switch "允许为子智能体选模型"
   - paragraph: 关闭后，子智能体使用配置的默认模型或继承父 Agent 的模型；已选模型会保留。
 - button "保存" [disabled]

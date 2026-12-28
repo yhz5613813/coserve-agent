@@ -8,6 +8,7 @@ import { Box, ChevronRight, Plus, Pencil, Check, Play, SkipForward } from 'lucid
 import { tr } from '../../shared/i18n';
 
 const axes = ['X', 'Y', 'Z'] as const;
+const displayCoordinate = (n: number) => Number(n.toFixed(8));
 const componentFile = (f: Artifact) => f.category === 'cad' && /\.(step|stp|glb|stl)$/i.test(f.name);
 
 /** Component list of the current part's assembly.json. Every edit is saved at once (PUT with the last etag); `revision` reloads the list after the file changed. */
@@ -73,7 +74,8 @@ export function AssemblyPanel({ projectId, parts, revision, ready, active, treeR
   const change = (id: string, patch: Partial<AssemblyComponent>) => void save(components.map(c => c.id === id ? { ...c, ...patch } : c));
   const add = () => {
     if (!chosen || !target) return;
-    let n = components.length + 1; while (components.some(c => c.id === `c${n}`)) n++;
+    const used=new Set(components.flatMap(c=>[c.id,...(c.groupPath ?? [])]).map(id=>id.toLowerCase()));
+    let n = components.length + 1; while (used.has(`c${n}`)) n++;
     const same = components.filter(c => c.part === addPart).length;
     const pin = target.partId && target.currentRevision && target.formats?.includes(chosen)
       ? { partId: target.partId, revision: target.currentRevision } : {};
@@ -98,6 +100,7 @@ export function AssemblyPanel({ projectId, parts, revision, ready, active, treeR
         setOpened(opened === c.id ? '' : c.id);
       }}><ChevronRight className="pi-chevron"/><span title={c.path}>{c.name || c.path.split('/').pop()}</span><small data-tone={c.missing ? 'fail' : undefined}>{c.missing ? tr('缺失', 'Missing') : c.visible === false ? tr('隐藏', 'Hidden') : !c.revision ? tr('工作区', 'Workspace') : ''}</small></summary>
       {opened === c.id && <div className="ui-stack component-fields">
+        {c.groupPath && <small>{tr('所属装配','Parent assembly')} · {c.groupPath.join(' / ')} · {tr('按世界坐标编辑','Edit in world coordinates')}</small>}
         {meshes?.filter(m => m.componentId === c.id && m.visible && m.faceCount).map(m =>
           <details key={m.id}><summary>{m.name} · {m.faceCount}{tr(' 面', ' faces')}</summary>
             <div className="feature-faces">{Array.from({ length: m.faceCount! }, (_, face) =>
@@ -106,7 +109,7 @@ export function AssemblyPanel({ projectId, parts, revision, ready, active, treeR
           </details>)}
         <div className="placement-summary">
           {editing === c.id ? <span>{tr('位置与旋转 · 自动保存', 'Position and rotation · saved automatically')}</span> :
-            <span title={tr('X / Y / Z · 旋转 ', 'X / Y / Z · rotation ') + c.rotation.join(', ') + '°'}>{tr('位置 ', 'Position ')}{c.position.join(' / ')} mm{c.rotation.some(Boolean) ? tr(' · 已旋转', ' · rotated') : ''}</span>}
+            <span title={tr('X / Y / Z · 旋转 ', 'X / Y / Z · rotation ') + c.rotation.map(displayCoordinate).join(', ') + '°'}>{tr('位置 ', 'Position ')}{c.position.map(displayCoordinate).join(' / ')} mm{c.rotation.some(Boolean) ? tr(' · 已旋转', ' · rotated') : ''}</span>}
           <button className="text-button" aria-expanded={editing === c.id} onClick={() => setEditing(editing === c.id ? '' : c.id)}>
             {editing === c.id ? <><Check/>{tr('完成', 'Done')}</> : <><Pencil/>{tr('编辑位置', 'Edit position')}</>}
           </button>

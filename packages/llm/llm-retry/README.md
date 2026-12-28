@@ -47,7 +47,9 @@ Choose it when a composition runs the agent loop and wants durable request recov
 - name: '@deepseek-ai/dsh-llm-retry'
 ```
 
-Omission of `retryPolicy` uses normal mode: five retries for `EMPTY_RESPONSE`, `RATE_LIMIT`, `SERVER`, `TIMEOUT`, and `TRANSPORT`, with bounded exponential backoff from 500 ms to 10 seconds and 10 percent jitter. Normal mode can change its finite budget, eligible codes, and backoff; always mode asks downstream recovery first, then retries every model-request failure without an attempt limit, stopping only on success, cancellation, or plugin disposal.
+Omitting `retryPolicy` selects normal mode with five retries for `TOOL_CALL_FORMAT`, `EMPTY_RESPONSE`, `RATE_LIMIT`, `SERVER`, `TIMEOUT`, and `TRANSPORT`, exponential backoff from 500 ms to 10 seconds, and 10 percent jitter. Normal mode can change its finite budget, eligible codes, and backoff. Always mode asks downstream recovery first and imposes no retry limit of its own. In either mode, the [agent loop](../../core/agent-loop/README.md#understand-the-implementation) offers only the first empty response in a step for recovery.
+
+The adapter maps explicit Qwen4 and Glimmer tool parser failures to `TOOL_CALL_FORMAT`. For recognized Qwen4 and Muse Glimmer models it also rejects invalid completed argument objects and leading unparsed call markup when tools are available. Transport failures, cancellation and length limits retain their own handling. The default policy allows up to three regenerations with progressively more specific syntax checks in the same step within the provider retry budget. The loop records a format hint in runtime context, retains completed tool results and discards every call from the failed attempt. The next step refreshes the context and clears the hint.
 
 ### What you can observe
 

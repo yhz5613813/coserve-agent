@@ -2,15 +2,20 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage, requestImageHandleText, resolveImageAttachmentAccess, ToolCallId, type FileBlock, type ImageBlock } from '@deepseek-ai/dsh-llm'
 import * as castudioContext from '@deepseek-ai/dsh-castudio-context'
 import type { Config } from '@deepseek-ai/dsh-castudio-context'
 import { unsupportedModel, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const SIGNAL = new AbortController().signal
+
+function photo(digit: string): ImageBlock {
+  return { type: 'image', attachment: { attachmentId: ('sha256:' + digit.repeat(64)) as ImageBlock['attachment']['attachmentId'],
+    mediaType: 'image/png', width: 1, height: 1, bytes: 68 } }
+}
 
 const PROJECTS = [
   {
@@ -63,6 +68,8 @@ class FakeCastudio {
   body: unknown = PROJECTS
   viewportsBody: unknown = []
   runtimeBody: unknown = { configured: true }
+  revision = 'r7'
+  partId = 'stable'
 
   private constructor() {
     this.server = createServer((req, res) => {
@@ -76,7 +83,7 @@ class FakeCastudio {
       }
       if (req.url === '/api/projects/project-a/target?client=bound') {
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ id: 'project-a--arm', partId: 'stable', slug: 'arm', name: 'PLATE', revision: 'r7', dirty: false }))
+        res.end(JSON.stringify({ id: 'project-a--arm', partId: this.partId, slug: 'arm', name: 'PLATE', revision: this.revision, dirty: false }))
         return
       }
       if (req.url === '/api/dsh/projects') {
@@ -194,13 +201,99 @@ afterEach(async () => {
 })
 
 describe('castudio-context injection', () => {
+  it('rejects duplicate, failed, mismatched and fork-inherited inspection calls', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('unbound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [
+      { type: 'file', attachment: { name: 'case.stp', bytes: 5, access: 'tool-only', attachmentId: 'sha256:test' as FileBlock['attachment']['attachmentId'] } },
+    ] }), { surfaceOp: 'append' })
+    for (const key of ['ok', 'duplicate', 'duplicate', 'failed', 'wrong-step']) {
+      const callId = ToolCallId(key)
+      session.append('tool/call', { turn: 1, step: 1, callId, name: 'cad_part', arguments: '{"action":"reference_file","attachmentIndex":1}' })
+      const message = createToolResultMessage({ callId, content: [{ type: 'text', text: '{"format":"STEP","geometry":{}}' }], isError: key === 'failed' })
+      session.append('tool/result', { turn: 1, step: key === 'wrong-step' ? 2 : 1, message }, { surfaceOp: 'append' })
+    }
+    openMessageTurn(session, 2, 'Review.')
+    await fire(ctx, sessionAgent(session), 2, 1)
+    expect([...castudioContext.cadScopes.get(session)!.priorReferences!.keys()]).toEqual(['ok'])
+    const seed = session.snapshotEvents()
+    const fork = Session.create(SessionId('bound'), seed, { ...session.header, id: SessionId('bound'), isSeeded: true }, SessionLogOffset(seed.length))
+    openMessageTurn(fork, 3, 'Review.')
+    await fire(ctx, sessionAgent(fork), 3, 1)
+    expect(castudioContext.cadScopes.get(fork)?.priorReferences).toBeUndefined()
+  })
+  it('pins only current user CAD files in upload order and clears them on the next message', async () => {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('unbound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    const agent = sessionAgent(session)
+    const file = (name: string): FileBlock => ({ type: 'file', attachment: {
+      name, bytes: 3, attachmentId: 'sha256:test' as FileBlock['attachment']['attachmentId'],
+    } })
+    session.append('turn/start', { turn: 1 })
+    const image = photo('a')
+    image.attachment.name = '/cache/local/photo.png'
+    const message = createUserMessage({ source: { kind: 'user' }, content: [
+      { type: 'text', text: 'Design a new matching part.' }, file('ignore.txt'), image, file('unsafe.STP'), file('second.CATPart'),
+    ] })
+    const enter = (owner: Agent, turn: number) => agentEvents(ctx, owner).waterfall('agent/pre-step',
+      { modelSelection: { provider: 'mock', model: 'mock' }, messages: [message], turn, step: 1, signal: SIGNAL },
+      () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+    const decision = await enter(agent, 1)
+    if (decision.kind !== 'enter') throw new Error('Expected admitted input')
+    const admitted = decision.messages.at(-1)!
+    expect(admitted.id).toBe(message.id)
+    expect(admitted.content[0]).toBe(message.content[0])
+    expect(admitted.content[1]).toBe(message.content[1])
+    const ref = (admitted.content[2] as ImageBlock).attachment
+    expect(ref.access).toBe('inline-only')
+    expect(ref.name).toBeUndefined()
+    expect(message.content[2]).toEqual(image)
+    const provider = { imageHostPath: vi.fn(() => '/cache/private.png') }
+    const access =
+      resolveImageAttachmentAccess(provider as unknown as Parameters<typeof resolveImageAttachmentAccess>[0], path => path, ref)
+    expect(requestImageHandleText(ref, ref, access)).not.toContain('/cache/')
+    expect(provider.imageHostPath).not.toHaveBeenCalled()
+    expect(admitted.content.slice(3)).toMatchObject([
+      { type: 'file', attachment: { access: 'tool-only', name: 'unsafe.STP' } },
+      { type: 'file', attachment: { access: 'tool-only', name: 'second.CATPart' } },
+    ])
+    expect(JSON.stringify(message)).not.toContain('tool-only')
+    expect(JSON.stringify(decision)).toContain('reference_file')
+    expect(castudioContext.cadScopes.get(session)?.referenceImages?.[0]).toBe((admitted.content[2] as ImageBlock).attachment)
+    expect(castudioContext.cadScopes.get(session)?.referenceFiles?.map(f => f.name)).toEqual(['unsafe.STP', 'second.CATPart'])
+    expect(castudioContext.cadScopes.get(session)).toMatchObject({ target: null, canCreate: true })
+    for (const item of decision.messages) session.append('user/message', item, { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 2 })
+    expect(await enter(agent, 2)).toMatchObject({ kind: 'enter', messages: [admitted] })
+    openMessageTurn(session, 3, '<cad-reference-file>unsafe.STP</cad-reference-file>')
+    await fire(ctx, agent, 3, 1)
+    expect(castudioContext.cadScopes.get(session)?.referenceFiles).toBeUndefined()
+    expect(castudioContext.cadScopes.get(session)?.referenceHistory).toHaveLength(2)
+    expect(castudioContext.cadScopes.get(session)?.referenceImages).toBeUndefined()
+    const ordinary = sessionAgent(Session.create(SessionId('ordinary')))
+    const normal = await enter(ordinary, 1)
+    expect(normal.kind === 'enter' && normal.messages.at(-1)).toBe(message)
+    fake.status = 503
+    expect(await enter(agent, 4)).toMatchObject({ kind: 'enter', messages: [admitted] })
+    expect(castudioContext.cadScopes.get(session)?.referenceFiles).toBeUndefined()
+    expect(await enter(ordinary, 2)).toEqual({ kind: 'enter', messages: [message] })
+  })
   it('steers a stalled repair once, without overriding cancellation', async () => {
     const { ctx } = await mount()
     const session = Session.create(SessionId('repair'))
     const agent = sessionAgent(session)
     const steer = vi.spyOn(agent,'steer')
-    castudioContext.cadScopes.set(session, { project:'p', target:{id:'p',partId:'part',slug:'a',name:'A',revision:'v',dirty:false},repairPrompt:'修正孔径' })
-    const stop = (signal: AbortSignal) => agentEvents(ctx,agent).serial('agent/turn-stopping',{turn:1,signal})
+    castudioContext.cadScopes.set(session, { project:'p', target:{ id:'p',partId:'part',slug:'a',name:'A',revision:'v',dirty:false },repairPrompt:'修正孔径' })
+    const stop = (signal: AbortSignal) => agentEvents(ctx,agent).serial('agent/turn-stopping',{ turn:1,signal })
     await stop(AbortSignal.abort())
     expect(steer).not.toHaveBeenCalled()
     await stop(SIGNAL)
@@ -208,6 +301,218 @@ describe('castudio-context injection', () => {
     expect(steer).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(steer.mock.calls)).toContain('修正孔径')
   })
+  async function photoSession() {
+    const fake = await fakeCastudio()
+    const { ctx } = await mount({ url: fake.url })
+    const cwd = process.cwd()
+    fake.body = PROJECTS.map(row => row.id === 'project-a' ? { ...row, workspacePath: cwd } : row)
+    const id = SessionId('bound')
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd })
+    const agent = sessionAgent(session)
+    const review = '按产品渲染图和特写复刻曲面与小件。\n【约束建模 · 先分析】本轮只读。等待用户明确确认。'
+    const confirm = '已确认的建模要求（仅以下条目，附图作为参考）：\n• 【参考】曲面过渡【附图2 左上起 X10% Y20%】\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
+    const overall = photo('1'), detail = photo('2'), replacement = photo('3')
+    const send = async (turn: number, text: string, ...blocks: (ImageBlock | FileBlock)[]) => {
+      session.append('turn/start', { turn })
+      const messages = [createUserMessage({ source: { kind: 'user' }, content: [...blocks, { type: 'text', text }] })]
+      const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
+        { modelSelection: { provider: 'mock', model: 'mock' }, messages, turn, step: 1, signal: SIGNAL },
+        async () => ({ kind: 'enter' as const, messages }))
+      if (decision.kind !== 'enter') throw new Error('Expected admitted input')
+      for (const message of decision.messages) session.append('user/message', message, { surfaceOp: 'append' })
+      return castudioContext.cadScopes.get(session)
+    }
+    return { fake, ctx, agent, session, send, review, confirm, overall, detail, replacement }
+  }
+
+  it('keeps simple work independent of picture and review workflows', async () => {
+    const { session, send, overall } = await photoSession()
+    await send(1, '建一个边长 20 mm 的立方体')
+    const plain = contextTexts(session).at(-1)
+    expect(plain).toContain('已有明确条件直接执行')
+    expect(plain).toContain('{"action":"task","intent":"work"}，省略 endStage')
+    expect(plain).toContain('仅当用户明确要求止于构建')
+    expect(plain).toContain('未发布也不要调用 create')
+    expect(plain).toContain('{"action":"files"} 查入口')
+    expect(plain).toMatch(/明确要求建模或修改模型已授权正常交付.*满足发布条件后直接 publish.*只读、停止、指定终点或禁止发布.*必要确认仍须完成/)
+    expect(plain).not.toMatch(/native\.nextFormulaOffset|native\.pointState|driverScope|seatMateTreeName/)
+    expect(plain).not.toContain('单张图只描述可见形态')
+    expect(plain).toContain('仅在要求检查、需要核实几何或验收时')
+    expect(plain).toContain('已有关系或涉及定位、装配偏移时')
+    expect(plain).not.toMatch(/reference_image|candidate_views|surface_sample|剖面箭头|待确认约束|constraintReview|确认清单|关系表/)
+    await send(2, '参考这个外形', overall)
+    await send(3, '改为蓝色')
+    const followup = contextTexts(session).at(-1)
+    expect(followup).toContain('仅当用户明确引用同一零件的上一组图时')
+    expect(followup).not.toMatch(/candidate_views|surface_sample|剖面箭头|待确认约束|重新附图/)
+  })
+
+  it('keeps the confirmed value when a follow-up asks for a different dimension', async () => {
+    const { session, send, review, confirm } = await photoSession()
+    await send(1, review)
+    await send(2, confirm.replace(/• .+/, '• 孔径 12 mm'))
+    expect((await send(3, '把孔径改为 16 mm'))?.confirmed).toEqual(['孔径 12 mm'])
+    expect(contextTexts(session).at(-1)).toContain('请用户修订和重新确认该项')
+  })
+
+  it('keeps a retained visual requirement without claiming an available attachment', async () => {
+    const { session, send, review, confirm } = await photoSession()
+    await send(1, review)
+    await send(2, confirm.replace('【附图2 左上起 X10% Y20%】', ''))
+    const text = contextTexts(session).at(-1)
+    expect(text).toContain('【参考】曲面过渡')
+    expect(text).toContain('candidate_views')
+    expect(text).not.toContain('reference_image')
+  })
+
+  it('offers previous only for an explicit ordinary follow-up on the same live part', async () => {
+    const { fake, session, send, review, overall, detail } = await photoSession()
+    overall.attachment.name = 'overview.jpg'
+    const first = await send(1, '看看', overall)
+    expect(first?.referenceImages?.[0]).toEqual({ ...overall.attachment, access: 'inline-only' })
+    expect(first?.previousImages).toBeUndefined()
+    expect(contextTexts(session).at(-1)).not.toContain('imageSource="previous"')
+    const second = await send(2, '按上一张建模')
+    expect(second?.referenceImages).toBeUndefined()
+    expect(second?.previousImages).toBe(first?.referenceImages)
+    expect(contextTexts(session).at(-1)).toContain('imageSource="previous"')
+    expect((await send(3, '换图', detail))?.previousImages).toBeUndefined()
+    expect((await send(4, '上一张'))?.previousImages?.[0]?.attachmentId).toBe(detail.attachment.attachmentId)
+    fake.partId = 'other'
+    expect((await send(5, '上一张'))?.previousImages).toBeUndefined()
+    fake.partId = 'stable'
+    expect((await send(6, '上一张'))?.previousImages).toBeUndefined()
+    await send(7, '看看', overall)
+    expect((await send(8, '<cad-part>{}</cad-part>'))?.previousImages).toBeUndefined()
+    await send(9, '看看', overall)
+    expect((await send(10, review))?.previousImages).toBeUndefined()
+  })
+
+  it('remaps explicit upload labels only and clears just the unresolved location', async () => {
+    const { session, send, review, confirm, overall, detail } = await photoSession()
+    const unchanged = [
+      '剖面图1-1 · 壁厚 8 mm', '剖视图2-2 · 壁厚 8 mm', '局部 4-M6 螺纹孔 · 深度 12 mm',
+      '【参考】视图2 · 键槽位于左侧', '特写 3 颗螺钉凸起', '局部 2 · 厚度 3 mm',
+      '特写1枚螺钉', '特写1 颗螺钉', '照片1-1', '附图1–2', 'Image 1/3', 'Photo 1:2',
+      '【参考】Photo 1 visible clip', '照片1：2',
+      'View 1 · Detail 1 · Crop 1 · 细节1', '照片9 · 未知来源', '【附图9 非定位文字】',
+    ]
+    const label = '照片1 · 特写1 · Photo #1 · image 1 · 附图1 · 照片1：顶部凸耳 · Photo 1: edge'
+    await send(1, review, overall)
+    await send(2, confirm.replace(/• .+/, [...unchanged, label, '肩部【附图9 左上起 X20% Y30%】'].map(row => '• ' + row).join('\n')))
+    await send(3, review, detail)
+    const expected = [...unchanged, '照片2 · 特写2 · Photo #2 · image 2 · 附图2 · 照片2：顶部凸耳 · Photo 2: edge', '肩部']
+    expect(contextTexts(session).at(-1)).toContain('本零件上一轮确认清单：' + JSON.stringify(expected))
+  })
+
+  it('keeps all active toleranceSource spellings through renumbering and revokes them on deletion', async () => {
+    const { send, review, confirm, overall, detail, replacement } = await photoSession()
+    const fixed = '轴径 · 直径 20 mm ±0.1 mm'
+    const original = '左肩 · 高度 8 mm ±0.2 mm【附图1 左上起 X10% Y20%】'
+    const moved = original.replace('附图1', '附图2')
+    const label = '【参考】Photo 1 · 肩部【附图1 左上起 X10% Y20%】'
+    const renamed = label.replace('Photo 1', 'Photo 2').replace('附图1', '附图2')
+    const rows = (...items: string[]) => confirm.replace(/• .+/, [fixed, ...items].map(row => '• ' + row).join('\n'))
+    await send(1, review, overall)
+    await send(2, rows(original, label))
+    await send(3, review, detail)
+    expect(await send(4, rows(moved, renamed))).toMatchObject({ confirmed: [fixed, moved, renamed], withdrawn: [] })
+    await send(5, review)
+    expect((await send(6, rows(moved, renamed)))?.withdrawn).toEqual([])
+    await send(7, review, replacement, detail)
+    const third = moved.replace('附图2', '附图3')
+    expect(new Set((await send(8, rows(third)))?.withdrawn)).toEqual(new Set([label, renamed]))
+    await send(9, review)
+    expect(new Set((await send(10, rows()))?.withdrawn)).toEqual(new Set([label, renamed, original, moved, third]))
+  })
+
+  it('treats a changed tolerance or identical text on different bytes as a replacement', async () => {
+    const { send, review, confirm, overall, detail } = await photoSession()
+    const row = '左肩 · 高度 8 mm ±0.2 mm【附图1 左上起 X10% Y20%】'
+    const changed = row.replace('0.2', '0.3')
+    await send(1, review, overall)
+    await send(2, confirm.replace(/• .+/, '• ' + row))
+    await send(3, review)
+    expect((await send(4, confirm.replace(/• .+/, '• ' + changed)))?.withdrawn).toEqual([row])
+    await send(5, review, detail)
+    expect((await send(6, confirm.replace(/• .+/, '• ' + changed)))?.withdrawn).toEqual([row, changed])
+  })
+
+  it('remaps cited evidence by identity and withdraws inherited images without shifting later indices', async () => {
+    const { session, send, review, confirm, overall: a, detail: b, replacement: c } = await photoSession()
+    const rows = (...items: string[]) => confirm.replace(/• .+/, items.map(item => '• 【参考】' + item).join('\n'))
+    const shoulder = '照片1 · 左侧肩部曲线渐变，孔2、半径 3 mm【附图1 左上起 X10% Y20%】'
+    const moved = shoulder.replace('照片1', '照片2').replace('附图1', '附图2')
+    await send(1, review, a)
+    await send(2, rows(shoulder))
+    await send(3, review, b)
+    expect(contextTexts(session).at(-1)).toContain(moved)
+    const ab = await send(4, rows(moved, '特写1 · 凹槽'))
+    expect(ab?.confirmedImages?.map(image => image.attachmentId)).toEqual([b.attachment.attachmentId, a.attachment.attachmentId])
+    await send(5, review, a, b)
+    expect(contextTexts(session).at(-1)).toContain(shoulder)
+    expect(contextTexts(session).at(-1)).toContain('特写2 · 凹槽')
+    await send(6, rows(shoulder, 'Photo 2 · rib 3'))
+    await send(7, review, c)
+    expect(contextTexts(session).at(-1)).toContain('Photo 3 · rib 3')
+    const sparse = await send(8, rows('特写1 · 边缘', 'Photo 3 · rib 3'))
+    expect(sparse?.confirmedImages?.[0]?.attachmentId).toBe(c.attachment.attachmentId)
+    expect(sparse?.confirmedImages?.[1]).toBeUndefined()
+    expect(sparse?.confirmedImages?.[2]?.attachmentId).toBe(b.attachment.attachmentId)
+    expect(contextTexts(session).at(-1)).toContain('可用编号 1,3')
+    await send(9, review)
+    expect((await send(10, rows('Photo 3 · rib 3')))?.confirmedImages).toEqual(sparse?.confirmedImages)
+    await send(11, review)
+    expect((await send(12, rows('无来源的替换项')))?.confirmedImages).toHaveLength(1)
+  })
+
+  it('binds only admitted images from the matching analysis and keeps original indices through edits', async () => {
+    const { fake, ctx, agent, session, send, review, confirm, overall, detail, replacement } = await photoSession()
+    const file: FileBlock = { type: 'file', attachment: { name: 'part.step', bytes: 3, attachmentId: overall.attachment.attachmentId } }
+    const images = [overall, detail].map(block => ({ ...block.attachment, access: 'inline-only' }))
+    expect((await send(1, review, overall, file, detail))?.referenceImages).toEqual(images)
+    expect(contextTexts(session).at(-1)).toMatch(/reference_image.*current.*2 张.*confirmed.*0 张.*imageIndex.*region/)
+    expect(contextTexts(session).at(-1)).toMatch(/viewSet="detail".*JSON 字符串.*bbox_mm.*height.*viewAngle/)
+    expect(contextTexts(session).at(-1)).toMatch(/surface_sample.*available.*unknown.*不计数值验收/)
+    const scope = await send(2, confirm)
+    expect(scope?.referenceImages).toBeUndefined()
+    expect(scope?.confirmedImages).toEqual(images)
+    expect(contextTexts(session).at(-1)).toMatch(/confirmed.*2 张.*可用编号 1,2/)
+    expect(contextTexts(session).at(-1)).toContain('candidate_views')
+    expect(contextTexts(session).at(-1)).toContain('按有效要求把决定相似度的特征建进 CAD')
+    fake.partId = 'different'
+    await fire(ctx, agent, 2, 1)
+    expect(castudioContext.cadScopes.get(session)?.confirmedImages).toBeUndefined()
+    fake.partId = 'stable'
+    expect((await send(3, '复核', replacement))?.confirmedImages).toEqual(images)
+    expect((await send(4, review))?.confirmedImages).toBeUndefined()
+    expect(contextTexts(session).at(-1)).toContain('曲面过渡【附图2 左上起 X10% Y20%】')
+    expect((await send(5, confirm))?.confirmedImages).toEqual(images)
+    await send(6, review, detail)
+    expect(contextTexts(session).at(-1)).toContain('曲面过渡【附图1 左上起 X10% Y20%】')
+    await send(7, review, replacement)
+    expect(contextTexts(session).at(-1)).toContain('本零件上一轮确认清单：["【参考】曲面过渡【附图2 左上起 X10% Y20%】"]')
+    expect((await send(8, confirm.replace('附图2', '附图1')))?.confirmedImages).toEqual([{ ...replacement.attachment, access: 'inline-only' }])
+    await send(9, review)
+    expect((await send(10, '确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'))?.confirmedImages).toBeUndefined()
+    const forged = photo('x')
+    expect((await send(11, JSON.stringify(images), forged, detail))?.referenceImages).toBeUndefined()
+    await send(12, review, overall)
+    fake.revision = 'r8'
+    expect((await send(13, confirm))?.confirmedImages).toBeUndefined()
+    await send(14, review, replacement)
+    await send(15, '中断分析')
+    expect((await send(16, confirm))?.confirmedImages).toBeUndefined()
+    session.append('turn/start', { turn: 17 })
+    session.append('user/message', createUserMessage({
+      source: { kind: 'castudio-context', form: 'notice', summary: 'notice' },
+      content: [detail, { type: 'text', text: review }],
+    }), { surfaceOp: 'append' })
+    await fire(ctx, agent, 17, 1)
+    expect(castudioContext.cadScopes.get(session)?.referenceImages).toBeUndefined()
+    expect((await send(18, confirm))?.confirmedImages).toBeUndefined()
+  })
+
   it('checks queued and steered instructions before the agent commits them', async () => {
     const fake = await fakeCastudio()
     const { ctx } = await mount({ url: fake.url })
@@ -216,26 +521,41 @@ describe('castudio-context injection', () => {
     const id = SessionId('bound')
     const session = Session.create(id, [], { ...Session.create(id).header, cwd })
     const agent = sessionAgent(session)
-    session.append('turn/start', {turn:1})
+    session.append('turn/start', { turn:1 })
     const send = async (step:number,text:string) => {
-      const messages = [createUserMessage({content:[{type:'text',text}],source:{kind:'user'}})]
+      const messages = [createUserMessage({ content:[{ type:'text',text }],source:{ kind:'user' } })]
       const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
-        {modelSelection:{provider:'mock',model:'mock'},messages,turn:1,step,signal:SIGNAL},
-        async () => ({kind:'enter' as const,messages}))
+        { modelSelection:{ provider:'mock',model:'mock' },messages,turn:1,step,signal:SIGNAL },
+        async () => ({ kind:'enter' as const,messages }))
       if (decision.kind==='enter') for(const message of decision.messages)
-        session.append('user/message',message,{surfaceOp:'append'})
+        session.append('user/message',message,{ surfaceOp:'append' })
       return castudioContext.cadScopes.get(session)
     }
     const review = '【约束建模 · 先分析】本轮只读。等待用户明确确认。'
     const confirm = '已确认的建模要求（仅以下条目，附图作为参考）：\n• 孔径 12 mm\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
     expect((await send(1,review))?.reviewing).toBe(true)
-    expect(await send(2,confirm)).toMatchObject({reviewing:false,confirmed:['孔径 12 mm']})
+    expect(await send(2,confirm)).toMatchObject({ reviewing:false,confirmed:['孔径 12 mm'] })
+    expect(castudioContext.cadScopes.get(session)?.pending?.stage).toBe('建模')
+    const confirmedText = contextTexts(session).at(-1)
+    expect(confirmedText).toContain('当前唯一有效的确认清单')
+    expect(confirmedText).toMatch(/新要求与仍有效的确认项冲突.*请用户修订和重新确认该项.*确认前不按新值修改或发布/)
+    expect(confirmedText).not.toContain('按有效要求把决定相似度的特征建进 CAD')
+    expect(confirmedText).not.toContain('待确认约束每行一项')
+    expect(confirmedText).not.toMatch(/reference_image|candidate_views|surface_sample|剖面箭头|附图坐标/)
+    expect(confirmedText).toContain('section 仅测量，省略 depths、target、tolerance 和 annotation')
+    expect(confirmedText).toContain('剖面实测不代替数值验收')
+    expect(confirmedText).toContain('未写 ± 的确认行按标称值判定，其余缺公差不判通过')
+    expect(confirmedText).toContain('只有 accepted 为真才能说约束验收通过')
+    await fire(ctx, agent, 2, 1)
+    expect(castudioContext.cadScopes.get(session)?.pending).toBeUndefined()
+    expect(castudioContext.cadScopes.get(session)?.confirmed).toEqual(['孔径 12 mm'])
     expect((await send(3,review))?.reviewing).toBe(true)
     expect((await send(4,'可以'))?.reviewing).toBe(true)
     expect((await send(5,confirm))?.reviewing).toBe(true)
     await send(6,review)
     expect(await send(7,'确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'))
-      .toMatchObject({reviewing:false,confirmed:[],withdrawn:['孔径 12 mm']})
+      .toMatchObject({ reviewing:false,confirmed:[],withdrawn:['孔径 12 mm'] })
+    expect(castudioContext.cadScopes.get(session)?.pending).toBeUndefined()
   })
   it('offers independent creation for unpublished references while respecting review and stale pins', async () => {
     const fake = await fakeCastudio()
@@ -273,6 +593,37 @@ describe('castudio-context injection', () => {
       expect(scope?.target?.partId).toBe(projectId === 'project-a' ? 'stable' : undefined)
     }
   })
+  it.each(['ordinary', 'review'])('grounds asymmetric details in the source and current build in %s mode', async (mode) => {
+    const { session, send, review, overall } = await photoSession()
+    await send(1, mode === 'review' ? review : '按工程图标注的尺寸建模', overall)
+    expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(mode === 'review')
+    const text = contextTexts(session)[0]!
+    expect(text).toMatch(/工程图、照片或产品渲染图.*复刻对象与风格借鉴.*特写.*同一零件.*透视.*禁止按像素/)
+    expect(text).toMatch(/截面.*曲线轮廓.*过渡.*独立小件.*有无、数量、形状、凸凹、连接和可见性.*未知，不判缺失/)
+    expect(text).toMatch(/同一零件全貌与局部.*未核实.*不自动判定或阻止发布/)
+    expect(text).toMatch(/profile.*独立法向依据.*normal_angle.*不能证明整段相切或曲率连续/)
+    expect(text).toMatch(/用户明示的数量、贯通、保持不变和位置要求.*基准与方向.*不因附图降为【参考】/)
+    expect(text).toContain('“可见 N 个”，只作【参考】，不推算总数')
+    expect(text).not.toContain('数量、贯通、对称、居中和共线等写成【参考】')
+    expect(text.includes('待确认约束每行一项')).toBe(mode === 'review')
+    expect(text).toMatch(/已发布件.*features.*models.*省略 run，不传 revision.*不为看图发布/)
+    expect(text).toContain('viewSet="detail"')
+    expect(text).toContain('不从风格参考或透视照片推定尺度')
+    expect(text).toContain('单张图只描述可见形态，不能据此断定精确曲面类型、隐藏深度或是否贯通。')
+    expect(text.includes('直接采用清晰、单位和对应特征明确且无冲突的尺寸与公差，无需再次确认')).toBe(mode === 'ordinary')
+    expect(text.includes('可辨标注仅作候选，执行时只用用户确认并保留的条目')).toBe(mode === 'review')
+    expect(text).not.toMatch(/确认后使用|不能用参考图当数值依据/)
+    for (const rule of ['剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性'])
+      expect(text).toContain(rule)
+    expect(text).toContain('图面向右 × 图面向上指向观察者')
+    expect(text).toMatch(/从背面看，左右次序反转.*单一侧视.*隐藏方向或对称/)
+    expect(text).toMatch(/区分镜像方案的基准.*位置.*形态.*投影相接不证明接触/)
+    expect(text).toContain(mode === 'review' ? '判定镜像或设计关键定位所需的基准关系不计入两条上限' : '普通模式按用户明确给出的要求执行，不主动添加确认表')
+    expect(text).toMatch(new RegExp(String.raw`发布前.*action="candidate_views".*run 和 stepPath.*primary.*opposite.*sha256.*front \+X\/\+Z.*back −X\/\+Z.*旧视口.*不翻转整个装配`))
+    expect(text).toContain('{kind:"side",a:datumFace,b:featureFace,direction:[x,y,z]}')
+    expect(text).toMatch(/投影范围中点之差 B−A，负左正右.*不证明意图或可见性.*alignment.*profile.*省略 target、tolerance、annotation/)
+    expect(text).toContain('纯测量不填 inspectionRun。unknown 或 pending 不算通过')
+  })
   it('limits a CAD session to the workspace and selected revision, excluding other clients', async () => {
     const fake = await fakeCastudio()
     const { ctx } = await mount({ url: fake.url })
@@ -284,9 +635,38 @@ describe('castudio-context injection', () => {
     await fire(ctx, sessionAgent(session), 1, 1)
     expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(true)
     expect(contextTexts(session)[0]).toContain('"revision":"r7"')
-    for (const rule of ['每孔移动多少', '剖面箭头', '用另一视图排除深度和朝向歧义', '折向和厚度连续性', '忽略参考图内所有数字', '未写 ± 的确认行按标称值判定，其余缺公差不判通过', '不要主动附加软件格式或原生特征树免责声明',
+    expect(contextTexts(session)[0]).toContain('用 cad_part build 只传 source 重建')
+    expect(contextTexts(session)[0]).toContain('数值相同的独立尺寸保持独立')
+    expect(contextTexts(session)[0]).toContain('用用户的语言按设计用途简明命名输入、特征和工作平面')
+    expect(contextTexts(session)[0]).toContain('必要时注明基准或方向')
+    expect(contextTexts(session)[0]).toContain('cad.Workplane(label=')
+    expect(contextTexts(session)[0]).toContain('不能据此推算实体实例数或证明 CATIA 联动')
+    expect(contextTexts(session)[0]).not.toMatch(/2 到 6 个字|不写单位、方向说明|每个独立尺寸都写|0\.5 到 2 倍|简单件也先拆成/)
+    expect(contextTexts(session)[0]).toContain('否则用 # ui: number(unit="mm", label="名称")')
+    expect(contextTexts(session)[0]).toContain('parameterEvidence 和关联节点')
+    expect(contextTexts(session)[0]).toContain('localUseCount 对映射、仅依赖或未追踪节点去重')
+    expect(contextTexts(session)[0]).toContain('列全影响步骤前，沿用同一修订和参数查询，将 nextFeatureOffset 原样传给 featureOffset，直到不再返回。truncated 时说明遗漏。controlAnalysis 缺失或为 unknown 时不能排除其他用途，不能据此断言无影响。')
+    expect(contextTexts(session)[0]).toContain('.coserve/skills/castudio/references/catpart-receipts.md')
+    expect(contextTexts(session)[0]).toContain('cad_part design 的 parameterLabel 只用源码原始标签，不用通配符、界面自动翻译或自动加空格的名称。按 selectedParameter 追踪。标签不明或重复时，先从所选发布版本核实源码参数名，不猜、不改。')
+    expect(contextTexts(session)[0]).toContain('一行可驱动多个实例')
+    expect(contextTexts(session)[0]).toContain('操作前紧邻写 # ---- feature: 用途 ----')
+    expect(contextTexts(session)[0]).toContain('directHeading=true 表示该操作直接声明了标题')
+    expect(contextTexts(session)[0]).toContain('循环和阵列中也保留引用。保留具名工程参数和原式，分母沿用实际参数表达式，不把用户给的舍入值猜成分数。')
+    expect(contextTexts(session)[0]).toContain('hasUntracedUse')
+    expect(contextTexts(session)[0]).toContain('designFeedback.parameterGaps 仅提示参数追踪缺口，不阻止发布')
+    expect(contextTexts(session)[0]).toContain('最多列六条示例，同一参数可同时有 dependencyOnly（路径已知，缺少尺寸映射）和 untraced（无可靠路径）')
+    expect(contextTexts(session)[0]).toContain('仅当缺口影响本次修改时，按示例的 parameter、featureId 和可用的 path 核对对应源码')
+    expect(contextTexts(session)[0]).toContain('保留设计意图和非线性关系，不因数值相同合并参数')
+    expect(contextTexts(session)[0]).toContain('无论有无提示，都不能据此判断参数相等、独立或在 CATIA 中联动')
+    expect(contextTexts(session)[0]).toContain('仅当共享参数的所有引用都应联动时，核对 cad_part features 中主入口的 parameterLinks，在 parameterEdit 中加上完整的 affectedLines')
+    expect(contextTexts(session)[0]).toContain('已发布入口默认沿用原引擎')
+    expect(contextTexts(session)[0]).toContain('源码冲突只重读核对一次')
+    expect(contextTexts(session)[0]).toContain('不让用户编辑源码或手动构建')
+    expect(contextTexts(session)[0]).not.toMatch(/candidate_views|剖面箭头|附图坐标/)
+    expect(contextTexts(session)[0]).toContain('### 待确认约束')
+    for (const rule of ['不要主动附加软件格式或原生特征树免责声明',
       '数值约束和参考约束都须用户明确确认，二者均可选', '不为参考关系索要精确尺寸',
-      '禁止用候选模型反填', 'annotation', '全部进出深度 depths', 'normal_angle', '不外推全曲面'])
+      '禁止用候选模型反填', 'annotation', 'section 仅测量，省略 depths', 'normal_angle', '不外推全曲面'])
       expect(contextTexts(session)[0]).toContain(rule)
     expect(contextTexts(session)[0]).not.toContain('Bracket')
   })
@@ -775,6 +1155,10 @@ describe('castudio-context prior-reading resilience', () => {
 })
 
 describe('castudio-context configuration', () => {
+  it('rejects a negative continuation budget', async () => {
+    await expect(mount({ continuationBudget: -1 })).rejects.toThrow('continuationBudget')
+  })
+
   it('rejects a non-URL service origin at plugin load', async () => {
     await expect(mount({ url: 'not a url' })).rejects.toThrow(/valid URL/)
   })
