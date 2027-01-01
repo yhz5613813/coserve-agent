@@ -1,5 +1,6 @@
 import type { ParameterLink } from '../../shared/parameter-links';
 import type { CadInspectionJob } from '../../shared/cad-inspections';
+import { canonicalRow } from '../../shared/constraint-rows';
 
 /** A published run is the only inspection allowed to supply a verdict for its revision. */
 export type InspectionPin = { run: string; sha256: string; count: number };
@@ -40,7 +41,7 @@ export function publishedReadings(pin?: InspectionPin, job?: CadInspectionJob) {
 
 /** Bind an edited scalar independently of any candidate geometry. Compound or ambiguous rows stay open. */
 export function dimension(title: string) {
-  const text = title.replace(/\s/g, '').replace(/。$/, '').replace(/(数量(?:为|=|:|：)?\d+)[处条]$/, '$1个');
+  const text = canonicalRow(title).replace(/\s/g, '').replace(/。$/, '').replace(/(数量(?:为|=|:|：)?\d+)[处条]$/, '$1个');
   const match = /^([^\d±<>≤≥≈~]+?)(轴向长度|外圆直径|厚度|长度|宽度|直径|轴径|外径|孔径|半径|数量|长|宽|厚)(?:[（(]每[侧端段个件处孔][）)])?(?:均为|各为|为|=|:|：)?[ØΦφ⌀]?(\d+(?:\.\d+)?)(毫米|厘米|mm|cm|个)?(?:[，,]?(?:公差)?±(\d+(?:\.\d+)?)(毫米|厘米|mm|cm)?)?$/i.exec(text);
   if (!match || /约|至少|至多|大于|小于|不超过|以上|以下/.test(match[1])) return;
   const subject = match[1].replace(/·$/, '').replace(/的$/, '');
@@ -60,7 +61,7 @@ export function linkDimension(title: string, links: ParameterLink[]) {
   if (!spec || !Number.isFinite(spec.target)) return;
   const key = (s: string) => s.replace(/[\s·]/g, '');
   const label = key(spec.label);
-  const matches = links.filter(p => key(p.label) === label || p.name === label);
+  const matches = links.filter(p => key(canonicalRow(p.label)) === label || p.name === label);
   if (matches.length !== 1) return;
   const [parameter] = matches;
   const unit = parameter.unit?.toLowerCase();

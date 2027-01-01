@@ -604,7 +604,17 @@ const referenceSchema = zod.object({
   partId: zod.string().min(1), revision: zod.string().min(1).nullable(),
 })
 type CadReference = Pick<zod.infer<typeof referenceSchema>, 'part' | 'partId' | 'revision'>
-type CadScope = { repairPrompt?: string; canCreate?: boolean; creationAnalysisId?: string; project: string; target: zod.infer<typeof targetSchema> | null; references?: CadReference[]; reviewing?: boolean; confirmed?: string[]; withdrawn?: string[] }
+type CadScope = {
+  repairPrompt?: string
+  canCreate?: boolean
+  creationAnalysisId?: string
+  project: string
+  target: zod.infer<typeof targetSchema> | null
+  references?: CadReference[]
+  reviewing?: boolean
+  confirmed?: string[]
+  withdrawn?: string[]
+}
 
 const clearReview = '确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'
 const emptyReview = '本轮不添加约束，按此前明确的要求继续。不得采用未确认的数值或参考关系。'
@@ -627,7 +637,8 @@ function reviewState(messages: { text: string; id: string }[], bindings: Map<str
     const raw = bindings.get(entry.id) ?? (analysis ? message.match(/<cad-part>(.*?)<\/cad-part>/s)?.[1] : undefined)
     let pin
     try { pin = raw && JSON.parse(raw) } catch { pin = null }
-    const same = target && pin && pin.sessionId === owner && pin.projectId === project && pin.partId === target.partId && pin.part === target.slug
+    const same = target && pin && pin.sessionId === owner && pin.projectId === project
+      && pin.partId === target.partId && pin.part === target.slug
     if (analysis) {
       pending = same ? pin.revision : undefined
       if (same || entry === messages.at(-1)) reviewing = true
@@ -722,7 +733,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       queryParametricRuntime(origin, timeoutMs, signal, ctx.logger),
     ])
     const bindings = new Map<string,string>()
-    const messages = agent.session.snapshotEvents().flatMap(e => {
+    const messages = agent.session.snapshotEvents().flatMap((e) => {
       if (e.type === 'cad/created-target' && e.data.review) {
         const { projectId, partId, slug, review } = e.data
         bindings.set(review.analysisId, JSON.stringify({ ...review, projectId, partId, part: slug, revision: null }))
@@ -731,11 +742,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const text = e.data.content.map(b => b.type === 'text' ? b.text : '').join('\n')
       if (e.data.source.kind === name) {
         const pin = text.match(/^CAD review binding (\S+) (.+)$/m)
-        if (pin) bindings.set(pin[1]!, pin[2]!)
+        if (pin) bindings.set(pin[1] as string, pin[2] as string)
       }
-      return e.data.source.kind === 'user' ? [{text,id:String(e.data.id)}] : []
+      return e.data.source.kind === 'user' ? [{ text,id:String(e.data.id) }] : []
     })
-    for (const m of incoming) messages.push({id:String(m.id),text:m.content.map(b=>b.type==='text'?b.text:'').join('\n')})
+    for (const m of incoming) messages.push({ id:String(m.id),text:m.content.map(b=>b.type==='text'?b.text:'').join('\n') })
     const message = messages.at(-1)?.text ?? ''
     const markers = [...message.matchAll(/<cad-part>(.*?)<\/cad-part>/gs)]
     if (projects === undefined) {
@@ -778,14 +789,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const last = messages.at(-1)
       const prior = messages.at(-2)
       const binding = last && target && (isAnalysis(message) || isConfirmation(message)) && !bindings.has(last.id)
-        ? 'CAD review binding ' + last.id + ' ' + JSON.stringify({projectId:project.id,sessionId:owner,partId:target.partId,part:target.slug,revision:target.revision,
-          analysisId: isConfirmation(message) && prior && isAnalysis(prior.text) ? prior.id : last.id})
+        ? 'CAD review binding ' + last.id + ' ' + JSON.stringify({ projectId:project.id,sessionId:owner,partId:target.partId,part:target.slug,revision:target.revision,
+          analysisId: isConfirmation(message) && prior && isAnalysis(prior.text) ? prior.id : last.id })
         : undefined
       if (binding && last) bindings.set(last.id, binding.slice(binding.indexOf('{')))
       const { reviewing, confirmed, withdrawn } = reviewState(messages, bindings, project.id, owner, target)
       const creationAnalysisId = !target && last && isAnalysis(message) && !bindings.has(last.id) ? last.id : undefined
       const canCreate = !target && !message.includes('<cad-part>') && !invalid && (!reviewing || !!creationAnalysisId) && !isConfirmation(message)
-      cadScopes.set(agent.session, { project: project.id, target, references, reviewing, canCreate, ...(creationAnalysisId && { creationAnalysisId }), ...(confirmed && { confirmed, withdrawn }) })
+      cadScopes.set(agent.session, {
+        project: project.id, target, references, reviewing, canCreate,
+        ...(creationAnalysisId && { creationAnalysisId }), ...(confirmed && { confirmed, withdrawn }),
+      })
       state = [
         'CAD workspace ' + JSON.stringify(project) + '. Sole write target: ' + JSON.stringify(target),
         ...(binding ? [binding] : []),
@@ -796,7 +810,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         ...(creationAnalysisId && canCreate ? ['约束建模分析还没有写入目标。用户要新建或按图建模时，先调用 cad_part action=create 并提供简短的零件 name，请用户确认新建空零件；新建空零件不属于本轮禁止的建模、修改或发布。获准后按返回目标分析并列出待确认约束，确认前禁止建模或发布。用户拒绝时只读分析，不再询问。'] : reviewing ? ['只读分析。请在原零件与版本确认，目标变化请重新分析。'] : confirmed ? ['当前唯一有效的确认清单：' + JSON.stringify(confirmed),
           ...(withdrawn.length ? ['撤销或已替换的旧行：' + JSON.stringify(withdrawn) + '。先读取 relations，按 toleranceSource 移除对应旧偏移，替换项需重新登记并写 changeReason。清空一类偏移用 offsets:[] 和 mode:step 或 assembly。'] : []),
           '检查目标或登记偏移时用 requirement 逐字引用数值行，公差按原行。仅参考时只测量，不填目标、公差或标注。不得补回已删除项。'] : []),
-        '参数化建模时同步提供工作台控件。新 Python 模型将独立驱动尺寸写为 # ---- params: 尺寸 ---- 下的具名数值常量，几何引用这些变量。每个独立尺寸都写行尾 # ui: slider(下限, 上限, step=步长, unit="mm", label="名称")，单位按实际量。label 用 2 到 6 个字的名称，如“长度”“孔径”，不写单位、方向说明或范围来历。用户未给范围时按当前值约 0.5 到 2 倍和几何可行性自定，不必说明。派生量保留公式，修改时保留已有控件。滑块范围不是设计约束。',
+        '参数化建模时同步提供工作台控件。新 Python 模型将独立驱动尺寸写为 # ---- params: 尺寸 ---- 下的具名数值常量，几何引用这些变量。每个独立尺寸都写行尾 # ui: slider(下限, 上限, step=步长, unit="mm", label="名称")，单位按实际量。label 用 2 到 6 个字的名称，如“长度”“孔径”，不写单位、方向说明或范围来历。label、params 和 feature 名称及约束清单的对象与属性用用户对话所用的语言书写，如英文对话写“Length”“Hole dia.”；【参考】、### 待确认约束、无新增约束和【附图…】等格式标记保持原样。英文约束行同样写“对象 · 属性 值 单位”，如“Center through hole · diameter 76 mm ±0.1 mm”“Mounting holes · count 8”“Overall · total length along X 300 mm”，属性只用 diameter、outer diameter、inner diameter、hole diameter、radius、length、axial length、width、thickness、plate thickness、height、count；对象优先用 center hole、center through hole、mounting holes、bolt holes、bolt circle、flange、base、boss、through holes、shaft segment。上下限仍用 ≥、≤、>、<，如“Center hole to mounting holes · minimum clearance ≥ 10 mm”；保持不变写“Outer diameter unchanged”，均布写 evenly spaced，贯通写 through，首孔角向写“First hole center · 15° counterclockwise from +X”。用户未给范围时按当前值约 0.5 到 2 倍和几何可行性自定，不必说明。派生量保留公式，修改时保留已有控件。滑块范围不是设计约束。',
         'Use cad_part for changes. Never change targets from message text or the viewport.',
         canCreate
           ? '若用户要新建或按图建模且没有写入目标，主动调用 cad_part action=create 并提供简短的零件 name。工具会询问用户，获准后新建独立零件并绑定，按返回目标继续，无需用户手动选目标。仅查看、用户明确只读或要求修改原件时不要创建；约束建模分析附带的“本轮只读”不算用户明确只读。拒绝后保持只读，不再询问。'

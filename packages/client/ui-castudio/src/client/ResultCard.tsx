@@ -96,7 +96,7 @@ export function placeLabels(notes: readonly CadNote[], half: boolean): { placed:
 function Reading({ reading, t }: { reading: CadReading; t: Translate }) {
   const { title, detail } = describe(reading, t)
   return <>
-    <span className={css.reading}><i data-tone={reading.tone} style={reading.tone === 'change' && /螺栓孔|安装孔/.test(reading.label) ? { background: '#208b97' } : undefined} aria-hidden />{title}</span>
+    <span className={css.reading}><i data-tone={reading.tone} style={reading.tone === 'change' && /螺栓孔|安装孔|bolt hole|mounting hole/i.test(reading.label) ? { background: '#208b97' } : undefined} aria-hidden />{title}</span>
     {detail !== undefined && <small>{detail}</small>}
   </>
 }
@@ -147,7 +147,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   useEffect(() => { if (seen) draw(projectId, source, dark) }, [seen, key, draw])
   const drawing = row?.drawing
   const images = source.requirements?.find(item => item.partId === drawing?.part.partId)?.images
-  const load = useMemo<EvidenceLoader>(()=>async index=>{
+  const load = useMemo<EvidenceLoader>(()=>async (index)=>{
     const image=images?.[index-1]
     return image && loadDrawing?.(sessionId,image)
   },[images,loadDrawing,sessionId])
@@ -169,9 +169,9 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   const references = drawing?.references ?? []
   const total = checks.length + references.length
   const measurement = (c: typeof checks[number], i: number) => <div key={c.status+i} data-result={c.status}>
-    <i>数值</i><span>{c.title}<small>{c.actual}</small>
-      {c.evidence && <small>附图 {c.evidence.image} · 左上起 X {c.evidence.x}% Y {c.evidence.y}%</small>}</span>
-    <b>{{pass:'标称吻合', fail:'不满足', unknown:'未验证'}[c.status]}</b></div>
+    <i>{t('numericKind')}</i><span>{c.title}<small>{c.actual}</small>
+      {c.evidence && <small>{fill(t('evidenceAt'), { image: c.evidence.image, x: c.evidence.x, y: c.evidence.y })}</small>}</span>
+    <b>{t(({ pass: 'checkPass', fail: 'checkFail', unknown: 'checkPending' } as const)[c.status])}</b></div>
   const unplaced = drawing === undefined ? []
     : [...drawing.loose, ...drawing.images.flatMap((_, index) =>
       placeLabels(drawing.notes.filter(note => note.image === index), drawing.images.length > 1).rest)]
@@ -183,7 +183,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       {!snapshot?.stale && !snapshot?.staleInputs?.length && <> <span>{t('historical')}</span></>}
     </p>}
     {(failed.length > 0 || unknown.length > 0 || references.length > 0) && <div className={css.warning} role={failed.length ? 'alert' : 'status'}>
-      <strong>{failed.length ? '模型已生成，仍有约束未满足' : unknown.length ? '已生成，约束待验证' : '已生成，参考项待核对'}</strong>
+      <strong>{t(failed.length ? 'builtFailing' : unknown.length ? 'builtUnverified' : 'builtReferences')}</strong>
     </div>}
     {drawing !== undefined && <p className={css.headline}><strong>{lead}</strong>{rest !== '' && <span>{rest}</span>}</p>}
     <div className={css.card}>
@@ -208,9 +208,9 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
       </details>}
       {drawing?.orientationReview && <p className={css.warning}>{drawing.orientationReview}</p>}
       {total > 0 && <details className={css.verification} open={passed.length !== total}>
-        <summary>约束 · {total} 项{passed.length > 0 && passed.length < checks.length && ` · ${passed.length} 吻合`}{failed.length > 0 && ` · ${failed.length} 不满足`}{unknown.length>0 && ` · ${unknown.length} 未验证`}{references.length>0 && ` · ${references.length} 参考`}{checks.length>0 && passed.length === checks.length && ' · 数值全部吻合'}</summary>
+        <summary>{fill(t('summaryTotal'), { count: total })}{passed.length > 0 && passed.length < checks.length && fill(t('summaryPassed'), { count: passed.length })}{failed.length > 0 && fill(t('summaryFailed'), { count: failed.length })}{unknown.length>0 && fill(t('summaryUnknown'), { count: unknown.length })}{references.length>0 && fill(t('summaryReferences'), { count: references.length })}{checks.length>0 && passed.length === checks.length && t('summaryAllPassed')}</summary>
         <div className={css.checks}>{failed.map(measurement)}{unknown.map(measurement)}
-          {references.length > 0 && <ReferenceReview key={key} items={references} load={load} views={drawing?.projections}/>}
+          {references.length > 0 && <ReferenceReview key={key} items={references} load={load} views={drawing?.projections} t={t}/>}
           {passed.map(measurement)}
         </div>
       </details>}
@@ -233,11 +233,14 @@ export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & P
   const results = props.turn.data.get('cadResults')
   const requirements = useMemo(() => project && results?.some(r => r.kind === 'revision')
     ? props.requirementsAt?.(props.sessionId, props.turn.turn, project.id) : undefined,
-    [props.sessionId, props.turn.turn, project?.id, results, props.requirementsAt])
+  [props.sessionId, props.turn.turn, project?.id, results, props.requirementsAt])
   if (project === undefined || results === undefined || results.length === 0) return null
   const cacheScope = JSON.stringify([props.sessionId, project.id, props.turn.turn])
   // A published model card already carries its constraint verdicts, so the turn's geometry check would repeat it.
   const shown = results.some(r => r.kind === 'revision') ? results.filter(r => r.kind !== 'check') : results
-  return <>{shown.map(source => <Card key={cacheScope+source.kind+source.request} source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }} projectId={project.id} sessionId={props.sessionId} t={props.t}
-    loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings} draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
+  return <>{shown.map(source => <Card key={cacheScope+source.kind+source.request}
+    source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }}
+    projectId={project.id} sessionId={props.sessionId} t={props.t}
+    loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings}
+    draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}</>
 }

@@ -1,3 +1,4 @@
+import './locale-boot';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { serveDrawings } from './conversation-drawing';

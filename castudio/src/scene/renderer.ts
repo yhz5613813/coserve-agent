@@ -14,6 +14,7 @@ import { resolveReview, type PreviewIdentity } from './review-selection';
 import { metricInput } from './metric-input';
 import { measureInWorker } from './measure';
 import type { ViewportState } from '../../shared/viewport';
+import { tr } from '../../shared/i18n';
 
 /** View direction, distance relative to a fitted view and target relative to the model centre in model radii. */
 export type Stance = { direction: [number, number, number]; zoom: number; pan: [number, number, number] };
@@ -112,7 +113,7 @@ export class CadRenderer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.12;
     this.renderer.localClippingEnabled = true; this.renderer.shadowMap.enabled = true;
-    this.renderer.domElement.setAttribute('aria-label', '三维模型视口'); host.append(this.renderer.domElement);
+    this.renderer.domElement.setAttribute('aria-label', tr('三维模型视口', '3D model viewport')); host.append(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.01, 100000); this.camera.up.set(0, 0, 1);
     this.camera.position.set(140, -180, 140);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement); this.controls.enableDamping = true;
@@ -384,7 +385,7 @@ export class CadRenderer {
     if (rows.length === 1) {
       const mesh = this.meshes[rows[0].mesh];
       this.select(mesh.uuid, (mesh.userData.step as StepEvidence).faces[rows[0].face].first, undefined, true);
-    } else if (rows.length) this.selectFeature('选区 · ' + rows.length + ' 面', rows, true);
+    } else if (rows.length) this.selectFeature(tr('选区 · ' + rows.length + ' 面', `Selection · ${rows.length} faces`), rows, true);
     else this.select(null);
   }
   /** The first visible, unclipped surface under the pointer. */
@@ -635,7 +636,7 @@ export class CadRenderer {
   measure(anchor: ReviewAnchor, signal: AbortSignal) {
     this.settle();
     const { mesh, triangle } = resolveReview(this.meshes, this.identity, anchor);
-    const frame = this.measurementFrames.get(mesh.uuid); if (!frame) throw new Error('测量坐标系已失效，请重新载入模型');
+    const frame = this.measurementFrames.get(mesh.uuid); if (!frame) throw new Error(tr('测量坐标系已失效，请重新载入模型', 'The measurement frame is no longer valid. Reload the model'));
     const face = faceForTriangle(mesh.userData.step as StepEvidence | undefined, triangle);
     return measureInWorker(metricInput(mesh, frame, face?.firstTriangle ?? triangle ?? 0, face?.lastTriangle ?? triangle), signal);
   }
@@ -813,14 +814,14 @@ export class CadRenderer {
       object.castShadow = true;
       this.measurementFrames.set(object.uuid, object.matrixWorld.clone());
       object.userData.reviewKey = `mesh/${this.meshes.length}`;
-      if (!object.name) object.name = `部件 ${this.meshes.length + 1}`;
+      if (!object.name) object.name = tr(`部件 ${this.meshes.length + 1}`, `Part ${this.meshes.length + 1}`);
       let outline = outlines.get(object.geometry);
       if (!outline) { outline = new THREE.EdgesGeometry(object.geometry, 26); outlines.set(object.geometry, outline); }
       const line = new THREE.LineSegments(outline, outlineMaterial);
       line.raycast = () => {}; object.add(line); this.edges.push(line); this.meshes.push(object); this.originals.set(object.uuid, object.position.clone());
     });
     this.bounds.setFromObject(group); const size = this.bounds.getSize(new THREE.Vector3());
-    if (!Number.isFinite(size.length()) || size.length() === 0) throw new Error('模型没有可显示的有效几何');
+    if (!Number.isFinite(size.length()) || size.length() === 0) throw new Error(tr('模型没有可显示的有效几何', 'The model has no valid geometry to display'));
     this.frameGround(this.bounds);
     this.setOptions(this.options);
     const refit = !previous || size.length() > previous * 3 || size.length() < previous / 2;
@@ -943,7 +944,7 @@ export class CadRenderer {
       placement.compose(this.originals.get(mesh.uuid) ?? mesh.position, mesh.quaternion, mesh.scale).premultiply(mesh.parent?.matrixWorld ?? new THREE.Matrix4());
       const part = new THREE.Mesh(mesh.geometry, mesh.material); part.name = mesh.name; placement.decompose(part.position, part.quaternion, part.scale); root.add(part);
     }
-    if (!root.children.length) throw new Error('没有可见的网格可导出');
+    if (!root.children.length) throw new Error(tr('没有可见的网格可导出', 'No visible meshes to export'));
     if (format === 'glb') {
       const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js'); root.rotation.x = -Math.PI / 2; root.updateMatrixWorld(true);
       return new Blob([await new GLTFExporter().parseAsync(root, { binary: true }) as ArrayBuffer], { type: 'model/gltf-binary' });

@@ -19,8 +19,8 @@ it('keeps questions out of the approval sheet, even when formatted as bullets', 
 it('tracks newly bound parts without a chip and replaces only the edited part after publication', () => {
   const entries:unknown[]=[]
   function send(id:string,partId:string,revision:string|null,text:string,analysisId=id) {
-    for(const [kind,content] of [['castudio-context','CAD review binding '+id+' '+JSON.stringify({projectId:'p',sessionId:'s',partId,revision,analysisId})],['user',text]] as const)
-      entries.push({type:'event',event:{type:'user/message',data:{id,source:{kind},content:[{type:'text',text:content}]}}})
+    for(const [kind,content] of [['castudio-context','CAD review binding '+id+' '+JSON.stringify({ projectId:'p',sessionId:'s',partId,revision,analysisId })],['user',text]] as const)
+      entries.push({ type:'event',event:{ type:'user/message',data:{ id,source:{ kind },content:[{ type:'text',text:content }] } } })
   }
   const read=()=>constraintHistory(entries as unknown as Parameters<typeof constraintHistory>[0],'s').confirmed.map(c=>[c.partId,c.rows])
   send('a','one',null,analysisRequest)
@@ -34,9 +34,9 @@ it('tracks newly bound parts without a chip and replaces only the edited part af
 })
 
 it('archives attachments only for the same analysis, session, part and revision', () => {
-  const message = (kind:string,id:string,text:string) => ({type:'event',event:{type:'user/message',data:{id,source:{kind},content:[{type:'text',text}]}}})
+  const message = (kind:string,id:string,text:string) => ({ type:'event',event:{ type:'user/message',data:{ id,source:{ kind },content:[{ type:'text',text }] } } })
   const pin = (id:string,revision:string,analysisId='a') => message('castudio-context','ctx'+id,
-    'CAD review binding '+id+' '+JSON.stringify({projectId:'project',sessionId:'s',partId:'a',revision,analysisId}))
+    'CAD review binding '+id+' '+JSON.stringify({ projectId:'project',sessionId:'s',partId:'a',revision,analysisId }))
   const read = (rev:string,analysisId='a',session='s') => constraintHistory([
     pin('a','r1'), message('user','a',request('a')), pin('b',rev,analysisId), message('user','b',confirmed),
   ] as unknown as Parameters<typeof constraintHistory>[0],session).confirmed
@@ -77,14 +77,14 @@ it('allows a reference alone or no new requirements without auto-confirming a pr
 })
 
 it('binds a confirmed region to its original attachment even after a later analysis', () => {
-  const image = (attachmentId:string) => ({type:'image',attachment:{attachmentId}})
-  const event = (text:string, ...images:unknown[]) => ({ type:'event', event:{ type:'user/message', data:{source:{kind:'user'},content:[{type:'text',text},...images]} } })
+  const image = (attachmentId:string) => ({ type:'image',attachment:{ attachmentId } })
+  const event = (text:string, ...images:unknown[]) => ({ type:'event', event:{ type:'user/message', data:{ source:{ kind:'user' },content:[{ type:'text',text },...images] } } })
   const entries = [event(request('a'),image('first')),event(confirmed),event(request('a'),image('next'))]
   const state = constraintHistory(entries as unknown as Parameters<typeof constraintHistory>[0])
   expect(state.confirmed[0]?.images?.[0]?.attachmentId).toBe('first')
   expect(state.images[0]?.attachmentId).toBe('next')
   const pinned = '【参考】轮廓【附图1 左上起 X10.0% Y15.0% W70.0% H50.0%】'
-  const reply = {type:'event',event:{seq:7,type:'assistant/message',data:{message:{content:[{type:'text',text:'### 待确认约束\n- 【参考】轮廓'}]}}}}
+  const reply = { type:'event',event:{ seq:7,type:'assistant/message',data:{ message:{ content:[{ type:'text',text:'### 待确认约束\n- 【参考】轮廓' }] } } } }
   const subsequent = (part:string,...images:unknown[])=>constraintHistory([entries[0],event([confirmedHeader,'• '+pinned,confirmedEnd].join('\n')),event(request(part),...images),reply] as unknown as Parameters<typeof constraintHistory>[0])
   expect(subsequent('a').proposal?.rows).toEqual([pinned])
   expect(subsequent('a',image('new')).proposal?.rows).toEqual(['【参考】轮廓'])
@@ -129,7 +129,15 @@ it('compares decimal lengths without dropping evidence or mixing separate featur
 })
 
 it('distinguishes keeping the prior list from explicitly clearing it', async () => {
-  const {clearReviewedRows,continueWithoutRows}=await import('../src/client/constraint-review.ts')
+  const { clearReviewedRows,continueWithoutRows }=await import('../src/client/constraint-review.ts')
   expect(history(request('a'),proposal,confirmed,request('a'),continueWithoutRows).confirmed[0]?.rows).toHaveLength(2)
   expect(history(request('a'),proposal,confirmed,request('a'),clearReviewedRows).confirmed[0]?.rows).toEqual([])
+})
+
+it('reads English rows: relations become references and an English closing request is not a row', () => {
+  expect(proposedRows('### 待确认约束\n- Center through hole · diameter 76 mm ±0.1 mm\n- Mounting holes · count 8\n'
+    + '- Slot axis parallel to the base edge\n- 【参考】Mounting holes · through\n- Mounting holes evenly spaced on the bolt circle\nPlease confirm the above constraints.'))
+    .toEqual(['Center through hole · diameter 76 mm ±0.1 mm', 'Mounting holes · count 8', '【参考】Slot axis parallel to the base edge',
+      '【参考】Mounting holes · through', 'Mounting holes evenly spaced on the bolt circle'])
+  expect(proposalRows('### 待确认约束\n- Center hole · diameter 76 mm\nPlease confirm the tolerance of the center hole.')).toBeUndefined()
 })

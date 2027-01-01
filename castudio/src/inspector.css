@@ -69,7 +69,7 @@
 }
 .pi-constraint-note:empty{display:none}
 .part-inspector .pi-constraint-note{padding:4px 8px}
-.pi-check-list .pi-kind{flex:none;width:24px;color:var(--wb-muted);font-size:11px;font-style:normal;white-space:nowrap}
+.pi-check-list .pi-kind{flex:none;min-width:24px;color:var(--wb-muted);font-size:11px;font-style:normal;white-space:nowrap}
 .part-inspector .pi-row[data-review=different]>small{color:#b47724}
 .studio[data-theme=dark] .part-inspector .pi-row[data-review=different]>small{color:#edb861}
 .part-inspector .pi-checks .pi-subhead>strong{white-space:nowrap}

@@ -11,6 +11,7 @@ import type { CadRenderer, MeshInfo } from '../scene/renderer';
 import { editValue } from './ChangePill';
 import { StageContext, StageRows, type Tone } from './Stage';
 import { pickedFace, sameFace } from './face-feedback';
+import { tr } from '../../shared/i18n';
 
 const shorten = (value: number) => String(Number(value.toPrecision(6)));
 const sizeText = (size: number[]) => size.map(v => shorten(Number(v.toFixed(1)))).join(' × ') + ' mm';
@@ -27,8 +28,8 @@ function Values({ edits, applied }: { edits: ParameterEdit[]; applied: boolean }
   return <StageRows rows={edits.slice(0, most).flatMap((edit): [string, string, Tone?][] => {
     const unit = edit.unit ? ` ${edit.unit}` : '', now = applied && morph !== null ? editValue(edit, morph) : { value: edit.to, text: shorten(edit.to) }, over = outside(edit, now.value);
     const range = edit.min !== undefined && edit.max !== undefined ? `${edit.min} – ${edit.max}` : edit.min !== undefined ? `≥ ${edit.min}` : edit.max !== undefined ? `≤ ${edit.max}` : '';
-    return [[only ? '修改' : parameterLabel(edit), `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${now.text}${unit}`, over ? 'fail' : undefined],
-      ...(range && (only || over) ? [['允许范围', range + unit] as [string, string]] : []), ...(over ? [['超出', shorten(over) + unit, 'fail'] as [string, string, Tone]] : [])];
+    return [[only ? tr('修改', 'Change') : parameterLabel(edit), `${edit.from === undefined ? '' : shorten(edit.from) + ' → '}${now.text}${unit}`, over ? 'fail' : undefined],
+      ...(range && (only || over) ? [[tr('允许范围', 'Allowed range'), range + unit] as [string, string]] : []), ...(over ? [[tr('超出', 'Over by'), shorten(over) + unit, 'fail'] as [string, string, Tone]] : [])];
   })}/>;
 }
 
@@ -115,7 +116,7 @@ export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: Paramete
 
   if (!layer || !shown || !enabled) return null;
   const { edits: values, shape } = shown, done = shown.phase === 'changed' && !morphing, over = values.some(edit => outside(edit, edit.to));
-  const [state, tone] = !done ? ['正在重建', 'busy'] : over ? ['超出范围', 'fail'] : ['已更新', 'pass'];
+  const [state, tone] = !done ? [tr('正在重建', 'Rebuilding'), 'busy'] : over ? [tr('超出范围', 'Out of range'), 'fail'] : [tr('已更新', 'Updated'), 'pass'];
   const selected = pickedFace(meshes, selection), index = shown.targets.findIndex(face => sameFace(face, selected));
   const cycle = () => {
     cursor.current = ((selection === undefined ? cursor.current : index) + 1) % shown.targets.length;
@@ -124,11 +125,11 @@ export function ChangeMarks({ edits, live, meshes, enabled }: { edits?: Paramete
   };
   return createPortal(<div ref={root} className="change-marks" data-leaving={leaving || undefined}>
     <section className="stage-card change-card" role="status">
-      <header>{values.length ? <Ruler/> : <Shapes/>}<strong>{values.length > 1 ? `${values.length} 项尺寸` : values[0] ? parameterLabel(values[0]) : '形状已修改'}</strong><span className="pi-badge" data-tone={tone}>{state}</span></header>
+      <header>{values.length ? <Ruler/> : <Shapes/>}<strong>{values.length > 1 ? tr(`${values.length} 项尺寸`, `${values.length} dimensions`) : values[0] ? parameterLabel(values[0]) : tr('形状已修改', 'Shape changed')}</strong><span className="pi-badge" data-tone={tone}>{state}</span></header>
       {values.length ? <Values edits={values} applied={shown.phase === 'changed'}/>
-        : shape && <StageRows rows={[['变化的面', `${shape.faces} 个`], ['外形', shape.after]]}/>}
-      {shown.targets.length > 0 && <div className="face-legend"><button disabled={!done || leaving} onClick={cycle} title="依次定位受影响的面">
-        <i style={{ background: editColor(values) }}/>{done ? `定位变化面 ${index >= 0 ? (index + 1) + ' / ' : ''}${shown.targets.length}` : '预计变化区域'}
+        : shape && <StageRows rows={[[tr('变化的面', 'Changed faces'), tr(`${shape.faces} 个`, `${shape.faces}`)], [tr('外形', 'Envelope'), shape.after]]}/>}
+      {shown.targets.length > 0 && <div className="face-legend"><button disabled={!done || leaving} onClick={cycle} title={tr('依次定位受影响的面', 'Locate affected faces one by one')}>
+        <i style={{ background: editColor(values) }}/>{done ? tr(`定位变化面 ${index >= 0 ? (index + 1) + ' / ' : ''}${shown.targets.length}`, `Locate changed faces ${index >= 0 ? (index + 1) + ' / ' : ''}${shown.targets.length}`) : tr('预计变化区域', 'Expected change area')}
       </button></div>}
     </section>
   </div>, layer);

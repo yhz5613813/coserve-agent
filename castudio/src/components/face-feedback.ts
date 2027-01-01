@@ -1,6 +1,7 @@
 import type { Face } from '../scene/changes';
 import type { MeshInfo, Selection } from '../scene/renderer';
 import type { ReviewAnchor } from '../../shared/types';
+import { tr } from '../../shared/i18n';
 
 /** Renderer marks use traversal order, which can differ from STEP importer indices. */
 export function pickedFace(meshes: MeshInfo[], selection?: Selection | null) {
@@ -12,9 +13,9 @@ export function pickedFace(meshes: MeshInfo[], selection?: Selection | null) {
 type Address = Pick<Face, 'mesh' | 'face'>;
 export const sameFace = (a: Address, b?: Address) => a.mesh === b?.mesh && a.face === b.face;
 export const surfaceLegend = {
-  plane: { label: '平面', color: '#2284da' },
-  cylinder: { label: '圆柱面', color: '#149565' },
-  free: { label: '其他曲面', color: '#e26c27' },
+  plane: { get label() { return tr('平面', 'Plane'); }, color: '#2284da' },
+  cylinder: { get label() { return tr('圆柱面', 'Cylinder'); }, color: '#149565' },
+  free: { get label() { return tr('其他曲面', 'Other surface'); }, color: '#e26c27' },
 };
 export const pickedColor = '#364e60';
 

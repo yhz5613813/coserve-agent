@@ -11,6 +11,7 @@ import { api, request as apiRequest } from './api';
 import { Viewport, type ViewMemory, type ViewportHandle } from './components/Viewport';
 import { applyViewportCommand, buildViewportState, type ViewportBridgeDeps, type ViewportCommandResult } from './viewport-bridge';
 import type { ViewportCommand, ViewportPanel, ViewportPart } from '../shared/viewport';
+import { tr } from '../shared/i18n';
 import { PartSwitcher } from './components/PartSwitcher';
 import { AssemblyPanel } from './components/AssemblyPanel';
 import { ModelTree } from './components/ModelTree';
@@ -49,10 +50,8 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
 export default function App() {
   const [embedding] = useState(() => {
     const query = new URLSearchParams(window.location.search);
-    return { enabled: query.get('embedded') === '1', nativeHarness: query.get('harness') === 'dsh', projectId: query.get('project'), client: query.get('client'), theme: query.get('theme') === 'dark' ? 'dark' : 'light', locale: query.get('locale') };
+    return { enabled: query.get('embedded') === '1', nativeHarness: query.get('harness') === 'dsh', projectId: query.get('project'), client: query.get('client'), theme: query.get('theme') === 'dark' ? 'dark' : 'light' };
   });
-  // Workbench copy is Chinese only for now; the host locale still sets the document language for fonts and assistive tech.
-  useEffect(() => { if (embedding.locale) document.documentElement.lang = embedding.locale; }, [embedding.locale]);
   const [projectError, setProjectError] = useState('');
   const [page] = useState(() => crypto.getRandomValues(new Uint32Array(4)).join('-'));
   type Open = RecordTarget & { projectId: string; sessionId: string; seq: number; page: string; part?: string; path?: string; revision?: string | null; readOnly?: boolean; compare?: string };
@@ -170,7 +169,7 @@ export default function App() {
     setProject(next); setRootProject(next); setParts([]);
   };
   const partRecord = (root: Project, part: Part): Project => part.slug === 'default' ? root : { ...root, partId: part.partId, id: part.id, name: part.name, parentId: root.id, slug: part.slug };
-  const currentPart: ViewportPart = project?.slug ? { slug: project.slug, name: project.name } : { slug: 'default', name: parts[0]?.name ?? '默认零件' };
+  const currentPart: ViewportPart = project?.slug ? { slug: project.slug, name: project.name } : { slug: 'default', name: parts[0]?.name ?? tr('默认零件', 'Default part') };
   const [meshes, setMeshes] = useState<MeshInfo[]>([]), [picked, setSelection] = useState<Selection | null>(null), [options, setOptions] = useState<ViewOptions>({ ...initialOptions, ...savedView?.options, mode: 'component' });
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const refreshPlugins = useCallback(async () => setPlugins(await api.plugins()), []);
@@ -220,13 +219,13 @@ export default function App() {
   const quoteSelection = () => {
     if (!selection || !asset || !project) return;
     const part = parts.find(row => row.id === project.id);
-    if (!embedding.enabled) { notify('请在桌面工作区中使用设计对话。'); return; }
+    if (!embedding.enabled) { notify(tr('请在桌面工作区中使用设计对话。', 'Use the design chat in the desktop workspace.')); return; }
     postWorkspaceMessage('castudio:selection', { selection: { ...selection, pinId: selection.cadFace ? pinLink.current?.ensure() : undefined, file: asset.path, isDemo: false,
       part: currentPart.slug, partId: project.partId, revision: part?.formats?.includes(asset.path) ? part.currentRevision : null,
       identity: preview?.identity } });
   };
   const appendConversationContext = (text: string) => {
-    if (!embedding.enabled) { notify("请在桌面工作区中使用设计对话。"); return false; }
+    if (!embedding.enabled) { notify(tr("请在桌面工作区中使用设计对话。", 'Use the design chat in the desktop workspace.')); return false; }
     postWorkspaceMessage('castudio:draft', { text, selection: selection && asset ? { ...selection, file: asset.path, isDemo: false, part: currentPart.slug } : null });
     return true;
   };
@@ -236,14 +235,14 @@ export default function App() {
   const trackSliders = useCallback((state: { dirty: boolean; working: boolean }) => { sliderEdits.current = state; }, []);
   const thermalUnsaved = useRef(false);
   /** What a part switch would lose, as a phrase; empty when nothing is unsaved. Switching remounts every page, so the source, the thermal case and build parameters all go. */
-  const unsavedWork = () => [sourceText !== savedText && '源码', thermalUnsaved.current && '热仿真工况', (parameterEdits.current.dirty || sliderEdits.current.dirty) && '参数'].filter(Boolean).join('、');
+  const unsavedWork = () => [sourceText !== savedText && tr('源码', 'source'), thermalUnsaved.current && tr('热仿真工况', 'thermal load case'), (parameterEdits.current.dirty || sliderEdits.current.dirty) && tr('参数', 'parameters')].filter(Boolean).join(tr('、', ', '));
   /** Unsaved edits are never dropped silently: `proceed` runs now, or after the user confirms in the inline bar. */
   const [pendingDiscard, setPendingDiscard] = useState<{ text: string; proceed: () => void } | null>(null);
   const confirmDiscard = (dirty: boolean, text: string, proceed: () => void) => { if (dirty) setPendingDiscard({ text, proceed }); else proceed(); };
   const setDialog = (next: typeof dialog) => {
     if (dialog === 'builds' && next !== 'builds') {
-      if (parameterEdits.current.working) { notify('正在保存或提交参数，请稍候。'); return; }
-      if (parameterEdits.current.dirty) { setPendingDiscard({ text: '参数有未保存修改，离开会丢弃这些修改。', proceed: () => { parameterEdits.current = { dirty: false, working: false }; setDialog(next); } }); return; }
+      if (parameterEdits.current.working) { notify(tr('正在保存或提交参数，请稍候。', 'Saving or submitting parameters. Please wait.')); return; }
+      if (parameterEdits.current.dirty) { setPendingDiscard({ text: tr('参数有未保存修改，离开会丢弃这些修改。', 'Parameters have unsaved changes. Leaving will discard them.'), proceed: () => { parameterEdits.current = { dirty: false, working: false }; setDialog(next); } }); return; }
     }
     if (next === 'parametric' || next === 'structural' || next === 'thermal') { openWorkspace(next); updateDialog(null); return; }
     updateDialog(next);
@@ -259,7 +258,7 @@ export default function App() {
       try {
         const list = await api.projects();
         const requested = list.find(p => p.id === (embedding.projectId || (!embedding.enabled && localStorage.getItem('pi-studio-project'))));
-        if (embedding.enabled && !requested) throw new Error('未找到指定项目，请在桌面端重新选择项目。');
+        if (embedding.enabled && !requested) throw new Error(tr('未找到指定项目，请在桌面端重新选择项目。', 'Project not found. Select the project again in the desktop app.'));
         const selected = requested || list[0] || await api.createProject('我的第一个设计');
         if (!live) return;
         // A conversation opens on the part it modifies; the last viewed part keeps its file and camera.
@@ -341,7 +340,7 @@ export default function App() {
     const show = async () => {
       const row = (await api.parts(rootProject.id)).find(p => p.slug === (req.part ?? 'default'));
       if (!active()) return;
-      if (!row || (req.partId && req.partId !== row.partId)) throw new Error('原零件已失效，请重新选择');
+      if (!row || (req.partId && req.partId !== row.partId)) throw new Error(tr('原零件已失效，请重新选择', 'The original part is no longer available. Select it again'));
       if (req.workspace) {
         const result = await readConversationRecord(row, req);
         if (!active()) return;
@@ -350,7 +349,7 @@ export default function App() {
         return;
       }
       if (req.readOnly) {
-        if (!req.partId || req.revision === undefined) throw new Error('引用缺少身份或修订');
+        if (!req.partId || req.revision === undefined) throw new Error(tr('引用缺少身份或修订', 'The reference is missing its identity or revision'));
         if (req.revision === null) {
           setPinned({ request: req, name: row.name });
           acknowledge(req);
@@ -362,19 +361,19 @@ export default function App() {
         const published = (revision: string) => {
           const at = list.findIndex(p => p.id === revision), formats = list[at]?.formats ?? [];
           const name = formats.find(path => /\.(step|stp)$/i.test(path)) ?? formats.find(path => /\.(glb|stl|obj|scadpkg)$/i.test(path));
-          if (!name) throw new Error('原修订不可用或没有可预览模型');
+          if (!name) throw new Error(tr('原修订不可用或没有可预览模型', 'The original revision is unavailable or has no previewable model'));
           return { name, version: list.length - at, url: base + '/history/' + encodeURIComponent(revision) + '/file?path=' + encodeURIComponent(name) };
         };
         const { name: file, url, version } = published(req.revision);
         setPinned({ request: req, name: row.name, file, url, version, ...(req.compare && { before: published(req.compare) }) });
         return;
       }
-      if (req.revision !== undefined && req.revision !== (row.currentRevision ?? null)) throw new Error('目标修订已更新，请重新选择');
+      if (req.revision !== undefined && req.revision !== (row.currentRevision ?? null)) throw new Error(tr('目标修订已更新，请重新选择', 'The target revision has changed. Select it again'));
       const file = req.path ? (await api.files(row.id)).find(f => f.kind === 'model' && f.path === req.path) : undefined;
       if (!active()) return;
-      if (req.path && !file) throw new Error('模型文件已失效');
+      if (req.path && !file) throw new Error(tr('模型文件已失效', 'The model file is no longer available'));
       if (row.id !== project.id) {
-        if (dirtyNow.current() || parameterEdits.current.working) throw new Error('请先保存当前零件的修改');
+        if (dirtyNow.current() || parameterEdits.current.working) throw new Error(tr('请先保存当前零件的修改', 'Save the changes to the current part first'));
         pendingOpen.current = file ? { projectId: row.id, path: file.path } : null;
         setProject(partRecord(rootProject, row));
       } else if (file) { assetRef.current = file; setAsset(file); }
@@ -394,9 +393,9 @@ export default function App() {
   const switchPart = (slug: string) => {
     const part = parts.find(p => p.slug === slug);
     if (!rootProject || !part || part.id === project?.id) return;
-    if (parameterEdits.current.working) { notify('正在保存或提交参数，请稍候。'); return; }
+    if (parameterEdits.current.working) { notify(tr('正在保存或提交参数，请稍候。', 'Saving or submitting parameters. Please wait.')); return; }
     const lost = unsavedWork();
-    confirmDiscard(!!lost, `${lost}有未保存修改，切换到零件 ${part.name} 会丢弃这些修改。`, () => { parameterEdits.current = { dirty: false, working: false }; leavePart(); setProject(partRecord(rootProject, part)); });
+    confirmDiscard(!!lost, tr(`${lost}有未保存修改，切换到零件 ${part.name} 会丢弃这些修改。`, `Unsaved changes (${lost}) will be discarded if you switch to part ${part.name}.`), () => { parameterEdits.current = { dirty: false, working: false }; leavePart(); setProject(partRecord(rootProject, part)); });
   };
   // The card of a part opened again is back where it was once its model is shown.
   const shownPart = meshes.length ? project?.id : undefined;
@@ -409,39 +408,39 @@ export default function App() {
       const lost = unsavedWork();
       if (!lost) setProject(partRecord(rootProject, part));
       const existing = parts.some(row => row.partId === part.partId);
-      if (lost) notify(`${existing ? '已有' : '已创建'}零件 ${part.name}；${lost}有未保存修改，未自动切换`);
-      else notify(existing ? `已打开零件 ${part.name}` : `已创建零件 ${part.name}，文件位于 parts/${part.slug}/`);
+      if (lost) notify(tr(`${existing ? '已有' : '已创建'}零件 ${part.name}；${lost}有未保存修改，未自动切换`, `${existing ? 'Part already exists' : 'Created part'}: ${part.name}. Unsaved changes (${lost}), so it was not opened`));
+      else notify(existing ? tr(`已打开零件 ${part.name}`, `Opened part ${part.name}`) : tr(`已创建零件 ${part.name}，文件位于 parts/${part.slug}/`, `Created part ${part.name}; its files are in parts/${part.slug}/`));
       return true;
     } catch (e) { notify((e as Error).message); return false; }
   };
   /** Both resolve to an error message for the switcher to show inline, or null on success. */
   const renamePart = async (slug: string, name: string) => {
-    if (!rootProject) return '项目尚未打开';
+    if (!rootProject) return tr('项目尚未打开', 'No project is open');
     try {
       const part = await api.renamePart(rootProject.id, slug, name); setParts(await api.parts(rootProject.id));
       if (project?.slug === slug) setProject({ ...project, name: part.name });
-      notify(`已重命名为 ${part.name}`);
+      notify(tr(`已重命名为 ${part.name}`, `Renamed to ${part.name}`));
       return null;
     } catch (e) { return (e as Error).message; }
   };
   /** Deleting the current part first returns to the default part, through the unsaved-edits confirmation when needed. */
   const deletePart = async (slug: string) => {
     const part = parts.find(p => p.slug === slug);
-    if (!rootProject || !part) return '零件不存在';
+    if (!rootProject || !part) return tr('零件不存在', 'Part does not exist');
     const isCurrent = project?.id === part.id, previous = project;
     const run = async () => {
       if (isCurrent) { parameterEdits.current = { dirty: false, working: false }; setProject(rootProject); }
       try {
         const result = await api.deletePart(rootProject.id, slug); setParts(await api.parts(rootProject.id));
-        notify(`已删除零件 ${part.name}，文件夹已移到 ${result.trash}`);
+        notify(tr(`已删除零件 ${part.name}，文件夹已移到 ${result.trash}`, `Deleted part ${part.name}; its folder was moved to ${result.trash}`));
         return null;
       } catch (e) { if (isCurrent) setProject(previous); return (e as Error).message; }
     };
     if (!isCurrent) return run();
-    if (parameterEdits.current.working) return '正在保存或提交参数，请稍候。';
+    if (parameterEdits.current.working) return tr('正在保存或提交参数，请稍候。', 'Saving or submitting parameters. Please wait.');
     const lost = unsavedWork();
     if (!lost) return run();
-    confirmDiscard(true, `${lost}有未保存修改，删除当前零件 ${part.name} 会丢弃这些修改。`, () => void run().then(error => { if (error) notify(error); }));
+    confirmDiscard(true, tr(`${lost}有未保存修改，删除当前零件 ${part.name} 会丢弃这些修改。`, `Unsaved changes (${lost}) will be discarded if you delete the current part ${part.name}.`), () => void run().then(error => { if (error) notify(error); }));
     return null;
   };
   /** The `open` viewport command: switch part when asked, then show `path` once that part's files load. */
@@ -541,18 +540,18 @@ export default function App() {
   }, [project?.id, refreshFiles, refreshGlobal, embedding.nativeHarness, handleViewportCommand]);
   const doUpload = async (file: File) => {
     if (!project) return;
-    try { notify(`正在导入 ${file.name}…`); const result = await api.upload(project.id, file); const list = await api.files(project.id); setFiles(list); const imported = list.find(f => f.path === uploadOpenPath(result)); if (imported?.kind === 'model') setAsset(imported); else setDock('files'); notify(uploadNotice(result)); } catch (e) { notify((e as Error).message); }
+    try { notify(tr(`正在导入 ${file.name}…`, `Importing ${file.name}…`)); const result = await api.upload(project.id, file); const list = await api.files(project.id); setFiles(list); const imported = list.find(f => f.path === uploadOpenPath(result)); if (imported?.kind === 'model') setAsset(imported); else setDock('files'); notify(uploadNotice(result)); } catch (e) { notify((e as Error).message); }
   };
   const openSource = (file: Artifact) => {
     if (sourcePath === file.path && sourceText !== savedText) { setDock('source'); return; }
-    confirmDiscard(sourceText !== savedText, `源码有未保存修改，打开 ${file.name} 会丢弃这些修改。`, () => void loadSource(file));
+    confirmDiscard(sourceText !== savedText, tr(`源码有未保存修改，打开 ${file.name} 会丢弃这些修改。`, `The source has unsaved changes. Opening ${file.name} will discard them.`), () => void loadSource(file));
   };
   const loadSource = async (file: Artifact, reveal = true) => {
     if (!project || !rootProject) return;
     const seq = ++sourceLoad.current, before = sourceNow.current;
     try {
       const row = (await api.parts(rootProject.id)).find(p => p.id === project.id);
-      if (!row || row.partId !== project.partId) throw new Error('零件身份已变化，请重新打开');
+      if (!row || row.partId !== project.partId) throw new Error(tr('零件身份已变化，请重新打开', 'The part identity has changed. Open it again'));
       const text = await api.source(project.id, file.path);
       if (sourceLoad.current !== seq || (!reveal && sourceNow.current !== before)) return;
       sourceScope.current = { partId: row.partId, baseRevision: row.currentRevision ?? null };
@@ -612,8 +611,8 @@ export default function App() {
       const [current, previous] = await apiRequest<{ id: string; createdAt: string; formats: string[] }[]>(`api/projects/${id}/publications`);
       if (currentProject.current !== id) return;
       const path = current?.formats.includes(asset.path) ? previous?.formats.find(f => f === asset.path) ?? previous?.formats.find(f => /\.(step|stp|glb|stl|obj)$/i.test(f)) : undefined;
-      if (path) setReference({ revision: previous.id, path, revisionLabel: '上一版', name: path.split('/').pop()!, kind: 'model', category: 'cad', size: 0, modified: Date.parse(previous.createdAt), detail: '上一版' });
-      else if (!reference) { setDock('files'); notify(`${name} 没有上一版；可在文件中把另一个模型设为参考`); return; }
+      if (path) setReference({ revision: previous.id, path, revisionLabel: tr('上一版', 'Previous version'), name: path.split('/').pop()!, kind: 'model', category: 'cad', size: 0, modified: Date.parse(previous.createdAt), detail: tr('上一版', 'Previous version') });
+      else if (!reference) { setDock('files'); notify(tr(`${name} 没有上一版；可在文件中把另一个模型设为参考`, `${name} has no previous version. Set another model as the reference in Files`)); return; }
       openWorkspace('model'); setComparison(true);
     } catch (e) { notify((e as Error).message); }
   };
@@ -630,7 +629,7 @@ export default function App() {
   /** 用对话描述: starts a conversation draft for the Agent; the returned hint says where it went. */
   const describePart = () => {
     appendConversationContext(`请为零件「${currentPart.name}」编写参数化 CadFlow 程序并发布 STEP。零件的形状、尺寸与用途：`);
-    return '已在对话输入框写入开头，补充零件的形状、尺寸与用途后发送。';
+    return tr('已在对话输入框写入开头，补充零件的形状、尺寸与用途后发送。', 'A request was started in the chat input. Add the part shape, dimensions and purpose, then send it.');
   };
   // Every page after 模型 acts on this model; simulations take it as their STEP/STL input when it is one (or has one beside it).
   const model = currentModel(asset, files);
@@ -639,7 +638,7 @@ export default function App() {
   const convertModel = () => {
     if (!modelSource) return '';
     appendConversationContext(`请把零件「${currentPart.name}」的当前模型 ${modelSource.path} 改写为参数化 CadFlow 程序（参数化 notebook）：几何与该模型一致，把主要尺寸设为命名参数，完成后告诉我在「参数」中打开参数程序并发布。`);
-    return '已写入对话输入框，确认后发送。';
+    return tr('已写入对话输入框，确认后发送。', 'Written to the chat input. Review it, then send.');
   };
   viewportLive.current = { workspace: workspaceMode, modelPath: asset?.path ?? null, demo: false, preview, previewCurrent: !!modelUrl && preview?.url === modelUrl, meshes, selection, options, part: currentPart };
   const currentViewportState = () => buildViewportState({ ...viewportLive.current, camera: view.current?.state().camera ?? null });
@@ -668,15 +667,15 @@ export default function App() {
   }, [rootProject?.id, reportViewport]);
   const locateReview = (note: ReviewNote) => {
     const file = files.find(f => f.path === note.anchor.file);
-    if (!file) { notify('批注对应的模型文件已不存在，原批注仍保留'); return; }
+    if (!file) { notify(tr('批注对应的模型文件已不存在，原批注仍保留', 'The model file of this annotation no longer exists; the annotation is kept')); return; }
     openWorkspace('model'); setPendingReview(note); setAsset(file); setDialog(null);
   };
   useEffect(() => {
     if (!pendingReview || !preview || asset?.path !== pendingReview.anchor.file || preview.url !== modelUrl || preview.status === 'loading') return;
-    if (preview.status === 'error') { notify(preview.error || '模型读取失败'); setPendingReview(null); return; }
+    if (preview.status === 'error') { notify(preview.error || tr('模型读取失败', 'Failed to read the model')); setPendingReview(null); return; }
     const result = view.current?.locateReview(pendingReview.anchor);
-    if (result?.error || !result?.meshId) notify(result?.error || '无法定位批注');
-    else { setMeshes(old => old.map(m => m.id === result.meshId ? { ...m, visible: true } : m)); setDock('properties'); notify('已定位批注对应的几何'); }
+    if (result?.error || !result?.meshId) notify(result?.error || tr('无法定位批注', 'Cannot locate the annotation'));
+    else { setMeshes(old => old.map(m => m.id === result.meshId ? { ...m, visible: true } : m)); setDock('properties'); notify(tr('已定位批注对应的几何', 'Located the annotated geometry')); }
     setPendingReview(null);
   }, [pendingReview, preview, modelUrl, asset?.path]);
   const reviewAnchor = asset && selection?.review && preview?.status === 'ready' && preview.url === modelUrl ? { ...selection.review, file: asset.path } : null;
@@ -765,37 +764,37 @@ export default function App() {
     void studioSha256(new TextEncoder().encode(savedText)).then(d => { if (live) setSourceMatches([...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('') === hash); });
     return () => { live = false; };
   }, [linkedSource, sourcePath, savedText]);
-  const leaveSource = (proceed: () => void) => confirmDiscard(sourceDirty, '源码有未保存修改，继续会丢弃这些修改。', proceed);
+  const leaveSource = (proceed: () => void) => confirmDiscard(sourceDirty, tr('源码有未保存修改，继续会丢弃这些修改。', 'The source has unsaved changes. Continuing will discard them.'), proceed);
   // Restoring a revision reloads the open source, so unsaved edits are given up before the history opens.
-  const openHistory = () => confirmDiscard(sourceDirty, '源码有未保存修改；恢复历史版本会覆盖编辑器内容，继续会丢弃这些修改。', () => { setSourceText(savedText); setDialog('history'); });
+  const openHistory = () => confirmDiscard(sourceDirty, tr('源码有未保存修改；恢复历史版本会覆盖编辑器内容，继续会丢弃这些修改。', 'The source has unsaved changes. Restoring a version overwrites the editor; continuing will discard them.'), () => { setSourceText(savedText); setDialog('history'); });
   const [building, setBuilding] = useState('');
   /** Builds, publishes and shows the result; the current version stays untouched when any step fails. */
   const buildVersion = async (id: string, scope: typeof sourceScope.current, start: () => Promise<BuildRun>) => {
     let run = await start();
     while (run.state === 'preparing' || run.state === 'running') { await new Promise(ok => setTimeout(ok, 1500)); run = await apiRequest<BuildRun>(`api/projects/${id}/builds/${run.id}`); }
-    if (run.state !== 'succeeded') throw new Error(run.error || '脚本没有执行完成');
+    if (run.state !== 'succeeded') throw new Error(run.error || tr('脚本没有执行完成', 'The script did not finish'));
     const { path } = await api.publishBuild(id, run.id);
     const [releases, latestFiles] = await Promise.all([
       apiRequest<{ id: string; requestId: string; formats: string[] }[]>(`api/projects/${id}/publications`), api.files(id),
     ]);
     if (currentProject.current !== id) return;
     const current = releases[0];
-    if (current?.requestId !== run.id) { notify('发布后当前版已变化，请重新打开源码'); return; }
+    if (current?.requestId !== run.id) { notify(tr('发布后当前版已变化，请重新打开源码', 'The current version changed after publishing. Reopen the source')); return; }
     if (scope && sourceScope.current === scope) scope.baseRevision = current.id;
     const built = choosePreview(latestFiles.filter(f => current.formats.includes(f.path)));
-    if (built) showPreview(id, built.path); else { await refreshFiles(id); notify(`构建完成，但没有生成可显示的模型；产物在 ${path}`); }
+    if (built) showPreview(id, built.path); else { await refreshFiles(id); notify(tr(`构建完成，但没有生成可显示的模型；产物在 ${path}`, `Build finished but produced no displayable model; output is in ${path}`)); }
   };
-  const reportBuild = (e: unknown) => notify(`没有生成新版本，当前模型未改动：${(e as Error).message.trim().split('\n').pop()}（日志见「⋯ → 构建与运行环境」）`);
+  const reportBuild = (e: unknown) => notify(tr(`没有生成新版本，当前模型未改动：${(e as Error).message.trim().split('\n').pop()}（日志见「⋯ → 构建与运行环境」）`, `No new version was created; the current model is unchanged: ${(e as Error).message.trim().split('\n').pop()} (see the log under ⋯ → Build and runtime)`));
   /** 保存并构建 from the source drawer. */
   const buildSource = async () => {
     if (!project || !sourcePath || building) return;
     const id = project.id, source = sourcePath, text = sourceText;
     const scope = sourceScope.current;
-    setDoneBuild(null); setBuilding('正在保存');
+    setDoneBuild(null); setBuilding(tr('正在保存', 'Saving'));
     try {
       if (text !== savedText) { await api.saveSource(id, source, text, savedText, scope); if (currentProject.current === id) setSavedText(text); }
       const parameters = await api.parameters(id, source);
-      setBuilding('正在重建');
+      setBuilding(tr('正在重建', 'Rebuilding'));
       await buildVersion(id, scope, () => api.startBuild(id, source, text, parameters.hash, scope));
     } catch (e) { reportBuild(e); }
     finally { setBuilding(''); }
@@ -805,7 +804,7 @@ export default function App() {
     if (!project || !rootProject || building) return false;
     const id = project.id;
     let undo: (() => Promise<unknown>) | undefined;
-    setDoneBuild(null); setBuilding('正在重建');
+    setDoneBuild(null); setBuilding(tr('正在重建', 'Rebuilding'));
     try {
       const row = (await api.parts(rootProject.id)).find(p => p.id === id), scope = { partId: project.partId, baseRevision: row?.currentRevision ?? null };
       let hash = change.hash;
@@ -836,7 +835,7 @@ export default function App() {
     const warn = (event: BeforeUnloadEvent) => { if (sourceDirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, [sourceDirty]);
-  const sourceStatus = !sourcePath ? '未打开' : building ? `${building}…` : sourceDirty ? '未保存' : !linkedSource?.hash || linkedSource.source !== sourcePath ? '已保存' : sourceMatches === false ? '已在生成模型后修改' : '生成当前模型';
+  const sourceStatus = !sourcePath ? tr('未打开', 'Not open') : building ? `${building}…` : sourceDirty ? tr('未保存', 'Unsaved') : !linkedSource?.hash || linkedSource.source !== sourcePath ? tr('已保存', 'Saved') : sourceMatches === false ? tr('已在生成模型后修改', 'Changed since the model was built') : tr('生成当前模型', 'Builds the current model');
   /** The code button opens the source of the model on screen. */
   const showSource = () => {
     if (drawer === 'editor') { movePanel('editor', 'collapse'); return; }
@@ -845,7 +844,7 @@ export default function App() {
   };
   const visibleMeshes = meshes.filter(m => m.visible).length, isStep = /\.(step|stp)$/i.test(asset?.name ?? '');
   const setVisible = (ids: string[], visible: boolean) => { const affected = new Set(ids); ids.forEach(id => view.current?.visible(id, visible)); setMeshes(old => old.map(mesh => affected.has(mesh.id) ? { ...mesh, visible } : mesh)); };
-  const cardTitle = isAssembly ? '总成' : '设计工作室';
+  const cardTitle = isAssembly ? tr('总成', 'Assembly') : tr('设计工作室', 'Design studio');
   const pinModel = isAssembly ? ['components', quality] : preview?.identity;
   const pinKey = JSON.stringify(['face-pins', viewKey, project?.id, asset?.path, pinModel]);
   const size = meshes.length && asset ? view.current?.engine()?.size() : null;
@@ -862,80 +861,80 @@ export default function App() {
   const marked = !analysis && !comparison;
   useEffect(() => { if (!marked) setReplay(undefined); }, [marked, replay]);
   const stopped = !liveBuild && doneBuild && ['failed', 'interrupted', 'cancelled'].includes(doneBuild.state) ? doneBuild : null;
-  const progress = changing ? building || (updating ? '正在更新模型' : liveBuild?.state === 'succeeded' ? '等待发布' : '正在重建')
-    : operation ? operation === 'publish' ? '正在发布参数程序' : 'AI 正在编辑参数程序'
-    : loadingModel && meshes.length ? '正在更新模型'
-    : busy ? 'AI 正在处理' : '';
+  const progress = changing ? building || (updating ? tr('正在更新模型', 'Updating model') : liveBuild?.state === 'succeeded' ? tr('等待发布', 'Waiting to publish') : tr('正在重建', 'Rebuilding'))
+    : operation ? operation === 'publish' ? tr('正在发布参数程序', 'Publishing parametric program') : tr('AI 正在编辑参数程序', 'AI is editing the parametric program')
+    : loadingModel && meshes.length ? tr('正在更新模型', 'Updating model')
+    : busy ? tr('AI 正在处理', 'AI is working') : '';
   return <StageContext.Provider value={{ view, layer, cards: analysis && cardOpen && (room === 'narrow' || drawer) ? dockedCards : cards, values, status, meshes, selection: picked, onHint: setHint }}><div className={`studio embedded-workspace ${embedding.nativeHarness ? 'dsh-workspace' : ''}`} data-theme={embeddedTheme} style={hostTheme as CSSProperties} onDragOver={e => { e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (e.dataTransfer.files[0]) void doUpload(e.dataTransfer.files[0]); }}>
-    {record && <Dialog title={record.name + (record.result.kind === 'check' ? ' · 历史几何检查' : ' · 历史结构分析')}
+    {record && <Dialog title={record.name + (record.result.kind === 'check' ? tr(' · 历史几何检查', ' · Past geometry check') : tr(' · 历史结构分析', ' · Past structural analysis'))}
       subtitle={record.result.job.createdAt + ' · ' + record.result.job.id}
       close={() => { acknowledge(record.request, undefined, true); setRecord(undefined); }}>
-      <p>模型快照 {record.request.sourceHash?.slice(0, 12)}</p>
+      <p>{tr('模型快照', 'Model snapshot')} {record.request.sourceHash?.slice(0, 12)}</p>
       <strong>{record.result.kind === 'check' && (record.result.job.stale || record.result.job.staleInputs?.length)
-        ? '输入已变化，不能作为当前模型的结论' : '仅描述当时的模型，当前状态未核实'}</strong>
+        ? tr('输入已变化，不能作为当前模型的结论', 'The inputs have changed; this is not a conclusion about the current model') : tr('仅描述当时的模型，当前状态未核实', 'Describes the model at that time only; the current state is not verified')}</strong>
       {record.result.kind === 'check' ? <ol>{record.result.checks.map(({ request, status, actual, unit, reason }, i) =>
-        <li key={i}>{String(request.kind)} · {{ pass: '当时通过', fail: '未通过', unknown: '未判定' }[status]}
-          {actual != null && ` · 实测 ${actual} ${unit ?? ''}`}
-          {request.target != null && ` · 要求 ${request.target} ± ${request.tolerance ?? '未指定'}`}
+        <li key={i}>{String(request.kind)} · {{ pass: tr('当时通过', 'Passed then'), fail: tr('未通过', 'Failed'), unknown: tr('未判定', 'Undetermined') }[status]}
+          {actual != null && tr(` · 实测 ${actual} ${unit ?? ''}`, ` · measured ${actual} ${unit ?? ''}`)}
+          {request.target != null && tr(` · 要求 ${request.target} ± ${request.tolerance ?? '未指定'}`, ` · required ${request.target} ± ${request.tolerance ?? 'unspecified'}`)}
           {reason && ' · ' + reason}{request.evidence != null && ' · ' + String(request.evidence)}</li>)}</ol>
         : <ul>
-          <li>最大等效应力 {record.result.summary.maximum_von_mises_Pa ?? '—'} Pa</li>
-          <li>最大位移 {record.result.summary.maximum_displacement_m ?? '—'} m</li>
-          <li>最小安全系数 {record.result.summary.minimum_safety_factor ?? '—'}</li>
+          <li>{tr('最大等效应力', 'Max von Mises stress')} {record.result.summary.maximum_von_mises_Pa ?? '—'} Pa</li>
+          <li>{tr('最大位移', 'Max displacement')} {record.result.summary.maximum_displacement_m ?? '—'} m</li>
+          <li>{tr('最小安全系数', 'Min safety factor')} {record.result.summary.minimum_safety_factor ?? '—'}</li>
         </ul>}
     </Dialog>}
     {pinned && <section className="studio-pinned">
-      <header>正在查看 {pinned.name} · {pinned.before ? `版本 ${pinned.before.version} 与版本 ${pinned.version} 对比` : pinned.version ? `版本 ${pinned.version}` : '引用时未发布'} · 只读
-        <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>返回 {currentPart.name}</button>
+      <header>{tr('正在查看', 'Viewing')} {pinned.name} · {pinned.before ? tr(`版本 ${pinned.before.version} 与版本 ${pinned.version} 对比`, `version ${pinned.before.version} compared with version ${pinned.version}`) : pinned.version ? tr(`版本 ${pinned.version}`, `version ${pinned.version}`) : tr('引用时未发布', 'not published when referenced')} · {tr('只读', 'read-only')}
+        <button className="button" onClick={() => { acknowledge(pinned.request, undefined, true); setPinned(undefined); }}>{tr('返回', 'Back to')} {currentPart.name}</button>
       </header>
       {pinned.before ? <PinnedComparison key={pinned.request.seq} options={options} appearance={viewportAppearance}
-        before={{ ...pinned.before, label: `版本 ${pinned.before.version}` }} after={{ url: pinned.url!, name: pinned.file!, label: `版本 ${pinned.version}` }}
+        before={{ ...pinned.before, label: tr(`版本 ${pinned.before.version}`, `Version ${pinned.before.version}`) }} after={{ url: pinned.url!, name: pinned.file!, label: tr(`版本 ${pinned.version}`, `Version ${pinned.version}`) }}
         shown={error => acknowledge(pinned.request, error)}/>
         : pinned.url ? <Viewport key={pinned.request.seq} appearance={viewportAppearance} url={pinned.url} name={pinned.file} options={options}
-        onPreview={state => { if (state.status !== 'loading') acknowledge(pinned.request, state.status === 'error' ? state.error || '原修订预览失败' : undefined); }}/>
-        : <p>此引用没有已发布的几何模型。</p>}
+        onPreview={state => { if (state.status !== 'loading') acknowledge(pinned.request, state.status === 'error' ? state.error || tr('原修订预览失败', 'Failed to preview the original revision') : undefined); }}/>
+        : <p>{tr('此引用没有已发布的几何模型。', 'This reference has no published geometry.')}</p>}
     </section>}
 
     {!embedding.enabled && <header className="studio-appbar">
       <strong>CAStudio</strong>
-      <select aria-label="工作台主题" className="studio-appearance" value={preference} onChange={e => {
+      <select aria-label={tr('工作台主题', 'Workbench theme')} className="studio-appearance" value={preference} onChange={e => {
         localStorage.setItem('castudio.appearance', e.target.value);
         setPreference(e.target.value);
       }}>
-        <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+        <option value="system">{tr('跟随系统', 'System')}</option><option value="light">{tr('浅色', 'Light')}</option><option value="dark">{tr('深色', 'Dark')}</option>
       </select>
-      <button className="button" onClick={() => setDialog('projects')} title="切换、新建或重命名项目"><FolderOpen/>{rootProject ? `项目 ${rootProject.name}` : '正在打开项目'}<ChevronDown/></button>
+      <button className="button" onClick={() => setDialog('projects')} title={tr('切换、新建或重命名项目', 'Switch, create or rename projects')}><FolderOpen/>{rootProject ? tr(`项目 ${rootProject.name}`, `Project ${rootProject.name}`) : tr('正在打开项目', 'Opening project')}<ChevronDown/></button>
     </header>}
-    <main ref={stage} className="studio-stage" aria-label="模型工作区" data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
+    <main ref={stage} className="studio-stage" aria-label={tr('模型工作区', 'Model workspace')} data-drawer={drawer ?? undefined} data-compare={comparison || undefined}>
       {comparison && compareUrl && reference && modelUrl && asset ? <PinnedComparison key={JSON.stringify([compareUrl, modelUrl])}
-        before={{ url: compareUrl, name: reference.name, label: reference.revisionLabel ?? reference.name + ' · 参考' }}
-        after={{ url: modelUrl, name: asset.name, label: currentPart.name + ' · 当前' }}
+        before={{ url: compareUrl, name: reference.name, label: reference.revisionLabel ?? reference.name + tr(' · 参考', ' · reference') }}
+        after={{ url: modelUrl, name: asset.name, label: currentPart.name + tr(' · 当前', ' · current') }}
         options={options} appearance={viewportAppearance} workspace={{ view, quality, preview: setPreview, meshes: setMeshes, selection: setSelection }}/>
       : <div className="viewports">
-        <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? `${currentPart.name} · 当前` : undefined}/>
+        <Viewport memory={{ store: viewMemory.current, part: project?.id ?? '' }} appearance={viewportAppearance} key={`result-${project?.id || ''}`} ref={view} url={modelUrl} name={asset?.name} options={options} quality={quality} onMeshes={setMeshes} onSelection={setSelection} onPackage={setScenePackage} onPreview={setPreview} label={comparison ? tr(`${currentPart.name} · 当前`, `${currentPart.name} · current`) : undefined}/>
       </div>}
       <div className="stage-layer" data-picking={options.mode === 'region' && !analysis || undefined} ref={setLayer}/>
       {marked && project && replay && <FeatureReplay key={replay.id} project={project.id} run={replay.id} names={replay.names} first={replay.first} ready={!!renderedHash && replay.hashes.includes(renderedHash)}
         appearance={viewportAppearance} options={options} published={!!doneBuild?.publishedRevision} finish={() => setReplay(undefined)}/>}
       <ChangeMarks key={project?.id} edits={changing} live={!!building || !!liveBuild} meshes={meshes} enabled={marked}/>
       {marked && stopped && <StageCard title={stopped.source} tone={stopped.state === 'cancelled' ? 'info' : 'fail'}
-        badge={stopped.state === 'cancelled' ? '已取消' : '构建未完成'}><p>{stopped.error}</p></StageCard>}
+        badge={stopped.state === 'cancelled' ? tr('已取消', 'Cancelled') : tr('构建未完成', 'Build incomplete')}><p>{stopped.error}</p></StageCard>}
 
       <div className="stage-side">
         {rootProject && project ? <PartSwitcher key={rootProject.id} projectId={rootProject.id} parts={parts} current={currentPart.slug} onSwitch={switchPart} onCreate={createPart} onRename={renamePart} onDelete={deletePart} onAssembly={() => void openAssembly()} hasAssembly={hasAssembly} onImport={() => upload.current?.click()}/>
-          : <p className="studio-note" role={projectError ? 'alert' : 'status'}>{projectError || '正在打开 CAD 工作区…'}</p>}
+          : <p className="studio-note" role={projectError ? 'alert' : 'status'}>{projectError || tr('正在打开 CAD 工作区…', 'Opening CAD workspace…')}</p>}
         <div className="stage-cards" data-covers={analysis ? 'hud' : undefined} ref={setCards}/>
       </div>
 
-      {project && <aside className="studio-drawer" data-covers="left" data-view={drawer ?? undefined} hidden={!drawer} aria-label="文件与源码">
-        <header><strong>{drawer === 'files' ? '文件' : drawer === 'editor' ? '源码' : '参数程序'}</strong>
-          <span title={drawer === 'editor' ? sourcePath : undefined}>{drawer === 'files' ? `${files.length} 个` : drawer === 'editor' ? sourceStatus : modelSource?.name}</span>
-          {replaced && <><button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', 'expand')}><FolderOpen/></button>
-            <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={() => { if (drawer !== 'editor') showSource(); }}><Code2/></button></>}
-          <button className="icon-button" aria-label="关闭" title={replaced && layout.card ? `关闭，返回${cardTitle}` : '关闭'} onClick={closeDrawer}><X/></button></header>
-        {drawer === 'files' && <div className="files-dock">{files.length === 0 ? <div className="ui-empty"><FilePlus2/><p>还没有文件。导入 STEP、GLB、STL、OBJ 或 CATIA 模型，或在对话中描述设计。</p><button className="button" onClick={() => upload.current?.click()}><Plus/>导入文件</button></div> : <FilePanel projectId={project!.id} files={files} activePath={asset?.path} openModel={setAsset} openSource={file => void openSource(file)} setReference={file => { setReference(file); setComparison(true); }} onConverted={async c => { const list = await api.files(project!.id); setFiles(list); const f = c.step && list.find(x => x.path === c.step); if (f) setAsset(f); }}/>}</div>}
-        {drawer === 'editor' && <div className="source-dock"><div className="source-bar"><select aria-label="选择源码文件" value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">选择一个源文件</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? 'Agent 运行中，源码暂为只读' : !sourcePath ? '先打开一个源码文件' : !sourceDirty ? '没有未保存的修改' : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify('源码已保存；点「构建」后查看器才会更新'); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>保存</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? 'Agent 运行中，暂不能构建' : !sourcePath ? '先打开一个源码文件' : !/\.py$/i.test(sourcePath) ? '只有 Python 源码可以构建' : '运行这份源码，保留产物，并在查看器中显示生成的模型'} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? '保存并构建' : '构建'}</button><button className="icon-button" aria-label="新建 Python 源码" title="新建 Python 源码" disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embeddedTheme} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>当前模型由 {linkedSource.source} 生成</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify('生成该模型的源码已不在项目中'); }}><FileCode2 size={13}/>打开该源码</button></div></> : <><strong>{asset ? '当前模型没有可编辑的源码' : '尚未打开源码'}</strong><span>{asset ? '导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。' : '打开项目里的 Python 源码，或新建一个。'}</span></>}</div>}</div>}
-        {visited.includes('parametric') && <section className="workspace-content parametric-workspace" hidden={drawer !== 'parametric'} aria-label="参数程序"><ParametricPanel active={workspaceMode === 'parametric'} key={project.id} projectId={project.id} model={modelSource} adjust={linkedSource?.model === modelSource?.path && linkedSource?.source && !linkedSource.source.startsWith('parametric/') ? () => {
+      {project && <aside className="studio-drawer" data-covers="left" data-view={drawer ?? undefined} hidden={!drawer} aria-label={tr('文件与源码', 'Files and source')}>
+        <header><strong>{drawer === 'files' ? tr('文件', 'Files') : drawer === 'editor' ? tr('源码', 'Source') : tr('参数程序', 'Parametric program')}</strong>
+          <span title={drawer === 'editor' ? sourcePath : undefined}>{drawer === 'files' ? tr(`${files.length} 个`, `${files.length} ${files.length === 1 ? 'file' : 'files'}`) : drawer === 'editor' ? sourceStatus : modelSource?.name}</span>
+          {replaced && <><button className="icon-button" aria-label={tr('文件', 'Files')} title={tr('文件', 'Files')} aria-pressed={drawer === 'files'} onClick={() => movePanel('files', 'expand')}><FolderOpen/></button>
+            <button className="icon-button" aria-label={tr('源码', 'Source')} title={tr('源码', 'Source')} aria-pressed={drawer === 'editor'} onClick={() => { if (drawer !== 'editor') showSource(); }}><Code2/></button></>}
+          <button className="icon-button" aria-label={tr('关闭', 'Close')} title={replaced && layout.card ? tr(`关闭，返回${cardTitle}`, `Close and return to ${cardTitle}`) : tr('关闭', 'Close')} onClick={closeDrawer}><X/></button></header>
+        {drawer === 'files' && <div className="files-dock">{files.length === 0 ? <div className="ui-empty"><FilePlus2/><p>{tr('还没有文件。导入 STEP、GLB、STL、OBJ 或 CATIA 模型，或在对话中描述设计。', 'No files yet. Import a STEP, GLB, STL, OBJ or CATIA model, or describe the design in the chat.')}</p><button className="button" onClick={() => upload.current?.click()}><Plus/>{tr('导入文件', 'Import file')}</button></div> : <FilePanel projectId={project!.id} files={files} activePath={asset?.path} openModel={setAsset} openSource={file => void openSource(file)} setReference={file => { setReference(file); setComparison(true); }} onConverted={async c => { const list = await api.files(project!.id); setFiles(list); const f = c.step && list.find(x => x.path === c.step); if (f) setAsset(f); }}/>}</div>}
+        {drawer === 'editor' && <div className="source-dock"><div className="source-bar"><select aria-label={tr('选择源码文件', 'Choose source file')} value={sourcePath} onChange={e => { const f = files.find(f => f.path === e.target.value); if (f) void openSource(f); }}><option value="">{tr('选择一个源文件', 'Choose a source file')}</option>{files.filter(f => f.kind === 'source').map(f => <option key={f.path} value={f.path} title={f.path}>{fileLabel(f)}</option>)}</select><button className="text-button" disabled={busy || !sourcePath || !sourceDirty || !!building} title={busy ? tr('Agent 运行中，源码暂为只读', 'Agent is running; the source is read-only for now') : !sourcePath ? tr('先打开一个源码文件', 'Open a source file first') : !sourceDirty ? tr('没有未保存的修改', 'No unsaved changes') : undefined} onClick={async () => { try { await api.saveSource(project!.id, sourcePath, sourceText, savedText, sourceScope.current); if (currentProject.current === project!.id) setSavedText(sourceText); notify(tr('源码已保存；点「构建」后查看器才会更新', 'Source saved. Click Build to update the viewer')); } catch (e) { notify((e as Error).message); } }}><Save size={13}/>{tr('保存', 'Save')}</button><button className="text-button" disabled={busy || !/\.py$/i.test(sourcePath) || !!building} title={busy ? tr('Agent 运行中，暂不能构建', 'Agent is running; cannot build now') : !sourcePath ? tr('先打开一个源码文件', 'Open a source file first') : !/\.py$/i.test(sourcePath) ? tr('只有 Python 源码可以构建', 'Only Python source can be built') : tr('运行这份源码，保留产物，并在查看器中显示生成的模型', 'Run this source, keep its output and show the generated model in the viewer')} onClick={() => void buildSource()}>{building ? <LoaderCircle className="spin" size={13}/> : <Play size={13}/>}{building ? `${building}…` : sourceDirty ? tr('保存并构建', 'Save and build') : tr('构建', 'Build')}</button><button className="icon-button" aria-label={tr('新建 Python 源码', 'New Python source')} title={tr('新建 Python 源码', 'New Python source')} disabled={busy || !project || !!building} onClick={() => void createSource()}><Plus size={14}/></button></div>{sourcePath ? <SourceEditor theme={embeddedTheme} value={sourceText} onChange={setSourceText} readOnly={busy}/> : <div className="no-source">{linkedSource ? <><strong>{tr(`当前模型由 ${linkedSource.source} 生成`, `The current model is built by ${linkedSource.source}`)}</strong><div className="no-source-actions"><button className="button" onClick={() => { const f = files.find(file => file.path === linkedSource.source); if (f) void openSource(f); else notify(tr('生成该模型的源码已不在项目中', 'The source that built this model is no longer in the project')); }}><FileCode2 size={13}/>{tr('打开该源码', 'Open this source')}</button></div></> : <><strong>{asset ? tr('当前模型没有可编辑的源码', 'The current model has no editable source') : tr('尚未打开源码', 'No source open')}</strong><span>{asset ? tr('导入的模型或无构建记录的文件只能查看。可以打开已有源码，或新建 Python 程序重新建模。', 'Imported models and files without a build record are view-only. Open existing source, or create a Python program to remodel.') : tr('打开项目里的 Python 源码，或新建一个。', 'Open Python source in the project, or create one.')}</span></>}</div>}</div>}
+        {visited.includes('parametric') && <section className="workspace-content parametric-workspace" hidden={drawer !== 'parametric'} aria-label={tr('参数程序', 'Parametric program')}><ParametricPanel active={workspaceMode === 'parametric'} key={project.id} projectId={project.id} model={modelSource} adjust={linkedSource?.model === modelSource?.path && linkedSource?.source && !linkedSource.source.startsWith('parametric/') ? () => {
               closeDrawer(); changePanel('properties', true);
               setSections(old => ({ ...old, parameters: true }));
               requestAnimationFrame(() => cardBody.current?.querySelector('[data-section=parameters]')?.scrollIntoView({ block: 'start' }));
@@ -944,22 +943,22 @@ export default function App() {
 
       {project && <aside ref={card} className="studio-card" hidden={replaced} data-covers={cardOpen ? 'right' : undefined} data-open={cardOpen || undefined} aria-label={cardTitle}>
         <header>
-            <button className="icon-button" aria-label={layout.card ? '收起设计工作室' : '展开设计工作室'} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>
+            <button className="icon-button" aria-label={layout.card ? tr('收起设计工作室', 'Collapse design studio') : tr('展开设计工作室', 'Expand design studio')} aria-expanded={layout.card} onClick={() => setLayout(old => ({ ...old, card: !old.card }))}><PanelRight/></button>
           <strong title={size ? sizeText(size) : undefined}>{cardOpen ? currentPart.name : cardTitle}
             {cardOpen && (boundPart && boundPart !== project.partId
-              ? <small className="reference-target" role="status" title="引用不会切换对话的修改目标">仅作对话参考</small>
+              ? <small className="reference-target" role="status" title={tr('引用不会切换对话的修改目标', 'Referencing does not change the edit target of the chat')}>{tr('仅作对话参考', 'Chat reference only')}</small>
               : size && <small>{sizeText(size)}</small>)}</strong>
           <span className="card-status" ref={setStatus} hidden={!analysis || cardOpen}/>
-          <button className="icon-button" aria-label="文件" title="文件" aria-pressed={drawer === 'files'} onClick={() => movePanel('files', drawer === 'files' ? 'collapse' : 'expand')}><FolderOpen/></button>
-          <button className="icon-button" aria-label="源码" title="源码" aria-pressed={drawer === 'editor'} onClick={showSource}><Code2/></button>
-          <Popover label="更多工具" icon={<MoreHorizontal/>} width={210}>
-            <PopoverItem icon={<History/>} label="项目历史" onSelect={openHistory}/>
-            <PopoverItem icon={<ScanLine/>} label="几何检查与对比" onSelect={() => setDialog('measurements')}/>
-            <PopoverItem icon={<MessageSquare/>} label="批注与检查清单" onSelect={() => setDialog('reviews')}/>
-            {scenePackage && <PopoverItem icon={<Workflow/>} label="场景与特征" onSelect={() => setDialog('scene')}/>}
+          <button className="icon-button" aria-label={tr('文件', 'Files')} title={tr('文件', 'Files')} aria-pressed={drawer === 'files'} onClick={() => movePanel('files', drawer === 'files' ? 'collapse' : 'expand')}><FolderOpen/></button>
+          <button className="icon-button" aria-label={tr('源码', 'Source')} title={tr('源码', 'Source')} aria-pressed={drawer === 'editor'} onClick={showSource}><Code2/></button>
+          <Popover label={tr('更多工具', 'More tools')} icon={<MoreHorizontal/>} width={210}>
+            <PopoverItem icon={<History/>} label={tr('项目历史', 'Project history')} onSelect={openHistory}/>
+            <PopoverItem icon={<ScanLine/>} label={tr('几何检查与对比', 'Geometry check and compare')} onSelect={() => setDialog('measurements')}/>
+            <PopoverItem icon={<MessageSquare/>} label={tr('批注与检查清单', 'Annotations and checklist')} onSelect={() => setDialog('reviews')}/>
+            {scenePackage && <PopoverItem icon={<Workflow/>} label={tr('场景与特征', 'Scene and features')} onSelect={() => setDialog('scene')}/>}
             <hr/>
-            <PopoverItem icon={<Terminal/>} label="构建与运行环境" onSelect={() => setDialog('builds')}/>
-            <PopoverItem icon={<Package/>} label="扩展" onSelect={() => setDialog('plugins')}/>
+            <PopoverItem icon={<Terminal/>} label={tr('构建与运行环境', 'Build and runtime')} onSelect={() => setDialog('builds')}/>
+            <PopoverItem icon={<Package/>} label={tr('扩展', 'Extensions')} onSelect={() => setDialog('plugins')}/>
           </Popover>
         </header>
         <div className="studio-card-body" ref={cardBody} hidden={!cardOpen}>
@@ -968,7 +967,7 @@ export default function App() {
           <div><PartInspector key={project.partId ?? project.id} treeRequest={treeRequest} project={project} files={files} path={asset?.path}
             meshes={meshes} selected={selection?.meshId} visibility={setVisible}
             active={cardOpen} loading={loadingModel} partName={currentPart.name} sections={sections} setSections={setSections}
-            openSource={path => { const file = files.find(f => f.path === path); if (file) openSource(file); else notify(`${path} 已不在项目中`); }}
+            openSource={path => { const file = files.find(f => f.path === path); if (file) openSource(file); else notify(tr(`${path} 已不在项目中`, `${path} is no longer in the project`)); }}
             part={part} assembly={() => void openAssembly()} hasAssembly={hasAssembly}
             hash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined}
             confirmedRows={project.partId ? confirmedRows.get(project.partId)?.rows : undefined}
@@ -977,8 +976,8 @@ export default function App() {
             inspect={() => { setGeometryTab('cad'); setDialog('measurements'); }}
             assemblyPanel={isAssembly && asset ? <AssemblyPanel key={project.id} treeRequest={treeRequest} projectId={project.id} parts={parts} revision={asset.modified} active={!analysis && !comparison} ready={preview?.status === 'ready' && preview.url === modelUrl}/> : null}
             analysisMode={workspaceMode} panels={{
-              structural: visited.includes('structural') && <section className="workspace-content" hidden={workspaceMode !== 'structural'} aria-label="结构仿真"><StructuralPanel active={workspaceMode === 'structural'} key={project.id} projectId={project.id} partName={currentPart.name} initialSource={structuralSource} sourceRequest={structuralSourceRequest} currentModel={model && simulationInput(model.path, files, /\.(step|stp)$/i)} files={files}/></section>,
-              thermal: visited.includes('thermal') && <section className="workspace-content" hidden={workspaceMode !== 'thermal'} aria-label="热分析"><ThermalPanel active={workspaceMode === 'thermal'} key={project.id} projectId={project.id} partName={currentPart.name} files={files} currentModel={model && simulationInput(model.path, files, /\.(step|stp|stl)$/i)} busy={busy} unsaved={thermalUnsaved} changed={() => refreshFiles(project.id)} feedback={text => { if (appendConversationContext(text)) notify('分析反馈已加入对话草稿'); }}/></section>,
+              structural: visited.includes('structural') && <section className="workspace-content" hidden={workspaceMode !== 'structural'} aria-label={tr('结构仿真', 'Structural simulation')}><StructuralPanel active={workspaceMode === 'structural'} key={project.id} projectId={project.id} partName={currentPart.name} initialSource={structuralSource} sourceRequest={structuralSourceRequest} currentModel={model && simulationInput(model.path, files, /\.(step|stp)$/i)} files={files}/></section>,
+              thermal: visited.includes('thermal') && <section className="workspace-content" hidden={workspaceMode !== 'thermal'} aria-label={tr('热分析', 'Thermal analysis')}><ThermalPanel active={workspaceMode === 'thermal'} key={project.id} projectId={project.id} partName={currentPart.name} files={files} currentModel={model && simulationInput(model.path, files, /\.(step|stp|stl)$/i)} busy={busy} unsaved={thermalUnsaved} changed={() => refreshFiles(project.id)} feedback={text => { if (appendConversationContext(text)) notify(tr('分析反馈已加入对话草稿', 'Analysis feedback added to the chat draft')); }}/></section>,
             }} analyze={openWorkspace}
             compare={(revision, path, label) => {
               setReference({ revision, path, revisionLabel: label, name: path.split('/').pop()!, kind: 'model', category: 'cad', size: 0, modified: 0, detail: label });
@@ -987,7 +986,7 @@ export default function App() {
             restored={() => {
               if (currentProject.current !== project.id) return;
               refreshParts.current(); void refreshFiles(project.id); setSelection(null);
-              notify('已恢复为新版本');
+              notify(tr('已恢复为新版本', 'Restored as a new version'));
             }}/></div>
         </div>
       </aside>}
@@ -996,37 +995,37 @@ export default function App() {
         <div className="stage-values" ref={setValues}/>
         <div className="stage-center">
           {progress ? <ChangePill text={progress} edits={marked ? undefined : changing}/>
-            : doneBuild?.state === 'succeeded' && preview?.status === 'ready' ? <ChangePill text="已更新" edits={marked ? undefined : doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>对比上一版</button></ChangePill>
-            : sourceDirty ? <div className="stage-pill" role="status"><FileCode2/><span>{sourcePath} 未保存</span></div> : null}
-          {options.section < 100 && <div className="stage-pill"><Scissors/><select aria-label="剖切方向" value={options.sectionAxis ?? 'z'} onChange={e => setOption('sectionAxis', e.target.value as ViewOptions['sectionAxis'])}><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select><input aria-label="剖切位置" type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label="关闭剖切" onClick={() => setOption('section', 100)}><X/></button></div>}
+            : doneBuild?.state === 'succeeded' && preview?.status === 'ready' ? <ChangePill text={tr('已更新', 'Updated')} edits={marked ? undefined : doneBuild.edits} done><button onClick={() => { setDoneBuild(null); if (!comparison) void compare(); }}>{tr('对比上一版', 'Compare with previous version')}</button></ChangePill>
+            : sourceDirty ? <div className="stage-pill" role="status"><FileCode2/><span>{tr(`${sourcePath} 未保存`, `${sourcePath} unsaved`)}</span></div> : null}
+          {options.section < 100 && <div className="stage-pill"><Scissors/><select aria-label={tr('剖切方向', 'Section direction')} value={options.sectionAxis ?? 'z'} onChange={e => setOption('sectionAxis', e.target.value as ViewOptions['sectionAxis'])}><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select><input aria-label={tr('剖切位置', 'Section position')} type="range" min="0" max="100" value={options.section} onChange={e => setOption('section', Number(e.target.value))}/><span>{options.section}%</span><button className="icon-button" aria-label={tr('关闭剖切', 'Turn off section')} onClick={() => setOption('section', 100)}><X/></button></div>}
           {selection && !comparison && <SelectionProperties selection={selection} pinSlot={setPinSlot} selectFace={(id, face) => view.current?.selectFace(id, face) ?? false}
             reveal={revealSelection} quote={asset ? quoteSelection : undefined} close={() => view.current?.select(null)}/>}
-          <div className="stage-tools" role="toolbar" aria-label="视图工具">
-            <ToolButton label="选择组件并定位到工作树" active={options.mode === 'component'} onClick={() => {
+          <div className="stage-tools" role="toolbar" aria-label={tr('视图工具', 'View tools')}>
+            <ToolButton label={tr('选择组件并定位到工作树', 'Select a component and locate it in the tree')} active={options.mode === 'component'} onClick={() => {
               setOption('mode', 'component');
               if (selection) view.current?.select(selection.meshId);
-            }}><MousePointer2/><span>选择</span></ToolButton>
-            <ToolButton label={isStep || meshes.some(m => m.faceCount) ? '点选几何面' : '点选三角面'} active={options.mode === 'face'} onClick={() => setOption('mode', 'face')}><Square/><span>选面</span></ToolButton>
-            {meshes.some(m => m.faceCount) && <ToolButton label="区域选择 · 拖框追加，单击增减面" active={options.mode === 'region'} onClick={() => {
+            }}><MousePointer2/><span>{tr('选择', 'Select')}</span></ToolButton>
+            <ToolButton label={isStep || meshes.some(m => m.faceCount) ? tr('点选几何面', 'Pick geometric faces') : tr('点选三角面', 'Pick triangles')} active={options.mode === 'face'} onClick={() => setOption('mode', 'face')}><Square/><span>{tr('选面', 'Pick faces')}</span></ToolButton>
+            {meshes.some(m => m.faceCount) && <ToolButton label={tr('区域选择 · 拖框追加，单击增减面', 'Box select · drag to add, click to toggle faces')} active={options.mode === 'region'} onClick={() => {
               view.current?.select(null);
               setOption('mode', options.mode === 'region' ? 'face' : 'region');
-            }}><Scan/><span>框选</span></ToolButton>}
-            {options.mode === 'region' && <ToolButton label="剖切查看内部" active={options.section < 100} onClick={() => setOption('section', options.section < 100 ? 100 : 50)}><Scissors/></ToolButton>}
+            }}><Scan/><span>{tr('框选', 'Box select')}</span></ToolButton>}
+            {options.mode === 'region' && <ToolButton label={tr('剖切查看内部', 'Section to see inside')} active={options.section < 100} onClick={() => setOption('section', options.section < 100 ? 100 : 50)}><Scissors/></ToolButton>}
             {project && preview?.status === 'ready' && preview.url === modelUrl && pinModel && !comparison && !replay &&
               <FacePins key={pinKey} storage={pinKey} link={pinLink} slot={pinSlot}
                 previous={isAssembly ? JSON.stringify(['face-pins', viewKey, project.id, asset?.path, [quality, meshes.map(m => [m.componentId, m.stepHash])]]) : undefined}/>}
             <i/>
-            <ToolButton label="适应视图" onClick={() => view.current?.fit()}><Maximize/></ToolButton>
-            <ToolButton label={comparison ? '结束对比' : '与上一版对比'} active={comparison} onClick={() => void compare()}><Columns2/></ToolButton>
+            <ToolButton label={tr('适应视图', 'Fit view')} onClick={() => view.current?.fit()}><Maximize/></ToolButton>
+            <ToolButton label={comparison ? tr('结束对比', 'End comparison') : tr('与上一版对比', 'Compare with previous version')} active={comparison} onClick={() => void compare()}><Columns2/></ToolButton>
             {project && <ExportMenu projectId={project.id} asset={asset} files={files} url={isAssembly ? undefined : modelUrl} viewport={view} meshes={meshes}/>}
-            <Popover label="显示选项" icon={<MoreHorizontal/>} className="tool-button">
-              <PopoverItem icon={<Spline/>} label="边线" checked={options.edges} onSelect={() => setOption('edges', !options.edges)}/>
-              <PopoverItem icon={<Grid2X2/>} label="地面网格" checked={options.grid} onSelect={() => setOption('grid', !options.grid)}/>
-              <PopoverItem icon={<Box/>} label="正交投影" checked={options.ortho} onSelect={() => setOption('ortho', !options.ortho)}/>
-              <PopoverItem icon={<Scissors/>} label="剖切" checked={options.section < 100} onSelect={() => setOption('section', options.section < 100 ? 100 : 60)}/>
-              {(visibleMeshes > 1 || options.explode > 0) && <PopoverItem icon={<Layers3/>} label="拆分显示" checked={options.explode > 0} onSelect={() => setOption('explode', options.explode > 0 ? 0 : 30)}/>}
-              {isStep && <PopoverItem icon={<Sparkles/>} label="精细曲面" hint="重新读取 STEP，较慢" checked={quality === 'fine'} onSelect={() => setQuality(quality === 'fine' ? 'standard' : 'fine')}/>}
-              <PopoverItem icon={<Camera/>} label="保存视口截图" onSelect={() => view.current?.snapshot()}/>
+            <Popover label={tr('显示选项', 'Display options')} icon={<MoreHorizontal/>} className="tool-button">
+              <PopoverItem icon={<Spline/>} label={tr('边线', 'Edges')} checked={options.edges} onSelect={() => setOption('edges', !options.edges)}/>
+              <PopoverItem icon={<Grid2X2/>} label={tr('地面网格', 'Ground grid')} checked={options.grid} onSelect={() => setOption('grid', !options.grid)}/>
+              <PopoverItem icon={<Box/>} label={tr('正交投影', 'Orthographic')} checked={options.ortho} onSelect={() => setOption('ortho', !options.ortho)}/>
+              <PopoverItem icon={<Scissors/>} label={tr('剖切', 'Section')} checked={options.section < 100} onSelect={() => setOption('section', options.section < 100 ? 100 : 60)}/>
+              {(visibleMeshes > 1 || options.explode > 0) && <PopoverItem icon={<Layers3/>} label={tr('拆分显示', 'Exploded view')} checked={options.explode > 0} onSelect={() => setOption('explode', options.explode > 0 ? 0 : 30)}/>}
+              {isStep && <PopoverItem icon={<Sparkles/>} label={tr('精细曲面', 'Fine surfaces')} hint={tr('重新读取 STEP，较慢', 'Re-reads the STEP; slower')} checked={quality === 'fine'} onSelect={() => setQuality(quality === 'fine' ? 'standard' : 'fine')}/>}
+              <PopoverItem icon={<Camera/>} label={tr('保存视口截图', 'Save viewport screenshot')} onSelect={() => view.current?.snapshot()}/>
             </Popover>
           </div>
         </div>
@@ -1034,23 +1033,23 @@ export default function App() {
     </main>
     <input ref={upload} type="file" hidden accept=".glb,.gltf,.stl,.obj,.step,.stp,.CATPart,.CATProduct,.zip,.scadpkg,.py,.json,.png,.jpg,.jpeg,.webp" onChange={e => { if (e.target.files?.[0]) void doUpload(e.target.files[0]); e.target.value = ''; }}/>
     {dialog === 'plugins' && <PluginDialog plugins={plugins} refresh={refreshPlugins} close={() => setDialog(null)}/>}
-    {dialog === 'resources' && <Dialog title="模型部件" subtitle={asset?.name || '暂无模型'} close={()=>setDialog(null)}><ModelTree meshes={meshes} selection={selection} name={asset?.name || '暂无模型'} select={id=>view.current?.select(id)} visibility={setVisible}/></Dialog>}
+    {dialog === 'resources' && <Dialog title={tr('模型部件', 'Model parts')} subtitle={asset?.name || tr('暂无模型', 'No model yet')} close={()=>setDialog(null)}><ModelTree meshes={meshes} selection={selection} name={asset?.name || tr('暂无模型', 'No model yet')} select={id=>view.current?.select(id)} visibility={setVisible}/></Dialog>}
     {dialog === 'history' && project && <HistoryDialog key={project.id} projectId={project.id} busy={busy} close={() => setDialog(null)} restored={async () => {
       const id = project.id;
       setSelection(null);
       await refreshFiles(id);
       if (sourcePath) { try { const text = await api.source(id, sourcePath); setSourceText(text); setSavedText(text); } catch { setSourcePath(''); setSourceText(''); setSavedText(''); } }
     }} preview={(revision, file) => { setReference({ ...file, name: file.path.split('/').pop() || file.path, kind: 'model', category: 'cad', detail: revision.label, modified: Date.parse(revision.createdAt), revision: revision.id, revisionLabel: revision.label }); setComparison(true); openWorkspace('model'); setDialog(null); }}/>}
-    {dialog === 'builds' && project && <Dialog title="构建与运行环境" subtitle="执行项目源码，检查日志，保留每次构建成果。" close={() => setDialog(null)}><BuildPanel key={project.id} filesChanged={() => refreshFiles(project.id)} editState={trackParameterEdits} confirmDiscard={confirmDiscard} projectId={project.id} files={files} initialSource={sourcePath} sourceDirty={sourceDirty} busy={busy} published={path => { void refreshFiles(project.id); setDock('files'); notify(`产物已另存到 ${path}`); }}/></Dialog>}
-    {dialog === 'measurements' && project && <Dialog className="geometry-dialog" title="几何检查与对比" close={() => setDialog(null)}>
-      <div className="geometry-check-tabs" role="tablist" aria-label="几何检查方法"><button role="tab" aria-selected={geometryTab === 'cad'} onClick={() => setGeometryTab('cad')}>CAD 实体检查</button><button role="tab" aria-selected={geometryTab === 'mesh'} onClick={() => setGeometryTab('mesh')}>预览网格检查</button></div>
-      {geometryTab === 'cad' ? <CadInspectionPanel key={project.id} projectId={project.id} files={files} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} reference={reference ? {path:reference.path,revision:reference.revision,label:reference.revisionLabel} : undefined} changed={() => refreshFiles(project.id)} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('CAD 检查结果已加入对话草稿'); }} preview={path => { showPreview(project.id,path); setComparison(false); openWorkspace('model'); setDialog(null); }} compare={(source,baseline) => { const ref=files.find(f=>f.path===baseline); if(ref){setReference(ref);setComparison(true);showPreview(project.id,source);openWorkspace('model');setDialog(null);}else notify('参考文件列表正在更新，请稍后重试'); }}/> : <MeasurementPanel key={project.id} projectId={project.id} anchor={reviewAnchor} busy={busy} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} measure={(anchor, signal) => view.current ? view.current.measure(anchor, signal) : Promise.reject(new Error('视口尚未就绪'))} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('检查结果已加入对话草稿'); }}/>}
+    {dialog === 'builds' && project && <Dialog title={tr('构建与运行环境', 'Build and runtime')} subtitle={tr('执行项目源码，检查日志，保留每次构建成果。', 'Run project source, check logs and keep the output of every build.')} close={() => setDialog(null)}><BuildPanel key={project.id} filesChanged={() => refreshFiles(project.id)} editState={trackParameterEdits} confirmDiscard={confirmDiscard} projectId={project.id} files={files} initialSource={sourcePath} sourceDirty={sourceDirty} busy={busy} published={path => { void refreshFiles(project.id); setDock('files'); notify(tr(`产物已另存到 ${path}`, `Output saved to ${path}`)); }}/></Dialog>}
+    {dialog === 'measurements' && project && <Dialog className="geometry-dialog" title={tr('几何检查与对比', 'Geometry check and compare')} close={() => setDialog(null)}>
+      <div className="geometry-check-tabs" role="tablist" aria-label={tr('几何检查方法', 'Geometry check method')}><button role="tab" aria-selected={geometryTab === 'cad'} onClick={() => setGeometryTab('cad')}>{tr('CAD 实体检查', 'CAD solid check')}</button><button role="tab" aria-selected={geometryTab === 'mesh'} onClick={() => setGeometryTab('mesh')}>{tr('预览网格检查', 'Preview mesh check')}</button></div>
+      {geometryTab === 'cad' ? <CadInspectionPanel key={project.id} projectId={project.id} files={files} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} reference={reference ? {path:reference.path,revision:reference.revision,label:reference.revisionLabel} : undefined} changed={() => refreshFiles(project.id)} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify(tr('CAD 检查结果已加入对话草稿', 'CAD check results added to the chat draft')); }} preview={path => { showPreview(project.id,path); setComparison(false); openWorkspace('model'); setDialog(null); }} compare={(source,baseline) => { const ref=files.find(f=>f.path===baseline); if(ref){setReference(ref);setComparison(true);showPreview(project.id,source);openWorkspace('model');setDialog(null);}else notify(tr('参考文件列表正在更新，请稍后重试', 'The reference file list is updating. Try again shortly')); }}/> : <MeasurementPanel key={project.id} projectId={project.id} anchor={reviewAnchor} busy={busy} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} measure={(anchor, signal) => view.current ? view.current.measure(anchor, signal) : Promise.reject(new Error(tr('视口尚未就绪', 'The viewport is not ready')))} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify(tr('检查结果已加入对话草稿', 'Check results added to the chat draft')); }}/>}
     </Dialog>}
-    {dialog === 'reviews' && project && <Dialog title="批注与检查清单" subtitle="把设计意图绑定到几何，跟踪处理结果。" close={() => setDialog(null)}><ReviewPanel key={project.id} projectId={project.id} anchor={reviewAnchor} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} revision={reviewRevision} busy={busy} locate={locateReview} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('批注已加入对话草稿'); }}/></Dialog>}
-    {dialog === 'scene' && <Dialog title="场景与特征" subtitle="查看装配、特征依赖与包内源码快照。" close={() => setDialog(null)}>{scenePackage ? <SceneInspector info={scenePackage} selectedNodeId={selection?.packageMesh?.nodeId} select={id => { view.current?.select(id); }} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify('特征信息已加入对话草稿'); }}/> : <div className="small-empty">当前没有已载入的场景包。</div>}</Dialog>}
+    {dialog === 'reviews' && project && <Dialog title={tr('批注与检查清单', 'Annotations and checklist')} subtitle={tr('把设计意图绑定到几何，跟踪处理结果。', 'Bind design intent to geometry and track the outcome.')} close={() => setDialog(null)}><ReviewPanel key={project.id} projectId={project.id} anchor={reviewAnchor} currentFile={asset?.path} currentHash={preview?.status === 'ready' && preview.url === modelUrl ? preview.identity?.sourceHash : undefined} revision={reviewRevision} busy={busy} locate={locateReview} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify(tr('批注已加入对话草稿', 'Annotation added to the chat draft')); }}/></Dialog>}
+    {dialog === 'scene' && <Dialog title={tr('场景与特征', 'Scene and features')} subtitle={tr('查看装配、特征依赖与包内源码快照。', 'View the assembly, feature dependencies and packaged source snapshots.')} close={() => setDialog(null)}>{scenePackage ? <SceneInspector info={scenePackage} selectedNodeId={selection?.packageMesh?.nodeId} select={id => { view.current?.select(id); }} context={text => { if (!appendConversationContext(text)) return; setDialog(null); notify(tr('特征信息已加入对话草稿', 'Feature details added to the chat draft')); }}/> : <div className="small-empty">{tr('当前没有已载入的场景包。', 'No scene package is loaded.')}</div>}</Dialog>}
     {/* Embedded, the host owns project creation, switching and naming (one project per workspace). */}
-    {dialog === 'new' && !embedding.enabled && <Dialog title="新建设计项目" subtitle="每个项目保存独立的源码、模型和设计会话。" close={() => setDialog(null)}><form onSubmit={e => { e.preventDefault(); leaveSource(async () => { try { const created = await api.createProject(newName || '新设计'); openProject(created); setNewName(''); await refreshGlobal(); setDialog(null); } catch (e) { notify((e as Error).message); } }); }}><label className="field">项目名称<input autoFocus value={newName} onChange={e => setNewName(e.target.value)} placeholder="例如：减速器安装支架" maxLength={80}/></label><button className="button primary full" type="submit"><Plus size={16}/>创建项目</button></form></Dialog>}
-    {dialog === 'projects' && !embedding.enabled && <Dialog title="项目" subtitle="继续一个设计，或从新的想法开始。" close={() => setDialog(null)}><div className="project-list">{projects.map(p => <button key={p.id} onClick={() => { if (p.id === rootProject?.id) { setDialog(null); return; } leaveSource(() => { openProject(p); setDialog(null); }); }}><FolderOpen size={19}/><span><strong>{p.name}</strong><small>{new Date(p.updatedAt).toLocaleString()}</small></span>{rootProject?.id === p.id && <Check size={16}/>}</button>)}</div><form style={{marginTop: 14}} onSubmit={async event => {
+    {dialog === 'new' && !embedding.enabled && <Dialog title={tr('新建设计项目', 'New design project')} subtitle={tr('每个项目保存独立的源码、模型和设计会话。', 'Each project keeps its own source, models and design conversations.')} close={() => setDialog(null)}><form onSubmit={e => { e.preventDefault(); leaveSource(async () => { try { const created = await api.createProject(newName || '新设计'); openProject(created); setNewName(''); await refreshGlobal(); setDialog(null); } catch (e) { notify((e as Error).message); } }); }}><label className="field">{tr('项目名称', 'Project name')}<input autoFocus value={newName} onChange={e => setNewName(e.target.value)} placeholder={tr('例如：减速器安装支架', 'For example: gearbox mounting bracket')} maxLength={80}/></label><button className="button primary full" type="submit"><Plus size={16}/>{tr('创建项目', 'Create project')}</button></form></Dialog>}
+    {dialog === 'projects' && !embedding.enabled && <Dialog title={tr('项目', 'Projects')} subtitle={tr('继续一个设计，或从新的想法开始。', 'Continue a design, or start from a new idea.')} close={() => setDialog(null)}><div className="project-list">{projects.map(p => <button key={p.id} onClick={() => { if (p.id === rootProject?.id) { setDialog(null); return; } leaveSource(() => { openProject(p); setDialog(null); }); }}><FolderOpen size={19}/><span><strong>{p.name}</strong><small>{new Date(p.updatedAt).toLocaleString()}</small></span>{rootProject?.id === p.id && <Check size={16}/>}</button>)}</div><form style={{marginTop: 14}} onSubmit={async event => {
   event.preventDefault()
   if (!project) return
   const name = String(new FormData(event.currentTarget).get('name') || '').trim()
@@ -1059,10 +1058,10 @@ export default function App() {
     setRootProject(updated); if (project.id === updated.id) setProject(updated)
     setProjects(list => list.map(item => item.id === updated.id ? updated : item))
     ;(event.currentTarget as HTMLFormElement).reset()
-    notify(`已重命名为 ${updated.name}`)
+    notify(tr(`已重命名为 ${updated.name}`, `Renamed to ${updated.name}`))
   } catch (error) { notify((error as Error).message) }
-}}><label className="field">重命名当前项目<input name="name" defaultValue={rootProject?.name ?? ''} maxLength={80}/></label><button className="button" type="submit">保存名称</button></form><button className="button primary full" onClick={() => setDialog('new')}><Plus size={16}/>新建项目</button></Dialog>}
-    {pendingDiscard && <div className="ui-confirm" role="alertdialog" aria-label="确认放弃修改"><span>{pendingDiscard.text}</span><button className="button" autoFocus onClick={() => setPendingDiscard(null)}>取消</button><button className="button danger" onClick={() => { const next = pendingDiscard; setPendingDiscard(null); next.proceed(); }}>放弃修改</button></div>}
-    {toast && <div className="toast" role="status"><Circle size={12}/><span>{toast}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setToast('')}><X/></button></div>}
+}}><label className="field">{tr('重命名当前项目', 'Rename current project')}<input name="name" defaultValue={rootProject?.name ?? ''} maxLength={80}/></label><button className="button" type="submit">{tr('保存名称', 'Save name')}</button></form><button className="button primary full" onClick={() => setDialog('new')}><Plus size={16}/>{tr('新建项目', 'New project')}</button></Dialog>}
+    {pendingDiscard && <div className="ui-confirm" role="alertdialog" aria-label={tr('确认放弃修改', 'Confirm discarding changes')}><span>{pendingDiscard.text}</span><button className="button" autoFocus onClick={() => setPendingDiscard(null)}>{tr('取消', 'Cancel')}</button><button className="button danger" onClick={() => { const next = pendingDiscard; setPendingDiscard(null); next.proceed(); }}>{tr('放弃修改', 'Discard changes')}</button></div>}
+    {toast && <div className="toast" role="status"><Circle size={12}/><span>{toast}</span><button className="icon-button" aria-label={tr('关闭提示', 'Dismiss')} onClick={() => setToast('')}><X/></button></div>}
   </div></StageContext.Provider>;
 }

@@ -4,7 +4,10 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Artifact, ArtifactCategory, Part, Project } from '../shared/types.js';
 import { partSlugPattern } from '../shared/viewport.js';
+import { tr } from '../shared/i18n.js';
 
+/** English names of the `Store.acquire` holders, for the busy message. */
+const holderNames: Record<string, string> = { 修改: 'modifying', 运行结构仿真: 'running a structural analysis', 运行热仿真: 'running a thermal analysis', 构建: 'building', 编辑装配: 'editing the assembly', 发布参数化模型: 'publishing the parametric model' };
 export class HttpError extends Error { constructor(public status: number, message: string) { super(message); } }
 export const jsonRead = async <T>(file: string, fallback: T): Promise<T> => {
   try { return JSON.parse(await fs.readFile(file, 'utf8')) as T; }
@@ -30,21 +33,21 @@ export function inside(root: string, candidate: string): boolean {
 }
 /** Rejects (400) an empty, absolute or dot-segment path before any filesystem access. */
 export function checkRelative(relative: string) {
-  if (!relative || relative.includes('\0') || /(^|[/\\])\.\.?([/\\]|$)/.test(relative) || path.isAbsolute(relative)) throw new HttpError(400, '无效文件路径');
-  if (relative.split(/[\\/]/).some(segment => /[. ]$/.test(segment))) throw new HttpError(400, '路径段不能以点或空格结尾');
+  if (!relative || relative.includes('\0') || /(^|[/\\])\.\.?([/\\]|$)/.test(relative) || path.isAbsolute(relative)) throw new HttpError(400, tr('无效文件路径', 'Invalid file path'));
+  if (relative.split(/[\\/]/).some(segment => /[. ]$/.test(segment))) throw new HttpError(400, tr('路径段不能以点或空格结尾', 'Path segments cannot end with a dot or space'));
 }
 export async function safePath(root: string, relative: string, mustExist = true): Promise<string> {
   checkRelative(relative);
   const candidate = path.resolve(root, relative);
-  if (!inside(root, candidate)) throw new HttpError(403, '文件必须位于当前项目中');
+  if (!inside(root, candidate)) throw new HttpError(403, tr('文件必须位于当前项目中', 'The file must be inside the current project'));
   const rootReal = await fs.realpath(root);
   let current = root;
   for (const part of path.relative(root, candidate).split(path.sep)) {
     current = path.join(current, part);
     try {
       const stat = await fs.lstat(current);
-      if (stat.isSymbolicLink()) throw new HttpError(403, '不允许通过符号链接访问项目外文件');
-      if (!inside(rootReal, await fs.realpath(current))) throw new HttpError(403, '路径超出项目范围');
+      if (stat.isSymbolicLink()) throw new HttpError(403, tr('不允许通过符号链接访问项目外文件', 'Symbolic links cannot be used to reach files outside the project'));
+      if (!inside(rootReal, await fs.realpath(current))) throw new HttpError(403, tr('路径超出项目范围', 'The path is outside the project'));
     } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !mustExist) break; throw e; }
   }
   return candidate;
@@ -74,7 +77,7 @@ export function artifactCategory(relative: string): ArtifactCategory {
   if (/\.(pdf|docx|html?|csv|webm|mp4|md)$/i.test(name)) return 'report';
   return 'other';
 }
-export const artifactDetail = (relative: string) => { const parts = relative.split('/'); return parts[0] === 'imports' && parts.length > 2 ? `导入 ${parts[1].slice(0, 8)}${parts[2] === 'converted' ? ' · 转换' : ''}` : parts.slice(0, -1).map(shortId).join('/'); };
+export const artifactDetail = (relative: string) => { const parts = relative.split('/'); return parts[0] === 'imports' && parts.length > 2 ? tr(`导入 ${parts[1].slice(0, 8)}${parts[2] === 'converted' ? ' · 转换' : ''}`, `Import ${parts[1].slice(0, 8)}${parts[2] === 'converted' ? ' · converted' : ''}`) : parts.slice(0, -1).map(shortId).join('/'); };
 /** Part ids are `<root id>--<slug>`; root ids (UUIDs from earlier releases, name slugs now) never contain `--`. */
 export const PART_SEPARATOR = '--';
 export const isPartId = (id: string) => id.includes(PART_SEPARATOR);
@@ -117,7 +120,7 @@ export class Store {
   acquire(id: string, holder = '修改'): () => void {
     this.projectRoot(id);
     const current = this.mutations.get(id);
-    if (current) throw new HttpError(409, current === 'Agent' ? '项目正在由 Agent 修改，请等待完成或停止 Agent' : `项目正在${current}，请等待完成后重试`);
+    if (current) throw new HttpError(409, current === 'Agent' ? tr('项目正在由 Agent 修改，请等待完成或停止 Agent', 'The Agent is modifying the project; wait for it to finish or stop the Agent') : tr(`项目正在${current}，请等待完成后重试`, `The project is busy (${holderNames[current] ?? current}); try again when it finishes`));
     this.mutations.set(id, holder);
     return () => { this.mutations.delete(id); };
   }
@@ -148,7 +151,7 @@ export class Store {
     }
   }
   projectRoot(id: string) {
-    if (!projectIdPattern.test(id)) throw new HttpError(400, '无效项目编号');
+    if (!projectIdPattern.test(id)) throw new HttpError(400, tr('无效项目编号', 'Invalid project ID'));
     return path.join(this.projectsDir, RECORDS, id);
   }
   /** A root's workspace is its visible `<projects dir>/<id>` folder; a part's is the `parts/<slug>` folder of its root's workspace. */
@@ -160,7 +163,7 @@ export class Store {
   }
   async project(id: string): Promise<Project> {
     const project = await jsonRead<Project | null>(path.join(this.projectRoot(id), 'project.json'), null);
-    if (!project) throw new HttpError(404, '项目不存在');
+    if (!project) throw new HttpError(404, tr('项目不存在', 'Project does not exist'));
     return project;
   }
   /** Every record, parts included; for services that recover per-id state. Entries that are not project-id folders (desktop.ini) are skipped. */
@@ -182,11 +185,11 @@ export class Store {
   renamePart(rootId: string, slug: string, name: string): Promise<Part> {
     return this.serialParts(rootId, async () => {
       const list = await this.listParts(rootId), part = list.find(p => p.slug === slug);
-      if (slug === 'default') throw new HttpError(400, '默认零件不能重命名');
-      if (!part) throw new HttpError(404, '零件不存在');
+      if (slug === 'default') throw new HttpError(400, tr('默认零件不能重命名', 'The default part cannot be renamed'));
+      if (!part) throw new HttpError(404, tr('零件不存在', 'Part does not exist'));
       const label = name.trim();
-      if (label.length < 1 || label.length > 60) throw new HttpError(400, '零件名称需为 1–60 个字符');
-      if (list.some(p => p.slug !== slug && p.name.toLowerCase() === label.toLowerCase())) throw new HttpError(409, '已有同名零件');
+      if (label.length < 1 || label.length > 60) throw new HttpError(400, tr('零件名称需为 1–60 个字符', 'Part name must be 1–60 characters'));
+      if (list.some(p => p.slug !== slug && p.name.toLowerCase() === label.toLowerCase())) throw new HttpError(409, tr('已有同名零件', 'A part with this name already exists'));
       const record = await this.project(part.id);
       record.name = label; record.updatedAt = new Date().toISOString();
       await jsonWrite(path.join(this.projectRoot(part.id), 'project.json'), record);
@@ -201,8 +204,8 @@ export class Store {
   deletePart(rootId: string, slug: string): Promise<{ deleted: true; id: string; trash: string }> {
     return this.serialParts(rootId, async () => {
       const part = (await this.listParts(rootId)).find(p => p.slug === slug);
-      if (slug === 'default') throw new HttpError(400, '默认零件不能删除');
-      if (!part) throw new HttpError(404, '零件不存在');
+      if (slug === 'default') throw new HttpError(400, tr('默认零件不能删除', 'The default part cannot be deleted'));
+      if (!part) throw new HttpError(404, tr('零件不存在', 'Part does not exist'));
       const release = this.acquire(part.id);
       try {
         const trash = path.join(this.projectsDir, '.trash', `${Date.now()}-${part.id}`);
@@ -225,12 +228,12 @@ export class Store {
   }
   private async listParts(rootId: string): Promise<Part[]> {
     const root = await this.project(rootId);
-    if (root.parentId) throw new HttpError(400, '零件下不能再列出零件');
+    if (root.parentId) throw new HttpError(400, tr('零件下不能再列出零件', 'Parts cannot be listed under a part'));
     const own = (await this.records()).filter(p => p.parentId === rootId);
     own.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.slug!.localeCompare(b.slug!));
     const [current] = await this.publicationIndex(rootId);
     const model = current?.formats.find(file => /\.(step|stp|glb|stl|obj)$/i.test(file));
-    const name = model ? path.parse(model).name : '默认零件';
+    const name = model ? path.parse(model).name : tr('默认零件', 'Default part');
     return [{ id: rootId, partId: root.partId, slug: 'default', name }, ...own.map(p => ({ id: p.id, partId: p.partId, derivedFrom: p.derivedFrom, slug: p.slug!, name: p.name }))];
   }
   async suggestions(rootId: string) {
@@ -256,18 +259,18 @@ export class Store {
     const existing = await this.listParts(rootId);
     const label = name.trim().slice(0, 80) || '新零件';
     const same = existing.find(p => p.name.toLowerCase() === label.toLowerCase());
-    if (same && fresh) throw new HttpError(409, '已有同名零件，请换个名称');
+    if (same && fresh) throw new HttpError(409, tr('已有同名零件，请换个名称', 'A part with this name already exists; choose another name'));
     if (same && !derivedFrom) return same;
-    if (derivedFrom && (same || !existing.some(p => p.partId === derivedFrom))) throw new HttpError(409, '请选择有效的派生来源和独立名称');
-    if (!derivedFrom && /[ _-]+v\d+$/i.test(label)) throw new HttpError(409, '请更新原零件，或明确指定派生来源');
+    if (derivedFrom && (same || !existing.some(p => p.partId === derivedFrom))) throw new HttpError(409, tr('请选择有效的派生来源和独立名称', 'Choose a valid source part to derive from and a distinct name'));
+    if (!derivedFrom && /[ _-]+v\d+$/i.test(label)) throw new HttpError(409, tr('请更新原零件，或明确指定派生来源', 'Update the original part, or name the part it derives from'));
     const base = label.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '') || 'part';
     const taken = new Set(existing.map(p => p.slug));
     const folders = await fs.readdir(await safePath(this.workspace(rootId), 'parts', false)).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     for (const folder of folders) taken.add(folder.toLowerCase());
-    if (folders.some(f => f.toLowerCase() === base && !existing.some(p => p.slug === f))) throw new HttpError(409, '已有未登记目录，请先确认来源');
+    if (folders.some(f => f.toLowerCase() === base && !existing.some(p => p.slug === f))) throw new HttpError(409, tr('已有未登记目录，请先确认来源', 'An unregistered folder with this name exists; confirm where it came from first'));
     let slug = base === 'default' ? 'part' : base;
     for (let n = 2; taken.has(slug); n++) slug = `${base === 'default' ? 'part' : base}-${n}`;
-    if (!partSlugPattern.test(slug) || slug.length > 40) throw new HttpError(400, '无法生成零件标识');
+    if (!partSlugPattern.test(slug) || slug.length > 40) throw new HttpError(400, tr('无法生成零件标识', 'Could not generate a part ID'));
     const part = await this.recordPart(rootId, slug, label, derivedFrom);
     return { id: part.id, partId: part.partId, derivedFrom, slug, name: label };
   }
@@ -292,7 +295,7 @@ export class Store {
   async renameProject(id: string, name: string): Promise<Project> {
     const project = await this.project(id);
     const trimmed = name.trim().slice(0, 80);
-    if (!trimmed) throw new HttpError(400, '项目名称不能为空');
+    if (!trimmed) throw new HttpError(400, tr('项目名称不能为空', 'Project name cannot be empty'));
     project.name = trimmed;
     project.updatedAt = new Date().toISOString();
     await jsonWrite(path.join(this.projectRoot(id), 'project.json'), project);
@@ -321,7 +324,7 @@ export class Store {
     const release = this.acquire(id);
     try {
       const files = await this.userFiles(id);
-      if (files.length > 0) throw new HttpError(409, `项目里还有 ${files.length} 个文件（例如 ${files[0]}），请先清空模型和产物再删除`);
+      if (files.length > 0) throw new HttpError(409, tr(`项目里还有 ${files.length} 个文件（例如 ${files[0]}），请先清空模型和产物再删除`, `The project still has ${files.length} ${files.length === 1 ? 'file' : 'files'} (for example ${files[0]}); clear models and outputs before deleting it`));
       // An empty root may still hold empty part records; they go with it.
       await fs.rm(this.workspace(id), { recursive: true, force: true });
       if (!project.parentId) for (const part of (await this.records()).filter(p => p.parentId === id)) await fs.rm(this.projectRoot(part.id), { recursive: true, force: true });

@@ -6,6 +6,8 @@ import { createApp, apiGuard, healthRoute } from './app.js';
 import { mountParametricProxy } from './parametric-proxy.js';
 import { refreshDshGuides } from './dsh-workspace.js';
 import { acquireLock } from './instance-lock.js';
+import { localeMiddleware } from './locale.js';
+import { tr } from '../shared/i18n.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = path.resolve(process.env.STUDIO_DATA_DIR || path.join(root, '.studio'));
 const port = Number(process.env.STUDIO_PORT || 4317);
@@ -17,7 +19,7 @@ let studio: Awaited<ReturnType<typeof createApp>> | undefined, upgradeParametric
 const front = express(); front.disable('x-powered-by');
 front.use('/api', apiGuard);
 front.get('/api/health', healthRoute(() => !!studio));
-front.use((req, res, next) => { if (studio) studio.app(req, res, next); else res.status(503).set('Retry-After', '2').json({ error: 'CAStudio 正在恢复项目，请稍候' }); });
+front.use((req, res, next) => { if (studio) studio.app(req, res, next); else localeMiddleware(req, res, () => res.status(503).set('Retry-After', '2').json({ error: tr('CAStudio 正在恢复项目，请稍候', 'CAStudio is restoring projects; please wait') })); });
 const server = front.listen(port, '127.0.0.1', () => console.log(`CadFlow Studio → http://127.0.0.1:${port}`));
 server.on('error', error => { console.error(`CAStudio: cannot listen on 127.0.0.1:${port}: ${error.message}`); process.exit(76); });
 server.on('upgrade', (req, socket, head) => { if (upgradeParametric) upgradeParametric(req, socket, head); else socket.destroy(); });

@@ -29,7 +29,8 @@ import { unzipSync } from 'fflate';
 import type { Events } from './events.js';
 import type { History } from './history.js';
 import { HttpError, safePath, type Store } from './storage.js';
-import { CATIA_NATIVE_CONVERSION_ENABLED, CATIA_STEP_HINT } from '../shared/catia.js';
+import { CATIA_NATIVE_CONVERSION_ENABLED, catiaStepHint } from '../shared/catia.js';
+import { tr } from '../shared/i18n.js';
 
 export type CadConverterProbe = { version: string; read: boolean; write: boolean; formats: string[] };
 export type CadConversion = { state: 'unavailable' | 'no-read-license' | 'failed' | 'done'; message: string; step?: string; glb?: string };
@@ -42,7 +43,7 @@ export class CadConvertError extends HttpError {
 const maxFile = 128 * 1024 * 1024, probeTtl = 10_000, probeTimeout = 15_000, convertTimeout = 10 * 60_000, tail = 4000;
 const catiaName = /\.(CATPart|CATProduct)$/i;
 const executable = () => {
-  if (!CATIA_NATIVE_CONVERSION_ENABLED) throw new CadConvertError('disabled', CATIA_STEP_HINT);
+  if (!CATIA_NATIVE_CONVERSION_ENABLED) throw new CadConvertError('disabled', catiaStepHint());
   return process.env.CASTUDIO_CAD_CONVERTER || '';
 };
 
@@ -71,34 +72,34 @@ function run(exe: string, args: string[], timeout: number) {
   });
 }
 const failure = (what: string, result: { code: number | null; stderr: string; timedOut: boolean }) =>
-  new CadConvertError('failed', result.timedOut ? `${what}超时，已终止` : `${what}失败（退出码 ${result.code}）：${result.stderr.trim().slice(-tail) || '转换器没有输出错误信息'}`);
+  new CadConvertError('failed', result.timedOut ? tr(`${what}超时，已终止`, `${what} timed out and was stopped`) : tr(`${what}失败（退出码 ${result.code}）：`, `${what} failed (exit code ${result.code}): `) + (result.stderr.trim().slice(-tail) || tr('转换器没有输出错误信息', 'The converter printed no error message')));
 
 let cached: { exe: string; at: number; probe: CadConverterProbe } | undefined;
 export const clearCadProbeCache = () => { cached = undefined; };
 /** Probe result, cached for a few seconds. Throws not-installed (unset or missing executable) or failed (probe broken). */
 export async function probeCadConverter(): Promise<CadConverterProbe> {
   const exe = executable();
-  if (!exe) throw new CadConvertError('not-installed', '未安装 CATIA 转换器（请设置 CASTUDIO_CAD_CONVERTER 指向转换器可执行文件）');
+  if (!exe) throw new CadConvertError('not-installed', tr('未安装 CATIA 转换器（请设置 CASTUDIO_CAD_CONVERTER 指向转换器可执行文件）', 'CATIA converter is not installed (set CASTUDIO_CAD_CONVERTER to the converter executable)'));
   if (cached && cached.exe === exe && Date.now() - cached.at < probeTtl) return cached.probe;
   let result;
   try { result = await run(exe, ['probe'], probeTimeout); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CadConvertError('not-installed', `未找到 CATIA 转换器：${exe}`);
-    throw new CadConvertError('failed', `无法启动 CATIA 转换器：${(error as Error).message}`);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CadConvertError('not-installed', tr(`未找到 CATIA 转换器：${exe}`, `CATIA converter not found: ${exe}`));
+    throw new CadConvertError('failed', tr(`无法启动 CATIA 转换器：${(error as Error).message}`, `Could not start the CATIA converter: ${(error as Error).message}`));
   }
-  if (result.code !== 0 || result.timedOut) throw failure('转换器检测', result);
+  if (result.code !== 0 || result.timedOut) throw failure(tr('转换器检测', 'Converter probe'), result);
   let probe: CadConverterProbe;
   try {
     probe = JSON.parse(result.stdout);
     if (typeof probe.version !== 'string' || typeof probe.read !== 'boolean' || typeof probe.write !== 'boolean' || !Array.isArray(probe.formats)) throw new Error();
-  } catch { throw new CadConvertError('failed', '转换器 probe 没有返回有效的 JSON（需要 version/read/write/formats）'); }
+  } catch { throw new CadConvertError('failed', tr('转换器 probe 没有返回有效的 JSON（需要 version/read/write/formats）', 'Converter probe did not return valid JSON (needs version/read/write/formats)')); }
   cached = { exe, at: Date.now(), probe };
   return probe;
 }
 async function require(mode: 'read' | 'write', kind?: string) {
   const probe = await probeCadConverter();
-  if (!probe[mode]) throw new CadConvertError(mode === 'read' ? 'no-read-license' : 'no-write-license', mode === 'read' ? 'CATIA 转换器没有读取授权，无法导入 CATIA 文件' : 'CATIA 转换器没有写入授权，无法导出 CATIA 文件');
-  if (kind && probe.formats.length && !probe.formats.some(f => f.toLowerCase() === kind.toLowerCase())) throw new CadConvertError('failed', `转换器不支持 ${kind} 格式`);
+  if (!probe[mode]) throw new CadConvertError(mode === 'read' ? 'no-read-license' : 'no-write-license', mode === 'read' ? tr('CATIA 转换器没有读取授权，无法导入 CATIA 文件', 'The CATIA converter has no read license, so CATIA files cannot be imported') : tr('CATIA 转换器没有写入授权，无法导出 CATIA 文件', 'The CATIA converter has no write license, so CATIA files cannot be exported'));
+  if (kind && probe.formats.length && !probe.formats.some(f => f.toLowerCase() === kind.toLowerCase())) throw new CadConvertError('failed', tr(`转换器不支持 ${kind} 格式`, `The converter does not support the ${kind} format`));
 }
 /** Removes everything but the named files from the converter's output directory and checks the kept files are regular and within the history size limit. */
 async function keepOnly(dir: string, wanted: string[], optional: string[] = []) {
@@ -107,7 +108,7 @@ async function keepOnly(dir: string, wanted: string[], optional: string[] = []) 
     const stat = await fs.lstat(path.join(dir, name)).catch(() => null);
     if (stat?.isFile() && stat.size > 0 && stat.size <= maxFile) continue;
     if (optional.includes(name)) { await fs.rm(path.join(dir, name), { force: true }); continue; }
-    throw new CadConvertError('failed', stat?.isFile() && stat.size > maxFile ? `转换结果 ${name} 超过 128 MB 上限` : `转换器没有生成有效的 ${name}`);
+    throw new CadConvertError('failed', stat?.isFile() && stat.size > maxFile ? tr(`转换结果 ${name} 超过 128 MB 上限`, `Converted ${name} exceeds the 128 MB limit`) : tr(`转换器没有生成有效的 ${name}`, `The converter did not produce a valid ${name}`));
   }
 }
 /** `<exe> import <input> <outDir>`; leaves only model.step (+ model.glb) in outDir. */
@@ -117,7 +118,7 @@ export async function importCad(input: string, outDir: string) {
   const copy = path.join(outDir, `input${path.extname(input).toLowerCase()}`);
   await fs.copyFile(input, copy);
   const result = await run(exe, ['import', copy, outDir], convertTimeout);
-  if (result.code !== 0 || result.timedOut) throw failure('CATIA 转换', result);
+  if (result.code !== 0 || result.timedOut) throw failure(tr('CATIA 转换', 'CATIA conversion'), result);
   await keepOnly(outDir, ['model.step'], ['model.glb']);
 }
 /** `<exe> export <input.step> <output> [--version V]`; the converter reads and writes ASCII names in the output folder, then the result takes `output`'s name. */
@@ -126,7 +127,7 @@ export async function exportCad(input: string, output: string, version?: string)
   const dir = path.dirname(output), copy = path.join(dir, 'input.step'), written = path.join(dir, `output${path.extname(output).toLowerCase()}`);
   await fs.copyFile(input, copy);
   const result = await run(exe, ['export', copy, written, ...(version ? ['--version', version] : [])], convertTimeout);
-  if (result.code !== 0 || result.timedOut) throw failure('CATIA 导出', result);
+  if (result.code !== 0 || result.timedOut) throw failure(tr('CATIA 导出', 'CATIA export'), result);
   await keepOnly(dir, [path.basename(written)]);
   if (written !== output) await fs.rename(written, output);
 }
@@ -138,14 +139,14 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
   const exists = (file: string) => fs.lstat(file).then(stat => stat.isFile(), () => false);
   const done = async (dir: string, root: string): Promise<CadConversion> => {
     const rel = (name: string) => path.relative(root, path.join(dir, name)).split(path.sep).join('/');
-    return { state: 'done', message: '已转换为 STEP', step: rel('model.step'), ...(await exists(path.join(dir, 'model.glb')) ? { glb: rel('model.glb') } : {}) };
+    return { state: 'done', message: tr('已转换为 STEP', 'Converted to STEP'), step: rel('model.step'), ...(await exists(path.join(dir, 'model.glb')) ? { glb: rel('model.glb') } : {}) };
   };
   /** Converts imports/<uuid>/<file> into imports/<uuid>/converted/. Throws CadConvertError; an existing result is reused unless `force`. */
   const convert = async (id: string, relative: string, force: boolean): Promise<CadConversion> => {
     await store.project(id);
     const root = store.workspace(id), source = await safePath(root, relative);
     const parts = relative.split('/');
-    if (parts.length !== 3 || parts[0] !== 'imports' || !(catiaName.test(relative) || /\.zip$/i.test(relative))) throw new HttpError(400, '需要 imports/ 下已上传的 CATIA 文件');
+    if (parts.length !== 3 || parts[0] !== 'imports' || !(catiaName.test(relative) || /\.zip$/i.test(relative))) throw new HttpError(400, tr('需要 imports/ 下已上传的 CATIA 文件', 'Needs an uploaded CATIA file under imports/'));
     const target = path.join(path.dirname(source), 'converted');
     if (!force && await exists(path.join(target, 'model.step'))) return done(target, root);
     await require('read', relative.match(catiaName)?.[1]);
@@ -185,14 +186,14 @@ export function cadConvertRoutes(app: Express, store: Store, history: History, m
   });
   app.post('/api/projects/:id/cad-convert/import', guard(async (req, res) => {
     const id = String(req.params.id), relative = req.body?.path;
-    if (typeof relative !== 'string') throw new HttpError(400, '需要 path');
+    if (typeof relative !== 'string') throw new HttpError(400, tr('需要 path', 'path is required'));
     res.json(await convert(id, relative, true));
   }));
   app.post('/api/projects/:id/cad-convert/export', guard(async (req, res) => {
     const id = String(req.params.id), { path: relative, format, revision } = req.body ?? {};
-    if (typeof relative !== 'string' || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, 'path 需要是项目内的 STEP 文件');
-    if (format !== 'CATPart' && format !== 'CATProduct') throw new HttpError(400, "format 需要是 'CATPart' 或 'CATProduct'");
-    if (revision !== undefined && !(typeof revision === 'string' && /^V5-6R20\d\d$/.test(revision))) throw new HttpError(400, 'revision 格式应为 V5-6R20xx');
+    if (typeof relative !== 'string' || !/\.(step|stp)$/i.test(relative)) throw new HttpError(400, tr('path 需要是项目内的 STEP 文件', 'path must be a STEP file in the project'));
+    if (format !== 'CATPart' && format !== 'CATProduct') throw new HttpError(400, tr("format 需要是 'CATPart' 或 'CATProduct'", "format must be 'CATPart' or 'CATProduct'"));
+    if (revision !== undefined && !(typeof revision === 'string' && /^V5-6R20\d\d$/.test(revision))) throw new HttpError(400, tr('revision 格式应为 V5-6R20xx', 'revision must look like V5-6R20xx'));
     await store.project(id);
     await require('write', format);
     const root = store.workspace(id), input = await safePath(root, relative);

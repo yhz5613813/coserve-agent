@@ -4,6 +4,7 @@ import type { ReviewDocument, ReviewNote } from '../shared/types';
 import type { BuildRun, RuntimeProbe } from '../shared/types';
 import type { ParameterState } from '../shared/parameters';
 import type { Measurement, MeasurementDocument } from '../shared/measurements';
+import { tr } from '../shared/i18n';
 function publicationChoice(message: string, choices: string[]): Promise<string> {
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
@@ -13,7 +14,7 @@ function publicationChoice(message: string, choices: string[]): Promise<string> 
     dialog.append(label);
     for (const choice of ['', ...choices]) {
       const button = document.createElement('button');
-      button.textContent = choice || '取消';
+      button.textContent = choice || tr('取消', 'Cancel');
       button.onclick = () => dialog.close(choice);
       dialog.append(button);
     }
@@ -27,12 +28,12 @@ export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     if (response.status === 409 && typeof init?.body === 'string' && (body.confirmFiles || body.models)) {
-      const choice = await publicationChoice(body.error, body.models ?? ['保存磁盘版本并继续']);
-      if (!choice) throw new Error('已取消，原文件未替换');
+      const choice = await publicationChoice(body.error, body.models ?? [tr('保存磁盘版本并继续', 'Save disk version and continue')]);
+      if (!choice) throw new Error(tr('已取消，原文件未替换', 'Cancelled. The original file was not replaced'));
       const selection = body.models ? { primaryModel: choice } : { confirmFiles: body.confirmFiles };
       return request<T>(url, { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...selection }) });
     }
-    throw new Error(body.error || `请求失败 (${response.status})`);
+    throw new Error(body.error || tr(`请求失败 (${response.status})`, `Request failed (${response.status})`));
   }
   return response.json();
 }

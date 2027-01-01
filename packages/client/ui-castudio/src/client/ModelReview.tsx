@@ -91,64 +91,66 @@ export function ModelReview(props: PropsRuntime<'conversation.input.dock'> & Pro
       <strong>{t('review')} · {sheet.rows.length}</strong><button type="button" disabled={locked}
         onClick={() => change({ ...state, sheet: null, dismissed: sheet.revision })}>{t('back')}</button>
     </div>
-      {conflict && <p role="alert">{t('dimensionConflict')}</p>}
-      {empty && <p>{t(sheet.clear ? 'clearWarning' : 'noRequirements')}</p>}
-      {!!images.length && current >= 0 && <>
-        <small>{t('markDrawing')} {current + 1}</small>
-        <div className={css.drawings}>{images.map((url, index) => !url ? <small key={index}>附图 {index+1} 读取失败</small> : <div className={css.drawing} key={index}>
-          <img src={url} alt={t('reviewImage') + ' ' + (index + 1)} draggable={false}
-            onPointerDown={event => {
-              if (locked || event.button !== 0 || !event.isPrimary) return
-              event.currentTarget.setPointerCapture(event.pointerId)
-              start.current = { image:index, pointer:event.pointerId, x:event.clientX, y:event.clientY }
-            }}
-            onPointerMove={event => {
-              const from = start.current
-              if (!from || from.pointer !== event.pointerId || from.image !== index) return
-              const b = event.currentTarget.getBoundingClientRect()
-              const x = Math.max(b.left, Math.min(event.clientX,b.right)), y = Math.max(b.top, Math.min(event.clientY,b.bottom))
-              setDrag({image:index, left:Math.min(x,from.x)-b.left,top:Math.min(y,from.y)-b.top,width:Math.abs(x-from.x),height:Math.abs(y-from.y)})
-            }}
-            onLostPointerCapture={() => { start.current = null; setDrag(undefined) }}
-            onPointerUp={event => {
-              const from = start.current
-              if (locked || !from || from.pointer !== event.pointerId || from.image !== index) return
-              const b = event.currentTarget.getBoundingClientRect()
-              const clamp = (n:number) => Math.max(0,Math.min(1,n))
-              update(sheet.rows.map((row,i) => i === current ? regionRow(row,index+1,(from.x-b.left)/b.width,(from.y-b.top)/b.height,
-                clamp((event.clientX-b.left)/b.width),clamp((event.clientY-b.top)/b.height)) : row))
-            }}/>
-          {drag?.image === index && <i className={css.region} style={{left:drag.left,top:drag.top,width:drag.width,height:drag.height}}/>}
-          {sheet.rows.map((row, i) => {
-            const pin = row.match(location)
-            if (!pin || Number(pin[1]) !== index + 1) return null
-            return <span key={i}>{pin[4] && <i className={css.region} style={{ left:pin[2]+'%',top:pin[3]+'%',width:pin[4]+'%',height:pin[5]+'%' }}/>}
-              <button type="button" disabled={locked} aria-label={t('clearMark') + ' ' + (i + 1)}
+    {conflict && <p role="alert">{t('dimensionConflict')}</p>}
+    {empty && <p>{t(sheet.clear ? 'clearWarning' : 'noRequirements')}</p>}
+    {!!images.length && current >= 0 && <>
+      <small>{t('markDrawing')} {current + 1}</small>
+      <div className={css.drawings}>{images.map((url, index) => !url ? <small key={index}>{t('drawingImageFailed').replace('{image}', String(index + 1))}</small> : <div className={css.drawing} key={index}>
+        <img src={url} alt={t('reviewImage') + ' ' + (index + 1)} draggable={false}
+          onPointerDown={(event) => {
+            if (locked || event.button !== 0 || !event.isPrimary) return
+            event.currentTarget.setPointerCapture(event.pointerId)
+            start.current = { image:index, pointer:event.pointerId, x:event.clientX, y:event.clientY }
+          }}
+          onPointerMove={(event) => {
+            const from = start.current
+            if (!from || from.pointer !== event.pointerId || from.image !== index) return
+            const b = event.currentTarget.getBoundingClientRect()
+            const x = Math.max(b.left, Math.min(event.clientX,b.right)), y = Math.max(b.top, Math.min(event.clientY,b.bottom))
+            setDrag({
+              image:index, left:Math.min(x,from.x)-b.left,top:Math.min(y,from.y)-b.top,width:Math.abs(x-from.x),height:Math.abs(y-from.y),
+            })
+          }}
+          onLostPointerCapture={() => { start.current = null; setDrag(undefined) }}
+          onPointerUp={(event) => {
+            const from = start.current
+            if (locked || !from || from.pointer !== event.pointerId || from.image !== index) return
+            const b = event.currentTarget.getBoundingClientRect()
+            const clamp = (n:number) => Math.max(0,Math.min(1,n))
+            update(sheet.rows.map((row,i) => i === current ? regionRow(row,index+1,(from.x-b.left)/b.width,(from.y-b.top)/b.height,
+              clamp((event.clientX-b.left)/b.width),clamp((event.clientY-b.top)/b.height)) : row))
+          }}/>
+        {drag?.image === index && <i className={css.region} style={{ left:drag.left,top:drag.top,width:drag.width,height:drag.height }}/>}
+        {sheet.rows.map((row, i) => {
+          const pin = row.match(location)
+          if (!pin || Number(pin[1]) !== index + 1) return null
+          return <span key={i}>{pin[4] && <i className={css.region} style={{ left:pin[2]+'%',top:pin[3]+'%',width:pin[4]+'%',height:pin[5]+'%' }}/>}
+            <button type="button" disabled={locked} aria-label={t('clearMark') + ' ' + (i + 1)}
               style={{ left: pin[2] + '%', top: pin[3] + '%' }}
               onClick={() => update(sheet.rows.map((s, j) => i === j ? s.replace(location, '') : s))}>{i + 1}</button></span>
-          })}
-        </div>)}</div>
-      </>}
-      <div className={css.rows}>{sheet.rows.map((row, i) => <div key={i}>
-        <span>{i + 1}</span>
-        <button type="button" className={css.kind} disabled={locked} aria-pressed={row.startsWith(reference)}
-          title={t('changeKind') + ' · ' + t('reviewHint')}
-          onClick={() => {
-            setActive(i)
-            update(sheet.rows.map((s,j) => i !== j ? s : s.startsWith(reference) ? s.slice(reference.length) : reference + s))
-          }}>{row.startsWith(reference) ? t('referenceKind') : t('numericKind')}</button>
-        <textarea rows={1} aria-label={t(row.startsWith(reference) ? 'relationRow' : 'row') + ' ' + (i + 1)} placeholder={t(row.startsWith(reference) ? 'relationRow' : 'row')} value={row.replace(/^【参考】/, '').replace(location, '')} disabled={locked}
-          onFocus={() => setActive(i)}
-          onChange={e => update(sheet.rows.map((old, j) => i === j ? (old.startsWith(reference) ? reference : '') + e.target.value.replace(/[\r\n]+/g, ' ') + (old.match(location)?.[0] ?? '') : old))}/>
-        <button type="button" aria-label={t('removeRow') + ' ' + (i + 1)} disabled={locked}
-          onClick={() => update(sheet.rows.filter((_, j) => i !== j))}>×</button>
+        })}
       </div>)}</div>
-      <div className={css.bar}>
-        <button type="button" disabled={locked} onClick={() => update([...sheet.rows, ''])}>+ {t('addRow')}</button>
-        {empty && !sheet.clear && !!state.confirmed?.some(c=>c.rows.length) &&
+    </>}
+    <div className={css.rows}>{sheet.rows.map((row, i) => <div key={i}>
+      <span>{i + 1}</span>
+      <button type="button" className={css.kind} disabled={locked} aria-pressed={row.startsWith(reference)}
+        title={t('changeKind') + ' · ' + t('reviewHint')}
+        onClick={() => {
+          setActive(i)
+          update(sheet.rows.map((s,j) => i !== j ? s : s.startsWith(reference) ? s.slice(reference.length) : reference + s))
+        }}>{row.startsWith(reference) ? t('referenceKind') : t('numericKind')}</button>
+      <textarea rows={1} aria-label={t(row.startsWith(reference) ? 'relationRow' : 'row') + ' ' + (i + 1)} placeholder={t(row.startsWith(reference) ? 'relationRow' : 'row')} value={row.replace(/^【参考】/, '').replace(location, '')} disabled={locked}
+        onFocus={() => setActive(i)}
+        onChange={e => update(sheet.rows.map((old, j) => i === j ? (old.startsWith(reference) ? reference : '') + e.target.value.replace(/[\r\n]+/g, ' ') + (old.match(location)?.[0] ?? '') : old))}/>
+      <button type="button" aria-label={t('removeRow') + ' ' + (i + 1)} disabled={locked}
+        onClick={() => update(sheet.rows.filter((_, j) => i !== j))}>×</button>
+    </div>)}</div>
+    <div className={css.bar}>
+      <button type="button" disabled={locked} onClick={() => update([...sheet.rows, ''])}>+ {t('addRow')}</button>
+      {empty && !sheet.clear && !!state.confirmed?.some(c=>c.rows.length) &&
           <button type="button" disabled={locked} onClick={()=>update([])}>{t('clearAll')}</button>}
-        <button type="button" className={css.confirm} disabled={locked || conflict || sheet.rows.some(row => !rowText(row))}
-          onClick={() => props.confirm(state, input)}>{t(sheet.clear ? 'clearAll' : empty ? 'continueWithoutRows' : 'confirmBuild')}</button>
-      </div>
+      <button type="button" className={css.confirm} disabled={locked || conflict || sheet.rows.some(row => !rowText(row))}
+        onClick={() => props.confirm(state, input)}>{t(sheet.clear ? 'clearAll' : empty ? 'continueWithoutRows' : 'confirmBuild')}</button>
+    </div>
   </section>
 }

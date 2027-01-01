@@ -9,6 +9,8 @@ import {thermalPreviewBytes} from './thermal-preview.js';
 import {ThermalResource} from './thermal-resource.js';
 import {THERMAL_NOT_INSTALLED,thermalRuntimeFile} from './thermal.js';
 import type {ThermalCatalog,ThermalInspection,ThermalSelectionResult,ThermalSurface} from '../shared/thermal.js';
+import { tr } from '../shared/i18n.js';
+import { outsideRequest } from './locale.js';
 
 const hash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 type StartInput={source?:unknown;units?:unknown;expectedHash?:unknown};
@@ -21,7 +23,7 @@ export class ThermalEditor {
   private catalog?:{executable:string;value:Promise<ThermalCatalog>};
   constructor(private store:Store,private events:Events,private resource=new ThermalResource()){}
   private directory(project:string,id:string){
-    if(!/^[a-f0-9-]{36}$/.test(id))throw new HttpError(400,'无效几何检查编号');
+    if(!/^[a-f0-9-]{36}$/.test(id))throw new HttpError(400,tr('无效几何检查编号', 'Invalid geometry check ID'));
     return path.join(this.store.projectRoot(project),'thermal-inspections',id);
   }
   private work(id:string){return path.join(this.store.root,'thermal-inspection-work',id);}
@@ -38,7 +40,7 @@ export class ThermalEditor {
     await this.store.project(project);const directory=this.directory(project,id),active=this.active.get(project);
     if(active?.record.id===id&&active.record.state!=='running')await active.done;
     const record=active?.record.id===id?structuredClone(active.record):await jsonRead<ThermalInspection|null>(path.join(directory,'record.json'),null);
-    if(!record)throw new HttpError(404,'几何检查不存在');
+    if(!record)throw new HttpError(404,tr('几何检查不存在', 'Geometry check does not exist'));
     if(record.state==='running')record.progress=await jsonRead(path.join(this.work(id),'output/job/status.json'),record.progress);
     try{record.stale=hash(await fs.readFile(await safePath(this.store.workspace(project),record.source)))!==record.sourceHash;}catch{record.stale=true;}
     return record;
@@ -57,18 +59,18 @@ export class ThermalEditor {
     const releaseCPU=this.resource.acquire();let releaseProject:(()=>void)|undefined,dispatched=false;
     try{
       releaseProject=this.store.acquire(project);await this.store.project(project);
-      if(typeof input.source!=='string'||!/\.(step|stp|stl)$/i.test(input.source))throw new HttpError(400,'请选择 STEP/STL 模型');
-      if(!['mm','cm','m'].includes(String(input.units)))throw new HttpError(400,'模型单位无效');
+      if(typeof input.source!=='string'||!/\.(step|stp|stl)$/i.test(input.source))throw new HttpError(400,tr('请选择 STEP/STL 模型', 'Choose a STEP/STL model'));
+      if(!['mm','cm','m'].includes(String(input.units)))throw new HttpError(400,tr('模型单位无效', 'Invalid model units'));
       const source=await safePath(this.store.workspace(project),input.source),stat=await fs.stat(source);
-      if(!stat.isFile()||!stat.size||stat.size>100*1024*1024)throw new HttpError(413,'模型必须为 100 MB 以内的非空文件');
+      if(!stat.isFile()||!stat.size||stat.size>100*1024*1024)throw new HttpError(413,tr('模型必须为 100 MB 以内的非空文件', 'The model must be a non-empty file of at most 100 MB'));
       const bytes=await fs.readFile(source),sourceHash=hash(bytes);
-      if(input.expectedHash&&input.expectedHash!==sourceHash)throw new HttpError(409,'模型已变化，请重新选择');
+      if(input.expectedHash&&input.expectedHash!==sourceHash)throw new HttpError(409,tr('模型已变化，请重新选择', 'The model has changed; select it again'));
       const executable=await this.executable();
       const record:ThermalInspection={id:randomUUID(),source:input.source,sourceHash,units:input.units as ThermalInspection['units'],state:'running',createdAt:new Date().toISOString(),log:''};
       const work=this.work(record.id);await fs.mkdir(work,{recursive:true});
       const frozen=path.join(work,'source'+path.extname(source));await fs.writeFile(frozen,bytes);await this.persist(project,record);
       const abort=new AbortController();
-      const done=Promise.resolve().then(async()=>{
+      const done=outsideRequest(()=>Promise.resolve().then(async()=>{
         try{
           const output=path.join(work,'output');
           const result=await runProcess(executable,['-I','-X','utf8','-u','-m','thermal_sim','inspect',frozen,'--units',record.units,'--output',output],
@@ -82,7 +84,7 @@ export class ThermalEditor {
           record.fileHash=hash(data);record.surfaceHash=surface.surface_sha256;record.state='succeeded';
         }catch(error){record.state=abort.signal.aborted?'cancelled':'failed';record.error=(error as Error).message;}
         finally{record.finishedAt=new Date().toISOString();try{await this.persist(project,record);}finally{releaseProject?.();releaseCPU();}}
-      }).finally(()=>{this.active.delete(project);});
+      }).finally(()=>{this.active.delete(project);}));
       this.active.set(project,{record,abort,done});dispatched=true;void done.catch(error=>console.error('保存几何检查失败',error));
       return structuredClone(record);
     }finally{if(!dispatched){releaseProject?.();releaseCPU();}}
@@ -94,19 +96,19 @@ export class ThermalEditor {
   }
   async surface(project:string,id:string){
     const record=await this.read(project,id);
-    if(record.state!=='succeeded'||!record.fileHash)throw new HttpError(409,'热模型尚未准备完成');
+    if(record.state!=='succeeded'||!record.fileHash)throw new HttpError(409,tr('热模型尚未准备完成', 'The thermal model is not ready yet'));
     return thermalPreviewBytes(path.join(this.work(id),'output'),'selection-surface.json',record.fileHash);
   }
   private async call(executable:string,args:string[],cwd:string,signal?:AbortSignal){
     let log='';let tooLarge=false;
     const result=await runProcess(executable,['-I','-X','utf8','-u','-m','thermal_sim.editor',...args],
       {cwd,signal,timeout:60000,output:text=>{log+=text;if(log.length>32*1024*1024){tooLarge=true;log=log.slice(-10000);}}});
-    if(signal?.aborted)throw new HttpError(409,'热工况操作已取消');
-    if(result.timedOut)throw new HttpError(422,'热工况操作超时，请重试');
+    if(signal?.aborted)throw new HttpError(409,tr('热工况操作已取消', 'The thermal case operation was cancelled'));
+    if(result.timedOut)throw new HttpError(422,tr('热工况操作超时，请重试', 'The thermal case operation timed out; try again'));
     const line=log.split(/\r?\n/).find(row=>row.startsWith('THERMAL_RESULT='));
     if(result.code!==0||!line||tooLarge){
       const detail=log.split(/\r?\n/).filter(row=>/^ValueError:/.test(row)).at(-1);
-      throw new HttpError(422,detail?.replace(/^ValueError:\s*/,'')||log.slice(-1800)||'热工况校验失败');
+      throw new HttpError(422,detail?.replace(/^ValueError:\s*/,'')||log.slice(-1800)||tr('热工况校验失败', 'Thermal case validation failed'));
     }
     return JSON.parse(line.slice(15)) as unknown;
   }
@@ -120,14 +122,14 @@ export class ThermalEditor {
   }
   private async action(project:string,id:string,action:'resolve'|'validate',input:unknown,signal?:AbortSignal){
     const record=await this.read(project,id);
-    if(record.stale)throw new HttpError(409,'模型已变化，请重新准备热模型并确认选区');
+    if(record.stale)throw new HttpError(409,tr('模型已变化，请重新准备热模型并确认选区', 'The model has changed; prepare the thermal model again and confirm the selection'));
     await this.surface(project,id);
     const previous=this.helpers.get(project);previous?.abort();
     const abort=new AbortController();this.helpers.set(project,abort);
     const stop=()=>abort.abort();signal?.addEventListener('abort',stop,{once:true});if(signal?.aborted)stop();
     const work=this.work(id),request=path.join(work,`editor-${randomUUID()}.json`);
     try{
-      if(JSON.stringify(input).length>400000)throw new HttpError(413,'热工况过大');
+      if(JSON.stringify(input).length>400000)throw new HttpError(413,tr('热工况过大', 'The thermal case is too large'));
       await jsonWrite(request,input);
       return await this.call(await this.executable(),[action,'--surface',path.join(work,'output/selection-surface.json'),'--request',request],work,abort.signal);
     }finally{
@@ -137,15 +139,15 @@ export class ThermalEditor {
   }
   async resolve(project:string,id:string,input:unknown,surfaceHash:unknown,signal?:AbortSignal):Promise<ThermalSelectionResult>{
     const record=await this.read(project,id);
-    if(surfaceHash!==record.surfaceHash)throw new HttpError(409,'热表面已变化，请重新确认选区');
+    if(surfaceHash!==record.surfaceHash)throw new HttpError(409,tr('热表面已变化，请重新确认选区', 'The thermal surface has changed; confirm the selection again'));
     return this.action(project,id,'resolve',input,signal) as Promise<ThermalSelectionResult>;
   }
   async validate(project:string,id:string,input:unknown,signal?:AbortSignal){return this.action(project,id,'validate',input,signal);}
   async prepareRun(project:string,input:RunInput){
     if(input.inspectionId===undefined)return input;
-    if(typeof input.inspectionId!=='string')throw new HttpError(400,'几何检查编号无效');
+    if(typeof input.inspectionId!=='string')throw new HttpError(400,tr('几何检查编号无效', 'Invalid geometry check ID'));
     const record=await this.read(project,input.inspectionId);
-    if(record.source!==input.source||record.units!==input.units||record.surfaceHash!==input.surfaceHash)throw new HttpError(409,'模型或单位已变化，请重新确认选区');
+    if(record.source!==input.source||record.units!==input.units||record.surfaceHash!==input.surfaceHash)throw new HttpError(409,tr('模型或单位已变化，请重新确认选区', 'The model or units have changed; confirm the selection again'));
     await this.validate(project,record.id,input.config);
     return {...input,expectedHash:record.sourceHash,surfaceHash:record.surfaceHash};
   }

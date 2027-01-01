@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 /** A numeric literal declared in a `# ---- params ----` cell, or on a line carrying a `# ui:` comment. */
 export type SourceParameter = {
   name: string; label: string; value: number; unit?: string;
@@ -51,7 +52,7 @@ export function withSourceValues(text: string, values: Record<string, number>): 
   for (const p of sourceParameters(text)) {
     const next = values[p.name];
     if (next === undefined || next === p.value) continue;
-    if (!Number.isFinite(next)) throw new Error(`${p.label}：请输入数值`);
+    if (!Number.isFinite(next)) throw new Error(tr(`${p.label}：请输入数值`, `${p.label}: enter a number`));
     const literal = lines[p.line].slice(p.start, p.end), written = String(next);
     lines[p.line] = lines[p.line].slice(0, p.start) + (/[.eE]/.test(literal) && Number.isInteger(next) && !written.includes('e') ? `${written}.0` : written) + lines[p.line].slice(p.end);
   }

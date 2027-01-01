@@ -1,5 +1,7 @@
 import type { Face, Surface } from './changes';
 import { dimension, type RowReading } from './measurements';
+import { tr } from '../../shared/i18n';
+import { canonicalRow } from '../../shared/constraint-rows';
 
 type Cylinder = Face & { surface: Extract<Surface, { kind: 'cylinder' }> };
 type Reading = ReturnType<typeof requirement> & { status: 'pass' | 'fail' | 'unknown'; actual: string; faces: Face[] };
@@ -35,11 +37,11 @@ export function sourceChecks(notes: string[], confirmed: string[]) {
   for (const note of notes) {
     // Feature | datum | requirement | evidence | review status
     const fields = note.split('|').map(s => s.trim());
-    const requirement = fields.length === 5 && fields[4] === '已确认' ? fields[2] : note;
-    const text = requirement.split(/[,，;；]\s*(?:依据|状态)\s*[:：]|—\s*用户确认/)[0].trim();
+    const requirement = fields.length === 5 && /^(?:已确认|confirmed)$/i.test(fields[4]) ? fields[2] : note;
+    const text = requirement.split(/[,，;；]\s*(?:依据|状态|basis|status)\s*[:：]|—\s*(?:用户确认|user confirmed)/i)[0].trim();
     // Descriptive feature annotations stay on the feature tree. Explicit user
     // requirements and numerical checks must still be evaluated independently.
-    if (/状态\s*[:：]\s*已确认/.test(note) && !/[0-9≥≤<>]|不变|无孔|实心/.test(text)) continue;
+    if (/(?:状态|status)\s*[:：]\s*(?:已确认|confirmed)/i.test(note) && !/[0-9≥≤<>]|不变|无孔|实心/.test(canonicalRow(text))) continue;
     if (!text || text.startsWith('【参考】') || seen.has(key(text))) continue;
     seen.add(key(text));
     rows.push(text);
@@ -75,10 +77,11 @@ export function plate(faces: Face[]) {
 }
 
 /** An unspecified degree of freedom is a review question, not a failed dimension. */
-export function orientationReview(rows: string[], current: ReturnType<typeof plate>) {
+export function orientationReview(confirmed: string[], current: ReturnType<typeof plate>) {
+  const rows = confirmed.map(canonicalRow);
   if (!current?.even || !rows.some(row => /均布|均匀分布|分度圆|PCD/i.test(row))) return;
   if (rows.some(row => /首孔|起始角|角向|周向|可自由旋转|无需定向/.test(row))) return;
-  return '孔组角向未指定。若需对孔装配，请确认首孔方向或引用配合件。';
+  return tr('孔组角向未指定。若需对孔装配，请确认首孔方向或引用配合件。', 'Hole pattern clocking is not specified. If the holes must align with a mating part, confirm the first-hole direction or reference the mating part.');
 }
 
 /** Axis-aligned stock, optionally pierced by full through bores. Infer spans without looking at targets. */
@@ -242,7 +245,7 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
     const inspected = published?.get(row);
     if (inspected?.ok !== undefined) {
       const { title, evidence } = requirement(row);
-      return { title, evidence, actual: 'STEP 实测 · ' + inspected.values.join(' / '), status: inspected.ok ? 'pass' : 'fail', faces: [] };
+      return { title, evidence, actual: tr('STEP 实测 · ', 'STEP measured · ') + inspected.values.join(' / '), status: inspected.ok ? 'pass' : 'fail', faces: [] };
     }
     const reading = recognize(row);
     // An inspection that could not judge the row keeps its reason when the face recognizers know no more.
@@ -250,11 +253,13 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
   });
   function recognize(row: string): Reading {
     const { title, evidence } = requirement(row);
+    // Parse the canonical wording; results keep the title as written.
+    const wording = canonicalRow(title);
     const result = (actual: string, ok?: boolean, faces: Face[] = []): Reading =>
       ({ title, evidence, actual, status: ok === undefined ? 'unknown' : ok ? 'pass' : 'fail', faces });
     // Only a whole-part span with an explicit world axis can use the end planes.
     // A local feature's length or a tessellated curved extremum is not that measurement.
-    const span = /^(?:(?:整体|整件|零件|外形|模型|整机|工件|零件整体)·?)?(?:沿)?([XYZ])轴?(?:方向|向)?(?:整体|外形)?(?:总长度?|总宽度?|总高度?|整体长度|外形尺寸)(?:为|=|：)?(\d+(?:\.\d+)?)(mm|毫米|cm|厘米)$/i.exec(title.replace(/\s/g,'').replace(/。$/,''));
+    const span = /^(?:(?:整体|整件|零件|外形|模型|整机|工件|零件整体)·?)?(?:沿)?([XYZ])轴?(?:方向|向)?(?:整体|外形)?(?:总长度?|总宽度?|总高度?|整体长度|外形尺寸)(?:为|=|：)?(\d+(?:\.\d+)?)(mm|毫米|cm|厘米)$/i.exec(wording.replace(/\s/g,'').replace(/。$/,''));
     if (span && faces.length && faces.every(f => f.mesh === faces[0].mesh)) {
       const axis = 'XYZ'.indexOf(span[1].toUpperCase());
       const lo = faces.reduce((v,f) => Math.min(v,f.low[axis]), Infinity);
@@ -265,19 +270,19 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
         return result(mm(hi-lo) + ' mm', same(hi-lo,target), [ends[0],ends[1]]);
       }
     }
-    const compact = title.replace(/[\s·]/g, '').replace(/。$/, '');
+    const compact = wording.replace(/[\s·]/g, '').replace(/。$/, '');
     const named = compact.replace(/^(中心孔|安装孔|螺栓孔)贯通直径/, '$1直径');
     const normalized = current ? roundDimension(named) : stepped ? named
       .replace(/^(中心(?:圆形|圆柱)?(?:台阶|凸台))(?:[（(]相对基体上表面[）)])?高度/, '$1轴向长度')
       .replace(/^(安装孔组|螺栓孔组)(?:孔)?中心距/, '$1间距长度')
       .replace(/^(安装耳|耳板)[（(](?:外圆|外圆弧)与(?:安装孔中心|安装孔)同心(?:且并合)?[）)]/, '$1')
-      : title;
+      : wording;
     const spec = dimension(normalized);
     const meets = (v: number) => !!spec && (spec.tolerance === undefined
       ? same(v, spec.target) : Math.abs(v - spec.target) <= spec.tolerance + 1e-9);
     const compare = (values: number[], selected: Face[]) => {
-      if (!spec || !values.length) return result('缺少测量依据');
-      const unit = spec.property === 'count' ? ' 个' : ' mm';
+      if (!spec || !values.length) return result(tr('缺少测量依据', 'No measurement basis'));
+      const unit = spec.property === 'count' ? tr(' 个', '') : ' mm';
       return result(values.map(mm).join(' / ') + unit, values.every(meets), selected);
     };
     if (stepped && stepped.ring?.length === 2) {
@@ -332,23 +337,23 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
       const holes = box ? box.holes : [...(current!.bore ? [current!.bore.face] : []), ...current!.ring.map(h => h.face)];
       if (spec.property === 'count') return compare([holes.length], holes);
       if (spec.property === 'diameter' || spec.property === 'radius') {
-        if (!holes.length) return result('未检测到通孔', false);
+        if (!holes.length) return result(tr('未检测到通孔', 'No through holes detected'), false);
         return compare(holes.map(f => f.surface.radius * (spec.property === 'diameter' ? 2 : 1)), holes);
       }
     }
     if (spec && current && /^(?:圆柱体?|圆盘|主体|外圆|中心孔|中心通孔)$/.test(spec.subject)) {
       const face = spec.subject.includes('孔') ? current.bore?.face : current.rim;
-      if (!face) return result('未检测到中心通孔', false);
+      if (!face) return result(tr('未检测到中心通孔', 'No center through hole detected'), false);
       if (spec.property === 'diameter' || spec.property === 'radius')
         return compare([face.surface.radius * (spec.property === 'diameter' ? 2 : 1)], [face]);
       if (spec.property === 'length' || spec.property === 'thickness') return compare([current.thickness], [face]);
     }
     if (shaft) {
       const { walls, axis } = shaft;
-      const text = title.replace(/\s/g,'').replace(/。$/,'');
+      const text = wording.replace(/\s/g,'').replace(/。$/,'');
       const aligned = /^(?:(?:各|所有)?轴段的?)?轴线沿([XYZ])轴(?:方向)?(?:(?:相互)?重合|放置|水平放置)?$/i.exec(text);
-      if (aligned) return result('同轴 · '+'XYZ'[axis]+' 轴', aligned[1].toUpperCase() === 'XYZ'[axis] && (!text.includes('水平') || axis !== 2),walls);
-      if (!spec || !['diameter','length','radius'].includes(spec.property)) return result('请指定轴段和尺寸类型');
+      if (aligned) return result(tr('同轴 · '+'XYZ'[axis]+' 轴', 'Coaxial · '+'XYZ'[axis]+' axis'), aligned[1].toUpperCase() === 'XYZ'[axis] && (!text.includes('水平') || axis !== 2),walls);
+      if (!spec || !['diameter','length','radius'].includes(spec.property)) return result(tr('请指定轴段和尺寸类型', 'Specify the shaft segment and dimension type'));
       const n = walls.length;
       const region = spec.subject.replace(/^(?:两侧|单侧|每侧|左右两侧|两边|每边)的?/, '');
       const middle = (n-1)/2;
@@ -358,23 +363,23 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
         : /^轴肩段?$/.test(region) ? walls.filter((wall,i) => i > 0 && i < n-1
           && (wall.surface.radius-walls[i-1].surface.radius)*(walls[i+1].surface.radius-wall.surface.radius)>0) : [];
       if (!selected.length || (region.startsWith('轴肩') && (selected.length !== 2
-        || walls.indexOf(selected[0])+walls.indexOf(selected[1]) !== n-1))) return result('无法唯一定位轴段');
+        || walls.indexOf(selected[0])+walls.indexOf(selected[1]) !== n-1))) return result(tr('无法唯一定位轴段', 'Cannot uniquely locate the shaft segment'));
       return compare(selected.map(f => spec.property === 'length' ? f.high[axis]-f.low[axis]
         : f.surface.radius * (spec.property === 'radius' ? 1 : 2)), selected);
     }
-    if (!current) return result('无法从当前 STEP 几何唯一定位特征');
+    if (!current) return result(tr('无法从当前 STEP 几何唯一定位特征', 'Cannot uniquely locate the feature in the current STEP geometry'));
     const { bore, ring, circle, even, outer, thickness, rim } = current;
-    const text = title.replace(/[\s·]/g, '').replace(/。$/, '');
+    const text = wording.replace(/[\s·]/g, '').replace(/。$/, '');
     if (spec?.subject === '分度圆' && spec.property === 'diameter') {
-      if (circle === undefined) return result('无法唯一定位分度圆');
+      if (circle === undefined) return result(tr('无法唯一定位分度圆', 'Cannot uniquely locate the bolt circle'));
       return compare([circle], ring.map(h => h.face));
     }
     if (spec && /^(?:各|全部|所有)?(?:安装孔|螺栓孔)(?:组)?$/.test(spec.subject)) {
-      if (ring.length && circle === undefined) return result('孔组不唯一或不在同一分度圆');
+      if (ring.length && circle === undefined) return result(tr('孔组不唯一或不在同一分度圆', 'Hole pattern is ambiguous or not on one bolt circle'));
       const selected = ring.map(h => h.face);
       if (spec.property === 'count') return compare([ring.length], selected);
       if (spec.property === 'radius' || spec.property === 'diameter') {
-        if (!ring.length) return result('未检测到安装孔', false);
+        if (!ring.length) return result(tr('未检测到安装孔', 'No mounting holes detected'), false);
         const values = ring.map(h => spec.property === 'radius' ? h.diameter / 2 : h.diameter);
         const failed = selected.filter((_, i) => !meets(values[i]));
         return compare([...new Set(values)], failed.length ? failed : selected);
@@ -385,11 +390,11 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
       return result(mm(current.gap) + ' mm', current.gap >= Number(gap[1]) || same(current.gap, Number(gap[1])), [bore.face, ...ring.map(h => h.face)]);
     if (/^(?:无孔|实心|实心无孔|无孔实心|实心圆柱体?|无孔圆柱体?|实心圆柱体?[（(]无孔[）)])$/.test(text)) {
       const holes = [...(bore ? [bore.face] : []), ...ring.map(h => h.face)];
-      return result(holes.length ? holes.length + ' 个通孔' : '实心 · 无孔', !holes.length, holes);
+      return result(holes.length ? tr(holes.length + ' 个通孔', holes.length + (holes.length === 1 ? ' through hole' : ' through holes')) : tr('实心 · 无孔', 'Solid · no holes'), !holes.length, holes);
     }
     const keep = /^(?:保持)?(?:法兰|圆柱体?)?(外径(?:和|、)?(?:板厚|高度)|外径|板厚|厚度|高度)(?:保持)?不变$/.exec(text);
     if (keep) {
-      if (!prior) return result('缺少可比较的上一版');
+      if (!prior) return result(tr('缺少可比较的上一版', 'No previous version to compare'));
       const dimensions = [];
       if (keep[1].includes('外径')) dimensions.push([prior.outer, outer]);
       if (/[厚高]/.test(keep[1])) dimensions.push([prior.thickness, thickness]);
@@ -400,45 +405,45 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
     const through = /^(?:上述)?(\d+)个(?:安装孔|螺栓孔)均?贯穿(?:板厚|全厚)$/.exec(text);
     if (through) {
       // plate() already requires both ends of every cylindrical wall to match the rim.
-      if (ring.length && circle === undefined) return result('无法唯一定位安装孔组');
-      return result(ring.length + ' 个通孔 · 深 ' + mm(thickness) + ' mm', ring.length === Number(through[1]), bolts);
+      if (ring.length && circle === undefined) return result(tr('无法唯一定位安装孔组', 'Cannot uniquely locate the mounting hole pattern'));
+      return result(tr(ring.length + ' 个通孔 · 深 ' + mm(thickness) + ' mm', ring.length + (ring.length === 1 ? ' through hole' : ' through holes') + ' · depth ' + mm(thickness) + ' mm'), ring.length === Number(through[1]), bolts);
     }
     const angle = /^首孔(?:中心)?相对(?:X正向|[+]X方向)(逆时针|顺时针)?([+-]?\d+(?:\.\d+)?)(?:°|度)$/i.exec(text);
     if (angle || /^首孔(?:中心)?(?:位于|在)(?:X正向|[+]X方向)$/i.test(text)) {
-      if (current.axis !== 2 || !even) return result('需要沿 Z 轴的均布孔组');
+      if (current.axis !== 2 || !even) return result(tr('需要沿 Z 轴的均布孔组', 'Requires an evenly spaced hole pattern along Z'));
       // A circular pattern has no build order in STEP. Check its angular datum.
       const degrees = angle ? Number(angle[2]) * (angle[1] === '顺时针' ? -1 : 1) : 0;
-      if (!Number.isFinite(degrees) || (angle?.[1] && /^[+-]/.test(angle[2]))) return result('请确认角度方向');
+      if (!Number.isFinite(degrees) || (angle?.[1] && /^[+-]/.test(angle[2]))) return result(tr('请确认角度方向', 'Confirm the angle direction'));
       const distance = (h: typeof ring[number]) => 2 * h.radius * Math.abs(Math.sin((h.angle - degrees * Math.PI / 180) / 2));
       const nearest = ring.reduce((a,b) => distance(a) <= distance(b) ? a : b);
       const deviation = distance(nearest);
-      return result('最近孔 ' + mm(nearest.angle * 180 / Math.PI) + '° · 偏移 ' + mm(deviation) + ' mm', same(deviation, 0), [nearest.face]);
+      return result(tr('最近孔 ' + mm(nearest.angle * 180 / Math.PI) + '° · 偏移 ' + mm(deviation) + ' mm', 'Nearest hole ' + mm(nearest.angle * 180 / Math.PI) + '° · offset ' + mm(deviation) + ' mm'), same(deviation, 0), [nearest.face]);
     }
     const diameter = /^(?:安装孔|螺栓孔|孔)(?:直径|径|[ØΦφ⌀])(\d+(?:\.\d+)?)±(\d+(?:\.\d+)?)(?:mm|毫米)$/.exec(text);
     if (diameter) {
-      if (!ring.length || circle === undefined || (bore && text.startsWith('孔'))) return result('请明确孔组或中心孔');
+      if (!ring.length || circle === undefined || (bore && text.startsWith('孔'))) return result(tr('请明确孔组或中心孔', 'Specify the hole pattern or the center hole'));
       const errors = ring.map(h => Math.abs(h.diameter - Number(diameter[1])));
       const failed = bolts.filter((_,i) => errors[i] > Number(diameter[2]));
-      return result('最大直径偏差 ' + mm(Math.max(...errors)) + ' mm', !failed.length, failed.length ? failed : bolts);
+      return result(tr('最大直径偏差 ', 'Max diameter deviation ') + mm(Math.max(...errors)) + ' mm', !failed.length, failed.length ? failed : bolts);
     }
     if (size) {
-      if (/中心|内径/.test(size[1]) && !bore) return result('未检测到中心通孔', false);
+      if (/中心|内径/.test(size[1]) && !bore) return result(tr('未检测到中心通孔', 'No center through hole detected'), false);
       const [value, faces]: [number | undefined, Face[]] = /中心|内径/.test(size[1]) ? [bore?.diameter, bore ? [bore.face] : []]
         : /圆|PCD/i.test(size[1]) ? [circle, bolts] : [/外径|直径/.test(size[1]) ? outer : thickness, [rim]];
-      return value === undefined ? result('无法唯一定位目标特征') : result(mm(value) + ' mm', same(value, Number(size[2])), faces);
+      return value === undefined ? result(tr('无法唯一定位目标特征', 'Cannot uniquely locate the target feature')) : result(mm(value) + ' mm', same(value, Number(size[2])), faces);
     }
     const holes = /^(均布|均匀分布)?(\d+)(?:个|×)(?:[ØΦφ⌀]|直径)(\d+(?:\.\d+)?)(?:mm|毫米)(?:安装孔|螺栓孔|通孔)$/.exec(text);
     if (holes) {
-      if (ring.length && circle === undefined) return result('孔组不唯一或不在同一分度圆');
+      if (ring.length && circle === undefined) return result(tr('孔组不唯一或不在同一分度圆', 'Hole pattern is ambiguous or not on one bolt circle'));
       const sizes = [...new Set(ring.map(h => mm(h.diameter)))];
-      return result(ring.length + ' 孔' + (sizes.length ? ' · Ø' + sizes.join(' / ') + ' mm' : '') + (even ? ' · 均布' : ' · 未均布'),
+      return result(ring.length + tr(' 孔', ring.length === 1 ? ' hole' : ' holes') + (sizes.length ? ' · Ø' + sizes.join(' / ') + ' mm' : '') + (even ? tr(' · 均布', ' · evenly spaced') : tr(' · 未均布', ' · not evenly spaced')),
         ring.length === Number(holes[2]) && ring.every(h => same(h.diameter, Number(holes[3]))) && (!holes[1] || even), bolts);
     }
-    return result('需指定测量对象和判定条件');
+    return result(tr('需指定测量对象和判定条件', 'Specify the measured feature and the acceptance condition'));
   }
 }
 
 /** The inspector's reason for an unjudged row, in the user's terms. */
 function unjudged(reason?: string) {
-  return reason?.startsWith('Face numbering changed') ? '模型结构已变化，原检测面无法对应，需重新检查' : '检测未能判定，需重新检查';
+  return reason?.startsWith('Face numbering changed') ? tr('模型结构已变化，原检测面无法对应，需重新检查', 'Model topology changed; the inspected faces no longer match. Re-run the check') : tr('检测未能判定，需重新检查', 'Inspection was inconclusive. Re-run the check');
 }

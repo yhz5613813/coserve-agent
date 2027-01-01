@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { MapPin, X } from 'lucide-react';
 import { StageContext } from './Stage';
 import { Popover } from './Popover';
+import { tr } from '../../shared/i18n';
 
 type Pin = { id?: string; number: number; mesh: number; face: number; triangle: number; instance?: string };
 export type PinLink = { ensure(): string | undefined };
@@ -74,7 +75,7 @@ export function FacePins({ storage, slot, previous, link }: { storage: string; s
       if (point) {
         if ('occluded' in point) {
           el.toggleAttribute('data-occluded', Boolean(point.occluded));
-          el.title = '面 ' + p.face + (point.occluded ? ' · 当前视角被遮挡' : '');
+          el.title = tr('面 ', 'Face ') + p.face + (point.occluded ? tr(' · 当前视角被遮挡', ' · hidden from this view') : '');
         }
         el.style.left = point.x * 100 + '%';
         el.style.top = point.y * 100 + '%';
@@ -95,18 +96,18 @@ export function FacePins({ storage, slot, previous, link }: { storage: string; s
   const remove = (p: Pin) => setPins(saved.filter(v => v.number !== p.number));
   return <>
     {face && slot && createPortal(<button className="text-button pin-face" aria-pressed={!!current}
-      aria-label={current ? '移除标记 ' + current.number : '标记此面'}
-      title={current ? '再次点击移除标记' : '在模型上标记此面'} onClick={() => current ? remove(current) : add()}>
-      <MapPin/><span>{current ? <>已标记 #{current.number}<X/></> : '标记此面'}</span></button>, slot)}
-    {pins.length > 0 && <Popover label={'我的标记 · ' + pins.length} icon={<MapPin/>} kind="dialog" width={260} className="tool-button"><div className="face-pins">
-    <button className="text-button" onClick={() => setPins([])}>清除当前文件所有标记</button>
+      aria-label={current ? tr('移除标记 ', 'Remove mark ') + current.number : tr('标记此面', 'Mark this face')}
+      title={current ? tr('再次点击移除标记', 'Click again to remove the mark') : tr('在模型上标记此面', 'Mark this face on the model')} onClick={() => current ? remove(current) : add()}>
+      <MapPin/><span>{current ? <>{tr('已标记 #', 'Marked #')}{current.number}<X/></> : tr('标记此面', 'Mark this face')}</span></button>, slot)}
+    {pins.length > 0 && <Popover label={tr('我的标记 · ', 'My marks · ') + pins.length} icon={<MapPin/>} kind="dialog" width={260} className="tool-button"><div className="face-pins">
+    <button className="text-button" onClick={() => setPins([])}>{tr('清除当前文件所有标记', 'Clear all marks in this file')}</button>
     {pins.map(p => <span key={p.number} data-current={p === current || undefined}>
-      <button disabled={!meshes[p.mesh]?.visible} onClick={() => locate(p)}>#{p.number} · {meshes[p.mesh]?.componentId && meshes[p.mesh].group + ' · '}面 {p.face}</button>
-      <button aria-label={'移除标记 ' + p.number} onClick={() => remove(p)}><X size={13}/></button>
+      <button disabled={!meshes[p.mesh]?.visible} onClick={() => locate(p)}>#{p.number} · {meshes[p.mesh]?.componentId && meshes[p.mesh].group + ' · '}{tr('面 ', 'Face ')}{p.face}</button>
+      <button aria-label={tr('移除标记 ', 'Remove mark ') + p.number} onClick={() => remove(p)}><X size={13}/></button>
     </span>)}
     </div></Popover>}
     {layer && createPortal(<div ref={overlay} className="pin-overlay">{pins.map(p =>
-      <button key={p.number} aria-label={'定位标记 ' + p.number} onClick={() => locate(p)}>{p.number}</button>
+      <button key={p.number} aria-label={tr('定位标记 ', 'Locate mark ') + p.number} onClick={() => locate(p)}>{p.number}</button>
     )}</div>, layer)}
   </>;
 }

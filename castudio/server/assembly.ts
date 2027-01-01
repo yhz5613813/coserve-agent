@@ -12,6 +12,7 @@ import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonRead, jsonWrite, ro
 import type { History } from './history.js';
 import { checkAssembly } from './relations.js';
 import type { Events } from './events.js';
+import { tr } from '../shared/i18n.js';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const componentModels = /\.(step|stp|glb|stl)$/i;
@@ -19,48 +20,48 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 async function publication(history: History, root: string, slug: string, partId: string, revision: string) {
   const part = (await history.store.parts(root)).find(p => p.slug === slug && p.partId === partId);
-  if (!part || !partId) throw new HttpError(409, '引用零件不存在或已替换：' + slug);
+  if (!part || !partId) throw new HttpError(409, tr('引用零件不存在或已替换：', 'Referenced part does not exist or was replaced: ') + slug);
   const releases = await history.publications(part.id);
   const release = releases.find(p => p.id === revision);
-  if (!release) throw new HttpError(409, '引用的发布修订不存在：' + slug);
+  if (!release) throw new HttpError(409, tr('引用的发布修订不存在：', 'Referenced published revision does not exist: ') + slug);
   return { part, release, currentRevision: releases[0].id };
 }
 
 async function frozenFile(history: History, root: string, slug: string, partId: string, revision: string, file: string) {
   const { part, release } = await publication(history, root, slug, partId, revision);
-  if (!componentModels.test(file) || !release.formats.includes(file)) throw new HttpError(409, '该修订没有发布模型：' + file);
+  if (!componentModels.test(file) || !release.formats.includes(file)) throw new HttpError(409, tr('该修订没有发布模型：', 'This revision has no published model: ') + file);
   return history.file(part.id, revision, file);
 }
 
 /** Absolute path of `relative` inside part `slug` of root project `rootId` (`default` is the root's own workspace); read-only callers only. */
 export async function partFile(store: Store, rootId: string, slug: string, relative: string): Promise<string> {
-  if (slug.length > 40 || !partSlugPattern.test(slug)) throw new HttpError(400, '无效零件标识');
+  if (slug.length > 40 || !partSlugPattern.test(slug)) throw new HttpError(400, tr('无效零件标识', 'Invalid part slug'));
   checkRelative(relative);
   const part = (await store.parts(rootId)).find(p => p.slug === slug);
-  if (!part) throw new HttpError(404, `项目中没有零件 ${slug}`);
+  if (!part) throw new HttpError(404, tr(`项目中没有零件 ${slug}`, `The project has no part ${slug}`));
   return safePath(store.workspace(part.id), relative);
 }
 
 /** Validates an assembly document (format in shared/types.ts) and returns it without unknown keys; throws 422 naming the first bad field. */
 export function validateAssembly(value: unknown): Assembly {
-  const bad = (message: string): never => { throw new HttpError(422, `装配文件无效：${message}`); };
-  const record = (item: unknown, at: string) => item && typeof item === 'object' && !Array.isArray(item) ? item as Record<string, unknown> : bad(`${at} 必须是对象`);
-  const doc = record(value, '装配');
-  if (doc.version !== 1) bad('version 必须为 1');
-  if (!Array.isArray(doc.components) || doc.components.length > 200) bad('components 必须是最多 200 项的数组');
+  const bad = (message: string): never => { throw new HttpError(422, tr(`装配文件无效：${message}`, `Invalid assembly file: ${message}`)); };
+  const record = (item: unknown, at: string) => item && typeof item === 'object' && !Array.isArray(item) ? item as Record<string, unknown> : bad(tr(`${at} 必须是对象`, `${at} must be an object`));
+  const doc = record(value, tr('装配', 'assembly'));
+  if (doc.version !== 1) bad(tr('version 必须为 1', 'version must be 1'));
+  if (!Array.isArray(doc.components) || doc.components.length > 200) bad(tr('components 必须是最多 200 项的数组', 'components must be an array of at most 200 items'));
   const ids = new Set<string>();
   const components = (doc.components as unknown[]).map((item, index): AssemblyComponent => {
     const at = `components[${index}]`, c = record(item, at);
-    const vector = (key: string) => Array.isArray(c[key]) && c[key].length === 3 && c[key].every(n => typeof n === 'number' && Number.isFinite(n)) ? c[key] as [number, number, number] : bad(`${at}.${key} 必须是 3 个有限数`);
-    if (typeof c.id !== 'string' || !/^[\w.-]{1,80}$/.test(c.id) || ids.has(c.id)) bad(`${at}.id 必须是唯一的 1–80 位字母、数字、点、横线或下划线`);
+    const vector = (key: string) => Array.isArray(c[key]) && c[key].length === 3 && c[key].every(n => typeof n === 'number' && Number.isFinite(n)) ? c[key] as [number, number, number] : bad(tr(`${at}.${key} 必须是 3 个有限数`, `${at}.${key} must be 3 finite numbers`));
+    if (typeof c.id !== 'string' || !/^[\w.-]{1,80}$/.test(c.id) || ids.has(c.id)) bad(tr(`${at}.id 必须是唯一的 1–80 位字母、数字、点、横线或下划线`, `${at}.id must be a unique 1–80 character string of letters, digits, dots, hyphens or underscores`));
     ids.add(c.id as string);
-    if (typeof c.part !== 'string' || c.part.length > 40 || !partSlugPattern.test(c.part)) bad(`${at}.part 必须是零件标识（default 为项目根目录）`);
-    if (typeof c.path !== 'string' || c.path.length > 1024 || !componentModels.test(c.path)) bad(`${at}.path 必须是 STEP、GLB 或 STL 文件的相对路径`);
-    if (c.name !== undefined && (typeof c.name !== 'string' || c.name.length > 80)) bad(`${at}.name 最多 80 个字符`);
-    if (c.visible !== undefined && typeof c.visible !== 'boolean') bad(`${at}.visible 必须是布尔值`);
+    if (typeof c.part !== 'string' || c.part.length > 40 || !partSlugPattern.test(c.part)) bad(tr(`${at}.part 必须是零件标识（default 为项目根目录）`, `${at}.part must be a part slug (default is the project root)`));
+    if (typeof c.path !== 'string' || c.path.length > 1024 || !componentModels.test(c.path)) bad(tr(`${at}.path 必须是 STEP、GLB 或 STL 文件的相对路径`, `${at}.path must be a relative path to a STEP, GLB or STL file`));
+    if (c.name !== undefined && (typeof c.name !== 'string' || c.name.length > 80)) bad(tr(`${at}.name 最多 80 个字符`, `${at}.name can have at most 80 characters`));
+    if (c.visible !== undefined && typeof c.visible !== 'boolean') bad(tr(`${at}.visible 必须是布尔值`, `${at}.visible must be a boolean`));
     const pin = c.partId === undefined && c.revision === undefined ? {}
       : typeof c.partId === 'string' && uuid.test(c.partId) && typeof c.revision === 'string' && uuid.test(c.revision)
-        ? { partId: c.partId, revision: c.revision } : bad(at + '.partId 和 revision 必须同时为有效编号');
+        ? { partId: c.partId, revision: c.revision } : bad(at + tr('.partId 和 revision 必须同时为有效编号', '.partId and revision must both be valid IDs'));
     return { id: c.id as string, part: c.part as string, ...pin, path: c.path as string, ...(c.name !== undefined && { name: c.name as string }), position: vector('position'), rotation: vector('rotation'), ...(c.visible !== undefined && { visible: c.visible as boolean }) };
   });
   return { version: 1, components };
@@ -82,7 +83,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     const raw = await text(id);
     if (raw === null) return { version: 1, exists: false, etag: digest(''), components: [] };
     let parsed: unknown;
-    try { parsed = JSON.parse(raw); } catch { throw new HttpError(422, '装配文件不是有效 JSON：assembly.json'); }
+    try { parsed = JSON.parse(raw); } catch { throw new HttpError(422, tr('装配文件不是有效 JSON：assembly.json', 'The assembly file is not valid JSON: assembly.json')); }
     const rootId = rootOf(id), assembly = validateAssembly(parsed);
     const components = await Promise.all(assembly.components.map(async component => {
       const url = `api/projects/${encodeURIComponent(rootId)}/parts/${encodeURIComponent(component.part)}/file?path=${encodeURIComponent(component.path)}`
@@ -90,13 +91,13 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       try {
         if (component.revision) {
           const { release } = await publication(history, rootId, component.part, component.partId!, component.revision);
-          if (!release.formats.includes(component.path)) throw new HttpError(409, '修订中没有此模型');
+          if (!release.formats.includes(component.path)) throw new HttpError(409, tr('修订中没有此模型', 'This model is not in the revision'));
         } else await partFile(store, rootId, component.part, component.path);
         return { ...component, url };
       }
       catch (error) {
         if (error instanceof HttpError) return { ...component, url, missing: error.message };
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...component, url, missing: `零件 ${component.part} 中没有文件 ${component.path}` };
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...component, url, missing: tr(`零件 ${component.part} 中没有文件 ${component.path}`, `Part ${component.part} has no file ${component.path}`) };
         throw error;
       }
     }));
@@ -104,7 +105,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
   };
   app.get('/api/projects/:id/parts/:slug/file', async (req, res) => {
     const id = req.params.id;
-    if (rootOf(id) !== id) throw new HttpError(400, '请使用项目编号，不要使用零件编号');
+    if (rootOf(id) !== id) throw new HttpError(400, tr('请使用项目编号，不要使用零件编号', 'Use the project ID, not a part ID'));
     if (req.query.revision !== undefined || req.query.partId !== undefined) {
       const bytes = await frozenFile(history, id, req.params.slug, String(req.query.partId), String(req.query.revision), String(req.query.path));
       res.set('X-Content-Type-Options', 'nosniff').type('application/octet-stream').send(bytes);
@@ -115,7 +116,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
   });
   app.get('/api/projects/:id/parts/:slug/reference', async (req, res) => {
     const { id, slug } = req.params;
-    if (rootOf(id) !== id) throw new HttpError(400, '请使用项目编号');
+    if (rootOf(id) !== id) throw new HttpError(400, tr('请使用项目编号', 'Use the project ID'));
     const partId = String(req.query.partId), revision = String(req.query.revision);
     const { part, release, currentRevision } = await publication(history, id, slug, partId, revision);
     const formats = release.formats.filter(name => componentModels.test(name));
@@ -125,9 +126,9 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       return;
     }
     const file = String(req.query.path);
-    if (!/\.ste?p$/i.test(file) || !formats.includes(file)) throw new HttpError(422, '请选择该修订已发布的 STEP');
+    if (!/\.ste?p$/i.test(file) || !formats.includes(file)) throw new HttpError(422, tr('请选择该修订已发布的 STEP', 'Choose a STEP published in this revision'));
     const runtime = await jsonRead<{ python: string } | null>(path.join(store.root, 'parametric-runtime.json'), null);
-    if (!runtime) throw new HttpError(422, '检查 STEP 需要参数化 CAD 环境');
+    if (!runtime) throw new HttpError(422, tr('检查 STEP 需要参数化 CAD 环境', 'Checking a STEP requires the parametric CAD environment'));
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-reference-'));
     try {
       await fs.writeFile(path.join(folder, 'source.step'), await history.file(part.id, revision, file));
@@ -135,7 +136,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       let log = '';
       const result = await runProcess(runtime.python, ['-u', script, 'source.step', '--output', '.'],
         { cwd: folder, timeout: 120000, output: chunk => { log = (log + chunk).slice(-1500); } });
-      if (result.code !== 0 || result.timedOut) throw new HttpError(422, '参考件 STEP 检查失败：' + log);
+      if (result.code !== 0 || result.timedOut) throw new HttpError(422, tr('参考件 STEP 检查失败：', 'Reference part STEP check failed: ') + log);
       const inspection = JSON.parse(await fs.readFile(path.join(folder, 'inspection.json'), 'utf8'));
       res.json({ ...info, path: file, source: inspection.source, summary: inspection.summary });
     } finally { await fs.rm(folder, { recursive: true, force: true }); }
@@ -146,7 +147,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     const parts = await store.parts(rootOf(id));
     res.type('application/step');
     if (source !== ASSEMBLY_FILE) {
-      if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400, '请选择 STEP 文件');
+      if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400, tr('请选择 STEP 文件', 'Choose a STEP file'));
       const file = await safePath(store.workspace(id), source);
       if (!/^parametric\/exports\/[^/]+\/[^/]+$/i.test(source)) { res.sendFile(file, { dotfiles: 'allow' }); return; }
       const name = parts.find(p => p.id === id)!.name;
@@ -154,19 +155,19 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       return;
     }
     const visible = (await read(id)).components.filter(c => c.visible !== false);
-    if (!visible.length) throw new HttpError(422, '装配没有可导出的可见组件');
+    if (!visible.length) throw new HttpError(422, tr('装配没有可导出的可见组件', 'The assembly has no visible components to export'));
     const labels = new Map([['WB_ROOT', project.name]]);
     const runtime = await jsonRead<{python:string}|null>(path.join(store.root,'parametric-runtime.json'),null);
-    if (!runtime) throw new HttpError(422, '装配 STEP 导出需要参数化 CAD 环境');
+    if (!runtime) throw new HttpError(422, tr('装配 STEP 导出需要参数化 CAD 环境', 'Assembly STEP export requires the parametric CAD environment'));
     const folder = await fs.mkdtemp(path.join(os.tmpdir(),'castudio-step-'));
     try {
       const components = [];
       for (const [i, c] of visible.entries()) {
         const part = parts.find(p => p.slug === c.part);
-        if (!part || c.missing) throw new HttpError(422, c.missing || '装配引用的零件不存在');
+        if (!part || c.missing) throw new HttpError(422, c.missing || tr('装配引用的零件不存在', 'A part referenced by the assembly does not exist'));
         const relative = /\.(step|stp)$/i.test(c.path) ? c.path : c.path.replace(/\.[^./]+$/, '.step');
         const file = c.revision ? path.join(folder, i + '.step') : await safePath(store.workspace(part.id), relative).catch(error => {
-          if (error.code === 'ENOENT') throw new HttpError(422, '组件缺少 STEP 源文件：'+(c.name || part.name));
+          if (error.code === 'ENOENT') throw new HttpError(422, tr('组件缺少 STEP 源文件：', 'Component is missing its STEP source file: ')+(c.name || part.name));
           throw error;
         });
         if (c.revision) await fs.writeFile(file, await frozenFile(history, rootOf(id), c.part, c.partId!, c.revision, relative));
@@ -178,7 +179,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       const script = fileURLToPath(new URL('../resources/parametric/export_assembly_step.py',import.meta.url));
       let log = '';
       const result = await runProcess(runtime.python,[script],{cwd:folder,timeout:120000,output:s=>{log=(log+s).slice(-2000);}});
-      if (result.code !== 0) throw new HttpError(422, '装配 STEP 导出失败：'+log.trim());
+      if (result.code !== 0) throw new HttpError(422, tr('装配 STEP 导出失败：', 'Assembly STEP export failed: ')+log.trim());
       const step = await fs.readFile(path.join(folder,'assembly.step'),'utf8');
       res.send(Buffer.from(step.replace(/'(WB_ROOT|WB_(?:PART|INSTANCE)_\d+)'/g, (_, key) => "'" + stepName(labels.get(key)!) + "'")));
     } finally { await fs.rm(folder,{recursive:true,force:true}); }
@@ -190,38 +191,38 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       await history.recover(id);
       // The etag covers the file text only, so a damaged assembly.json can still be replaced.
       const raw = await text(id);
-      if (digest(raw ?? '') !== req.body?.etag) throw new HttpError(409, '装配已被其他操作修改，请刷新后重试');
+      if (digest(raw ?? '') !== req.body?.etag) throw new HttpError(409, tr('装配已被其他操作修改，请刷新后重试', 'The assembly was changed by another operation; refresh and retry'));
       const restore = req.body.restoreRevision;
       if (restore !== undefined && (typeof restore !== 'string' || !uuid.test(restore) || req.body.assembly !== undefined))
-        throw new HttpError(422, '请选择一个装配历史版本');
+        throw new HttpError(422, tr('请选择一个装配历史版本', 'Choose an assembly history version'));
       let value = req.body.assembly;
       if (restore) {
         const bytes = await history.file(id, restore, ASSEMBLY_FILE);
-        try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new HttpError(422, '历史装配文件不是有效 JSON'); }
+        try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new HttpError(422, tr('历史装配文件不是有效 JSON', 'The history assembly file is not valid JSON')); }
       }
       const assembly = validateAssembly(value);
       const { references, partId, baseRevision } = req.body;
       if (references !== undefined && (!Array.isArray(references) || (await store.project(id)).partId !== partId
         || ((await history.publications(id))[0]?.id ?? null) !== baseRevision))
-        throw new HttpError(409, '装配目标修订已变化');
+        throw new HttpError(409, tr('装配目标修订已变化', 'The assembly target revision has changed'));
       let previous: AssemblyComponent[] = [];
       if (!restore && raw) {
         try { previous = validateAssembly(JSON.parse(raw)).components; }
         catch (error) {
           // A direct editor can repair a damaged document using its exact etag.
           if (!(error instanceof SyntaxError || error instanceof HttpError)) throw error;
-          if (references) throw new HttpError(422, '请先修复或恢复损坏的装配文件');
+          if (references) throw new HttpError(422, tr('请先修复或恢复损坏的装配文件', 'Repair or restore the damaged assembly file first'));
         }
       }
       const checked = new Set<string>();
       for (const c of assembly.components) {
         const prior = previous.find(p => p.id === c.id);
-        if (prior?.revision && !c.revision) throw new HttpError(409, '不能移除组件的固定修订：' + c.id);
+        if (prior?.revision && !c.revision) throw new HttpError(409, tr('不能移除组件的固定修订：', 'Cannot remove the pinned revision of component: ') + c.id);
         const retained = prior && prior.part === c.part && prior.path === c.path
           && prior.partId === c.partId && prior.revision === c.revision;
         if (references && !restore && !retained && (!c.revision || !references.some((r: AssemblyComponent) =>
           r?.part === c.part && r.partId === c.partId && r.revision === c.revision)))
-          throw new HttpError(409, '请用 @ 引用已发布的装配零件：' + c.part);
+          throw new HttpError(409, tr('请用 @ 引用已发布的装配零件：', 'Use @ to reference a published assembly part: ') + c.part);
         if (!c.revision) continue;
         const key = JSON.stringify([c.part, c.partId, c.revision, c.path]);
         if (!checked.has(key)) {

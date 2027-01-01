@@ -10,6 +10,8 @@ import { Parameters, parameterPath } from './parameters.js';
 import { parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 import { runProcess } from './process.js';
 import type { Events } from './events.js';
+import { tr } from '../shared/i18n.js';
+import { outsideRequest } from './locale.js';
 import { checksPassed, type CadInspectionJob } from '../shared/cad-inspections.js';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -17,7 +19,7 @@ const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 export function requireResolvedChecks(records: CadInspectionJob[], build: string, model: string, hash: string) {
   for (const job of records) {
     if (job.source.build !== build || job.source.path !== model || job.source.sha256 !== hash) continue;
-    if (job.state === 'queued' || job.state === 'running') throw new HttpError(409, '该模型仍在检查，请等检查结束再发布');
+    if (job.state === 'queued' || job.state === 'running') throw new HttpError(409, tr('该模型仍在检查，请等检查结束再发布', 'This model is still being checked; publish after the check finishes'));
     if (job.state !== 'succeeded' || job.result?.source.sha256 !== hash) continue;
     for (const check of job.result.features?.checks ?? []) {
       const { request, actual, target } = check;
@@ -25,7 +27,7 @@ export function requireResolvedChecks(records: CadInspectionJob[], build: string
         && !request.evidence.startsWith('【参考】') && typeof actual === 'number' && typeof target === 'number'
         && target === request.target && Math.abs(actual - target) >= 0.0001;
       if (check.status === 'fail' || mismatch)
-        throw new HttpError(409, '该候选有未解决的尺寸偏差，请修正后重新构建并检查：' + String(request.evidence ?? request.kind));
+        throw new HttpError(409, tr('该候选有未解决的尺寸偏差，请修正后重新构建并检查：', 'This candidate has unresolved dimension deviations; fix them, then rebuild and check again: ') + String(request.evidence ?? request.kind));
     }
   }
 }
@@ -33,10 +35,10 @@ export function requireResolvedChecks(records: CadInspectionJob[], build: string
 export function checkedPublication(job: CadInspectionJob, build: string, model: string | undefined, hash: string | undefined) {
   if (job.source.build !== build || !model || job.source.path !== model || job.source.sha256 !== hash ||
       job.stale || job.staleInputs?.length || job.result?.source.sha256 !== hash)
-    throw new HttpError(409, '检查与待发布 STEP 不一致或已过期，请重新检查');
+    throw new HttpError(409, tr('检查与待发布 STEP 不一致或已过期，请重新检查', 'The check does not match the STEP to publish or is out of date; run the check again'));
   const checks = job.result?.features?.checks;
   if (job.state !== 'succeeded' || !checks || !checksPassed(checks))
-    throw new HttpError(409, '检查未完成、缺少局部检查或仍有未通过的项目');
+    throw new HttpError(409, tr('检查未完成、缺少局部检查或仍有未通过的项目', 'The check is incomplete, missing local checks, or still has failing items'));
   return { run: job.id, sha256: job.source.sha256, count: checks.length };
 }
 /** A STEP data section with at least one solid, shell, surface model or curve set; header-only exports have none. */
@@ -66,7 +68,7 @@ export class Builds {
   readonly runtime: Runtime;
   constructor(private store: Store, private history: History, private events: Events) { this.runtime = new Runtime(store.root); }
   private root(project: string, run?: string) {
-    if (run !== undefined && !/^[a-f0-9-]{36}$/.test(run)) throw new HttpError(400, '构建编号无效');
+    if (run !== undefined && !/^[a-f0-9-]{36}$/.test(run)) throw new HttpError(400, tr('构建编号无效', 'Invalid build ID'));
     return path.join(this.store.projectRoot(project), 'builds', run || '');
   }
   private workspace(project: string, run: string) {
@@ -94,7 +96,7 @@ export class Builds {
       return structuredClone(active.run);
     }
     const run = await jsonRead<BuildRun | null>(path.join(this.root(project, id), 'run.json'), null);
-    if (!run) throw new HttpError(404, '构建不存在'); return run;
+    if (!run) throw new HttpError(404, tr('构建不存在', 'Build not found')); return run;
   }
   async recover() {
     for (const project of await this.store.records()) for (const run of await this.list(project.id)) if (activeState(run)) {
@@ -103,68 +105,68 @@ export class Builds {
   }
   /** Omitted engine preserves the configured CAD runtime; gmsh explicitly uses the thermal geometry environment. */
   async start(project: string, source: unknown, expectedSource: unknown, expectedParameters?: unknown, engine: unknown = 'cadflow', candidate?: string, target?: { partId?: string; baseRevision?: string | null; parameterEdit?: unknown }) {
-    if (engine !== 'cadflow' && engine !== 'gmsh') throw new HttpError(400, '构建引擎必须为 cadflow 或 gmsh');
+    if (engine !== 'cadflow' && engine !== 'gmsh') throw new HttpError(400, tr('构建引擎必须为 cadflow 或 gmsh', 'Build engine must be cadflow or gmsh'));
     const release = this.store.acquire(project, '构建');
     let dispatched = false;
     try {
       const record = await this.store.project(project); await this.history.recover(project);
-      if (target?.partId !== undefined && target.partId !== record.partId) throw new HttpError(409, '零件已更换');
+      if (target?.partId !== undefined && target.partId !== record.partId) throw new HttpError(409, tr('零件已更换', 'The part has changed'));
       const creating = expectedSource === null && typeof candidate === 'string';
-      if (typeof source !== 'string' || !/\.py$/i.test(source) || (!creating && typeof expectedSource !== 'string')) throw new HttpError(400, '请选择已保存的 Python 源码');
-      if (foreignTopLevel(project).has(source.split(/[\\/]/)[0].toLowerCase())) throw new HttpError(409, '请在目标零件中构建源码');
+      if (typeof source !== 'string' || !/\.py$/i.test(source) || (!creating && typeof expectedSource !== 'string')) throw new HttpError(400, tr('请选择已保存的 Python 源码', 'Choose a saved Python source file'));
+      if (foreignTopLevel(project).has(source.split(/[\\/]/)[0].toLowerCase())) throw new HttpError(409, tr('请在目标零件中构建源码', 'Build the source in its target part'));
       const file = await safePath(this.store.workspace(project), source, !creating);
       if (creating && (/^[.]|[\\/]|[ _-]v\d+\.py$/i.test(source) || (await fs.readdir(this.store.workspace(project))).some(n => /\.py$/i.test(n))))
-        throw new HttpError(409, '请使用已有主入口或指定唯一的新源码文件名');
+        throw new HttpError(409, tr('请使用已有主入口或指定唯一的新源码文件名', 'Use the existing main entry or give a unique new source file name'));
       const stat = creating ? null : await fs.stat(file);
-      if (stat && (!stat.isFile() || stat.size > 2 * 1024 * 1024)) throw new HttpError(413, '源码文件超过 2 MB');
+      if (stat && (!stat.isFile() || stat.size > 2 * 1024 * 1024)) throw new HttpError(413, tr('源码文件超过 2 MB', 'Source file exceeds 2 MB'));
       const bytes = creating ? null : await fs.readFile(file);
       const saved = bytes?.toString('utf8') ?? null;
       if (saved !== expectedSource) {
         if (typeof expectedSource === 'string' && saved?.replace(/\r?\n$/, '') === expectedSource)
-          throw new HttpError(409, 'expectedSource 缺少文件末尾的换行符，请保留原文的 ' + (saved.endsWith('\r\n') ? 'CRLF' : 'LF') + ' 后重试');
-        throw new HttpError(409, '源码已变化，请刷新并保存后构建');
+          throw new HttpError(409, tr('expectedSource 缺少文件末尾的换行符，请保留原文的 ' + (saved.endsWith('\r\n') ? 'CRLF' : 'LF') + ' 后重试', 'expectedSource is missing the trailing newline; keep the original ' + (saved.endsWith('\r\n') ? 'CRLF' : 'LF') + ' and retry'));
+        throw new HttpError(409, tr('源码已变化，请刷新并保存后构建', 'The source has changed; refresh and save before building'));
       }
       const parameters = creating ? { hash: null, document: null } : await new Parameters(this.store, this.history).read(project, source);
-      if ((expectedParameters ?? null) !== parameters.hash) throw new HttpError(409, '参数已变化，请重新载入参数后构建');
+      if ((expectedParameters ?? null) !== parameters.hash) throw new HttpError(409, tr('参数已变化，请重新载入参数后构建', 'Parameters have changed; reload them before building'));
       const runtime = engine === 'gmsh'
         ? await jsonRead<{executable?: string}>(path.join(this.store.root, 'thermal-runtime.json'), {})
         : await this.runtime.config();
       const executable = runtime.executable;
-      if (typeof executable !== 'string' || !executable || /[\0\r\n]/.test(executable) || (engine === 'gmsh' && !path.isAbsolute(executable))) throw new HttpError(422, '请先配置 Gmsh 热几何 Python 解释器的绝对路径');
+      if (typeof executable !== 'string' || !executable || /[\0\r\n]/.test(executable) || (engine === 'gmsh' && !path.isAbsolute(executable))) throw new HttpError(422, tr('请先配置 Gmsh 热几何 Python 解释器的绝对路径', 'Configure the absolute path of the Gmsh thermal geometry Python interpreter first'));
       const run: BuildRun = { id: randomUUID(), source, sourceHash: bytes ? digest(bytes) : '', executable, engine, createdAt: new Date().toISOString(), state: 'preparing', log: '', truncated: false, artifacts: [] };
       const current = (await this.history.publications(project))[0];
       run.baseRevision = current?.id ?? null;
-      if (target?.baseRevision !== undefined && run.baseRevision !== target.baseRevision) throw new HttpError(409, '当前修订已变化');
+      if (target?.baseRevision !== undefined && run.baseRevision !== target.baseRevision) throw new HttpError(409, tr('当前修订已变化', 'The current revision has changed'));
       if (target?.parameterEdit !== undefined) {
         const edit = target.parameterEdit;
         if (!edit || typeof edit !== 'object' || candidate !== undefined || typeof expectedSource !== 'string'
           || !('revision' in edit) || !('line' in edit) || !('name' in edit) || !('from' in edit) || !('to' in edit)
           || typeof edit.name !== 'string' || typeof edit.to !== 'number' || !Number.isFinite(edit.to))
-          throw new HttpError(400, '请提供修订、特征行、参数名、原值和目标值');
+          throw new HttpError(400, tr('请提供修订、特征行、参数名、原值和目标值', 'Provide the revision, feature line, parameter name, original value and target value'));
         if (!current || edit.revision !== current.id || source !== current.primarySource
           || !(await this.history.file(project, current.id, source)).equals(bytes!))
-          throw new HttpError(409, '选区对应的源码或版本已变化，请重新定位');
+          throw new HttpError(409, tr('选区对应的源码或版本已变化，请重新定位', 'The source or version behind the selection has changed; locate it again'));
         const { nodes } = await this.history.features(project, current.id);
         const name = edit.name;
         const uses = nodes.filter(n => n.source === source && n.kind === 'feature' && n.inputs.includes(name));
         const matches = sourceParameters(expectedSource).filter(p => p.name === name);
         if (uses.length !== 1 || uses[0].line !== edit.line || matches.length !== 1 || matches[0].value !== edit.from)
-          throw new HttpError(409, '参数共享、来源不唯一或原值已变化，请检查特征定义。line 应为 feature 行号。修改共享参数需核对所有受影响特征后提交完整 candidate。');
+          throw new HttpError(409, tr('参数共享、来源不唯一或原值已变化，请检查特征定义。line 应为 feature 行号。修改共享参数需核对所有受影响特征后提交完整 candidate。', 'The parameter is shared, has more than one source, or its original value has changed; check the feature definition. line must be the feature line number. To change a shared parameter, review every affected feature and submit a complete candidate.'));
         const { min, max } = matches[0];
         if ((min !== undefined && edit.to < min) || (max !== undefined && edit.to > max))
-          throw new HttpError(400, '目标值超出参数范围');
+          throw new HttpError(400, tr('目标值超出参数范围', 'Target value is outside the parameter range'));
         candidate = withSourceValues(expectedSource, { [name]: edit.to });
       }
       if (candidate !== undefined) {
-        if (typeof candidate !== 'string' || Buffer.byteLength(candidate) > 2_000_000) throw new HttpError(400, '候选源码无效');
-        if (current && current.primarySource !== source) throw new HttpError(409, '请修改原主入口 ' + current.primarySource);
+        if (typeof candidate !== 'string' || Buffer.byteLength(candidate) > 2_000_000) throw new HttpError(400, tr('候选源码无效', 'Invalid candidate source'));
+        if (current && current.primarySource !== source) throw new HttpError(409, tr('请修改原主入口 ', 'Edit the original main entry ') + current.primarySource);
         run.candidateHash = digest(Buffer.from(candidate));
         run.edits = parameterEdits(bytes?.toString('utf8') ?? '', candidate);
       }
       if (parameters.document && parameters.hash) run.parameters = { path: parameters.path, hash: parameters.hash, values: parameters.document.parameters.map(({ name, value, unit }) => ({ name, value, unit })) };
       await this.persist(project, run);
       const controller = new AbortController();
-      const done = Promise.resolve().then(() => this.execute(project, run, controller.signal, candidate)).finally(() => { this.active.delete(project); release(); this.events.emit(project, 'build_changed', { id: run.id }); });
+      const done = outsideRequest(() => Promise.resolve().then(() => this.execute(project, run, controller.signal, candidate))).finally(() => { this.active.delete(project); release(); this.events.emit(project, 'build_changed', { id: run.id }); });
       this.active.set(project, { run, controller, done }); dispatched = true;
       void done.catch(error => console.error('构建记录保存失败：', (error as Error).message));
       return structuredClone(run);
@@ -228,39 +230,39 @@ export class Builds {
   }
   async preview(project: string, id: string, index: number) {
     const run = await this.read(project, id);
-    if (run.state !== 'succeeded' || !Number.isInteger(index) || !run.featurePreview?.[index]) throw new HttpError(404, '没有此特征预览');
+    if (run.state !== 'succeeded' || !Number.isInteger(index) || !run.featurePreview?.[index]) throw new HttpError(404, tr('没有此特征预览', 'No such feature preview'));
     const file = await safePath(this.workspace(project, id), `.cadflow-preview/${index}.stl`);
     const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new HttpError(413, '预览帧无效');
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new HttpError(413, tr('预览帧无效', 'Invalid preview frame'));
     const bytes = await fs.readFile(file);
-    if (bytes.length < 84 || bytes.readUInt32LE(80) * 50 + 84 !== bytes.length) throw new HttpError(422, '预览网格无效');
+    if (bytes.length < 84 || bytes.readUInt32LE(80) * 50 + 84 !== bytes.length) throw new HttpError(422, tr('预览网格无效', 'Invalid preview mesh'));
     return bytes;
   }
   async file(project: string, id: string, relative: string) {
     const run = await this.read(project, id), artifact = run.artifacts.find(a => a.path === relative);
-    if (run.state !== 'succeeded' || !artifact) throw new HttpError(404, '没有可下载的成功产物');
+    if (run.state !== 'succeeded' || !artifact) throw new HttpError(404, tr('没有可下载的成功产物', 'No successful artifact to download'));
     const file = await safePath(this.workspace(project, id), relative), stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, '构建产物已变化');
-    const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, '构建产物已变化'); return bytes;
+    if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, tr('构建产物已变化', 'The build artifact has changed'));
+    const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, tr('构建产物已变化', 'The build artifact has changed')); return bytes;
   }
   async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string; relationPin?: import('./relations.js').RelationPin }, inspection?: CadInspectionJob, recordsFor?: (project: string) => Promise<CadInspectionJob[]>) {
     const release = this.store.acquire(project);
     const staging = path.join(this.root(project, id), 'publish');
     try {
       await this.history.recover(project); const run = await this.read(project, id);
-      if (scope?.partId !== undefined && scope.partId !== (await this.store.project(project)).partId) throw new HttpError(409, '零件已更换');
-      if (scope?.baseRevision !== undefined && scope.baseRevision !== run.baseRevision) throw new HttpError(409, '构建基线与修改目标不符');
-      if (run.state !== 'succeeded' || !run.artifacts.length) throw new HttpError(409, '构建没有可保存的成功产物');
+      if (scope?.partId !== undefined && scope.partId !== (await this.store.project(project)).partId) throw new HttpError(409, tr('零件已更换', 'The part has changed'));
+      if (scope?.baseRevision !== undefined && scope.baseRevision !== run.baseRevision) throw new HttpError(409, tr('构建基线与修改目标不符', 'The build baseline does not match the edit target'));
+      if (run.state !== 'succeeded' || !run.artifacts.length) throw new HttpError(409, tr('构建没有可保存的成功产物', 'The build has no successful artifacts to save'));
       const steps = run.artifacts.map(a => a.path).filter(name => /\.(step|stp)$/i.test(name));
       if (!archiveOnly && steps.length > 1 && !run.publishedRevision && !steps.includes(scope?.primaryModel ?? ''))
-        throw Object.assign(new HttpError(409, '请选择主 STEP 模型'), { models: steps });
+        throw Object.assign(new HttpError(409, tr('请选择主 STEP 模型', 'Choose the main STEP model')), { models: steps });
       const model = steps.length === 1 ? steps[0] : scope?.primaryModel;
       const modelHash = run.artifacts.find(a => a.path === model)?.hash;
       if (!archiveOnly && model && modelHash && recordsFor && !run.publishedRevision)
         requireResolvedChecks(await recordsFor(project), id, model, modelHash);
       const checked = inspection && checkedPublication(inspection, id, model, modelHash);
       const prefix = `builds/${id}`, target = await safePath(this.store.workspace(project), prefix, false);
-      if (run.artifacts.some(a => a.path === 'studio-build-manifest.json')) throw new HttpError(409, '构建产物使用了保留的 studio-build-manifest.json 文件名');
+      if (run.artifacts.some(a => a.path === 'studio-build-manifest.json')) throw new HttpError(409, tr('构建产物使用了保留的 studio-build-manifest.json 文件名', 'A build artifact uses the reserved file name studio-build-manifest.json'));
       const finalize = async () => {
         await this.store.touch(project);
         if (archiveOnly || (!run.candidateHash && !run.artifacts.some(a => /\.(step|stp|fcstd|scadpkg|stl|glb|obj)$/i.test(a.path)))) {
@@ -271,8 +273,8 @@ export class Builds {
         }
         const previous = (await this.history.publications(project))[0];
         if (previous && !previous.archive.startsWith('parametric/') && previous.primarySource !== run.source)
-          throw new HttpError(409, '请使用原主入口 ' + previous.primarySource + ' 或明确派生零件');
-        if (/^(builds|parametric\/exports)\//i.test(run.source)) throw new HttpError(409, '归档源码不能作为主入口');
+          throw new HttpError(409, tr('请使用原主入口 ' + previous.primarySource + ' 或明确派生零件', 'Use the original main entry ' + previous.primarySource + ' or explicitly derive a new part'));
+        if (/^(builds|parametric\/exports)\//i.test(run.source)) throw new HttpError(409, tr('归档源码不能作为主入口', 'Archived source cannot be the main entry'));
         const outputs = new Map<string, Buffer>(), edits = new Map<string, Buffer>();
         const stem = path.posix.basename(run.source, path.posix.extname(run.source));
         for (const artifact of run.artifacts) {
@@ -280,14 +282,14 @@ export class Builds {
           if (!/\.(step|stp|fcstd|scadpkg|stl|glb|obj)$/i.test(artifact.path)) continue;
           const ext = path.extname(artifact.path).toLowerCase().replace('.stp', '.step').replace('.fcstd', '.FCStd');
           const name = stem + ext;
-          if (outputs.has(name)) throw new HttpError(409, '多个同格式模型，请明确主模型后发布');
+          if (outputs.has(name)) throw new HttpError(409, tr('多个同格式模型，请明确主模型后发布', 'Several models share a format; choose the main model before publishing'));
           const bytes = await fs.readFile(await safePath(target, artifact.path));
-          if (digest(bytes) !== artifact.hash) throw new HttpError(409, '归档产物已变化');
+          if (digest(bytes) !== artifact.hash) throw new HttpError(409, tr('归档产物已变化', 'The archived artifact has changed'));
           outputs.set(name, bytes);
         }
         if (run.candidateHash) {
           const bytes = await fs.readFile(await safePath(this.workspace(project, id), run.source));
-          if (digest(bytes) !== run.candidateHash || !outputs.size) throw new HttpError(409, '候选源码已变化或缺少模型');
+          if (digest(bytes) !== run.candidateHash || !outputs.size) throw new HttpError(409, tr('候选源码已变化或缺少模型', 'The candidate source has changed or has no model'));
           edits.set(run.source, bytes);
         }
         const sources = await this.history.sourcePaths(project, run.revision!, parameterPath(run.source));
@@ -295,7 +297,7 @@ export class Builds {
         const publication = await this.history.publish(project, { requestId: id, primarySource: run.source, sources, archive: prefix, inspection: checked }, outputs, run.baseRevision ?? null, edits, async () => {
           const { changes } = await this.history.compare(project, run.revision!);
           if (changes.some(c => sources.includes(c.path) || c.path === parameterPath(run.source) || (/\.py$/i.test(c.path) && !/^(builds|parametric)\//.test(c.path))))
-            throw new HttpError(409, '构建后源码或参数已变化，请重新构建');
+            throw new HttpError(409, tr('构建后源码或参数已变化，请重新构建', 'The source or parameters changed after the build; rebuild'));
         }, scope?.confirmFiles, scope?.relationPin);
         run.publishedRevision = publication.id;
         await this.persist(project, run);
@@ -305,7 +307,7 @@ export class Builds {
         return { path: prefix };
       };
       if (run.published) { if (run.publishedRevision) return { path: run.published }; return await finalize(); }
-      try { await fs.access(target); throw new HttpError(409, '目标目录已存在，保留已有成果'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      try { await fs.access(target); throw new HttpError(409, tr('目标目录已存在，保留已有成果', 'The target folder already exists; existing results are kept')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       await fs.mkdir(staging, { recursive: true });
       for (const artifact of run.artifacts) {
         const bytes = await this.file(project, id, artifact.path), file = await safePath(staging, artifact.path, false);

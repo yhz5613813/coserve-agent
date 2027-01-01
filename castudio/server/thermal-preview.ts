@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import type {ThermalPreview} from '../shared/thermal.js';
 import {HttpError,safePath} from './storage.js';
+import { tr } from '../shared/i18n.js';
 
 const digest={type:'string',pattern:'^[a-f0-9]{64}$'};
 const temperature={type:'number'};
@@ -21,14 +22,14 @@ export async function readThermalPreview(folder:string,sourceHash:string):Promis
   let bytes:Buffer;
   try{bytes=await fs.readFile(await safePath(folder,'index.json'));}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-  if(bytes.length>512*1024)throw new Error('实时预览索引过大');
+  if(bytes.length>512*1024)throw new Error(tr('实时预览索引过大', 'Live preview index is too large'));
   const value:unknown=JSON.parse(bytes.toString('utf8'));
-  if(!validate(value))throw new Error('实时预览数据格式无效');
-  if(value.source_sha256!==sourceHash)throw new Error('实时预览与当前任务模型不匹配');
+  if(!validate(value))throw new Error(tr('实时预览数据格式无效', 'Invalid live preview data format'));
+  if(value.source_sha256!==sourceHash)throw new Error(tr('实时预览与当前任务模型不匹配', 'Live preview does not match the model of this job'));
   let previous=-1;
   for(const row of value.frames){
     if(row.time_s<=previous||row.minimum_C>row.maximum_C||row.average_C<row.minimum_C-1e-4||row.average_C>row.maximum_C+1e-4)
-      throw new Error('实时预览的时间或温度统计无效');
+      throw new Error(tr('实时预览的时间或温度统计无效', 'Invalid live preview time or temperature statistics'));
     previous=row.time_s;
   }
   return value;
@@ -38,9 +39,9 @@ export async function readThermalPreview(folder:string,sourceHash:string):Promis
 export async function thermalPreviewBytes(folder:string,file:string,expectedHash:string,expectedBytes?:number):Promise<Buffer>{
   const target=await safePath(folder,file),stat=await fs.stat(target);
   if(!stat.isFile()||stat.size>128*1024*1024||(expectedBytes!==undefined&&stat.size!==expectedBytes))
-    throw new HttpError(409,'实时预览文件大小已变化');
+    throw new HttpError(409,tr('实时预览文件大小已变化', 'Live preview file size has changed'));
   const bytes=await fs.readFile(target);
   if(createHash('sha256').update(bytes).digest('hex')!==expectedHash)
-    throw new HttpError(409,'实时预览文件摘要已变化');
+    throw new HttpError(409,tr('实时预览文件摘要已变化', 'Live preview file hash has changed'));
   return bytes;
 }

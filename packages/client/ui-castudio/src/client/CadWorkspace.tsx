@@ -12,7 +12,7 @@ import { cadThemeTokens } from './cad-theme.ts'
 import type { StudioKey } from './locales.ts'
 import type { StudioServiceFailure } from './types.ts'
 import css from './CadWorkspace.module.css'
-import { assess, DrawingPreview, labels, type SourcePreview } from './ReferenceReview.tsx'
+import { assess, DrawingPreview, referenceLabel, type SourcePreview } from './ReferenceReview.tsx'
 import type { Reference } from './reference-review.ts'
 
 const SERVICE_REASON: Record<StudioServiceFailure, StudioKey> = {
@@ -103,8 +103,8 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   }
   // Two sessions may open the same project: give each its own CAD instance so cameras,
   // selections and workbench commands never cross between conversations.
-  // `theme` and `locale` only seed the first paint; later theme changes arrive as `castudio:theme`,
-  // so they stay out of the dependencies and never reload the frame.
+  // `theme` only seeds the first paint; later theme changes arrive as `castudio:theme`, so it stays out of the
+  // dependencies. The workbench reads `locale` once, so a language change reloads the frame.
   const source = useMemo(() => {
     const base = project?.workspaceUrl
     if (base === undefined) return undefined
@@ -113,7 +113,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     url.searchParams.set('theme', state.theme)
     url.searchParams.set('locale', state.locale)
     return url.href
-  }, [project?.workspaceUrl, sessionId])
+  }, [project?.workspaceUrl, sessionId, state.locale])
   useEffect(() => {
     if (!project) return
     const receive = (event: MessageEvent): void => {
@@ -131,17 +131,18 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
         }
         if (typeof open==='number') {
           const ref=references[open] as Reference | undefined
-          if (ref?.evidence) void load(ref.evidence.image).then(url=>{
-            if(seq===previewSeq.current && url && ref.evidence && frame.current?.contentWindow===event.source) setPreview({url,region:ref.evidence,title:ref.title})
+          if (ref?.evidence) void load(ref.evidence.image).then((url)=>{
+            if(seq===previewSeq.current && url && ref.evidence && frame.current?.contentWindow===event.source)
+              setPreview({ url,region:ref.evidence,title:ref.title })
           }).catch(()=>{ if(seq===previewSeq.current) setPreview(undefined) })
           return
         }
         void Promise.all(references.map(async (ref:Reference)=>{
-          const result=await assess(ref,load,views)
-          return {status:result.status,label:labels[result.status],message:result.message,available:!!result.source}
-        })).then(results=>{
+          const result=await assess(ref,load,t,views)
+          return { status:result.status,label:referenceLabel(result.status,t),message:result.message,available:!!result.source }
+        })).then((results)=>{
           if(seq===previewSeq.current && frame.current?.contentWindow===event.source)
-            frame.current?.contentWindow?.postMessage({type:'castudio:reviewed',token,results},event.origin)
+            frame.current?.contentWindow?.postMessage({ type:'castudio:reviewed',token,results },event.origin)
         })
         return
       }
@@ -196,7 +197,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
   }
   // Whether this Session's agent turn is running, so the workbench can reflect the conversation's activity.
   const sendBusy = () => {
-    if (project && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, sessionId, busy, constraints: confirmed?.filter(item => item.projectId === project.id).map(({projectId,partId,rows,reviewId})=>({projectId,partId,rows,reviewId})) ?? [] }, new URL(project.workspaceUrl).origin)
+    if (project && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, sessionId, busy, constraints: confirmed?.filter(item => item.projectId === project.id).map(({ projectId,partId,rows,reviewId })=>({ projectId,partId,rows,reviewId })) ?? [] }, new URL(project.workspaceUrl).origin)
   }
   // A file or part DSH asked for: sent as soon as the frame is ready, and replayed on `castudio:ready` when it was not yet.
   const sendOpen = () => {
@@ -211,7 +212,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     ? t('createdNotice').replace('{name}', value.projectName)
     : `${t('openFailedNotice').replace('{name}', value.projectName)} ${value.message ?? ''}`.trim()
   return <section className={css.workspace} aria-label={t('workspace')}>
-    {preview && <DrawingPreview source={preview} close={()=>setPreview(undefined)}/>}
+    {preview && <DrawingPreview source={preview} close={()=>setPreview(undefined)} t={t}/>}
     <div className={css.toolbar}>
       {editing !== null ? <div className={css.rename}>
         <input autoFocus value={draft} maxLength={80} aria-label={editing === 'create' ? t('newProject') : t('rename')}
@@ -235,7 +236,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
           onClick={() => { setDraft(suggestedName); setEditing('create') }}>{project ? '+' : t('newProject')}</Button>
         <Menu open={actions} onClose={() => setActions(false)} portal compact
           items={[...(project ? [{ id: 'rename', label: t('rename') }] : []), { id: 'refresh', label: t('refresh') }]}
-          onSelect={id => {
+          onSelect={(id) => {
             setActions(false)
             if (id === 'refresh') props.refresh()
             else if (project) { setDraft(project.name); setEditing('rename') }
@@ -244,7 +245,7 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
             aria-haspopup="menu" aria-expanded={actions} onClick={() => setActions(!actions)}>…</Button>} />
         <div className={css.appearance}>
           <Menu open={appearance} onClose={() => setAppearance(false)} portal compact selectedId={current.id}
-            items={[...themes]} onSelect={id => {
+            items={[...themes]} onSelect={(id) => {
               setAppearance(false)
               const option = themes.find(item => item.id === id)
               if (option) props.chooseAppearance(option.id)
