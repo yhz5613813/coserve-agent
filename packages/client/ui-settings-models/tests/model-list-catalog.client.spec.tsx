@@ -12,6 +12,7 @@ afterEach(cleanup)
 function operations(discoverModels: ModelsOperations['discoverModels']): ModelsOperations {
   return {
     discoverModels,
+    credentialAvailable: vi.fn(),
     storeCredential: vi.fn(),
     removeCredential: vi.fn(),
     writeSettings: vi.fn(),
@@ -38,6 +39,23 @@ it('ignores a late catalog response after the provider changes', async () => {
   await act(async () => { oldCatalog.resolve({ kind: 'found', models: [{ id: 'm', inputModalities: ['text'] }] }) })
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: en.modelInputImage }).checked).toBe(true)
   expect(onChange).not.toHaveBeenCalled()
+})
+
+it('offers thinking for additions and explicit overrides while leaving installed models inherited', async () => {
+  const onChange = vi.fn()
+  render(<ModelListEditor
+    models={[{ id: 'installed' }, { id: 'custom' }, { id: 'override', reasoningEfforts: { high: 'deep' } }]}
+    onChange={onChange} catalogProvider="openai" reasoningLevels={['off', 'high']}
+    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} t={key => en[key]} onBusyChange={() => {}}
+    operations={operations(async () => ({ kind: 'found', models: [{ id: 'installed' }, { id: 'override' }] }))}
+  />)
+  const custom = await screen.findByRole('switch', { name: `${en.modelReasoning} 2` })
+  expect(screen.queryByRole('switch', { name: `${en.modelReasoning} 1` })).toBeNull()
+  expect(screen.getByRole('switch', { name: `${en.modelReasoning} 3` }).getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(custom)
+  expect(onChange).toHaveBeenCalledWith([
+    { id: 'installed' }, { id: 'custom', reasoningEfforts: { off: null, high: 'high' } }, { id: 'override', reasoningEfforts: { high: 'deep' } },
+  ])
 })
 
 it('uses provider input defaults for a model absent from the installed catalog', async () => {
@@ -114,11 +132,26 @@ it('adopts advertised reasoning together with image input and preserves explicit
     })),
   }))
   const result = await detectCapabilities(ops, { settingsNs: 'llm-pi-ai', baseURL: 'https://gateway.example/v1' },
-    [{ id: 'new' }, { id: 'off', reasoningEfforts: false }, { id: 'saved' }],
+    [{ id: 'new', reasoningEfforts: { low: 'low', high: 'high' } }, { id: 'off', reasoningEfforts: false }, { id: 'saved' }],
     [{ id: 'saved' }], ['off', 'medium'])
   expect(result).toEqual([
     { id: 'new', input: ['text', 'image'], reasoningEfforts: { off: null, medium: 'medium' } },
     { id: 'off', input: ['text', 'image'], reasoningEfforts: false },
     { id: 'saved' },
   ])
+})
+
+it('fills a missing output limit for a typed model without changing saved rows or explicit values', async () => {
+  const discover = vi.fn().mockResolvedValue({ kind: 'found', models: [
+    { id: 'new', contextWindow: 99_000, maxTokens: 32_768 },
+    { id: 'old', contextWindow: 64_000, maxTokens: 4096 },
+    { id: 'manual', contextWindow: 204_800, maxTokens: 65_536 },
+  ] })
+  const old = { id: 'old', contextWindow: 200_000 }
+  const manual = { id: 'manual', contextWindow: 200_000, maxTokens: 16_384, input: ['text'] }
+  const row = { id: 'new', input: ['text'], contextWindow: 204_800 }
+  const result = await detectCapabilities(operations(discover), { settingsNs: 'llm-pi-ai', baseURL: 'https://gateway.example/v1' },
+    [old, row, manual], [old])
+  expect(result).toEqual([old, { ...row, maxTokens: 32_768 }, manual])
+  expect(discover).toHaveBeenCalledTimes(1)
 })

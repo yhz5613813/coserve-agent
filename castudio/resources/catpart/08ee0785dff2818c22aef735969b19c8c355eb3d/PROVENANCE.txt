@@ -1,0 +1,12 @@
+MLYengineering/catre
+Source: https://github.com/MLYengineering/catre/tree/08ee0785dff2818c22aef735969b19c8c355eb3d
+Commit: 08ee0785dff2818c22aef735969b19c8c355eb3d
+License: Apache-2.0. The upstream LICENSE is included verbatim.
+No upstream NOTICE at this revision.
+Internal candidate only. No external distribution.
+All Python files are unmodified Git blobs at the matching upstream paths.
+Selection: Studio experimental-catpart.py and reachable writer modules,
+their upstream module imports and required deferred imports for positioned
+and pocket checks. No standalone research workflows are supported.
+No CAD inputs, example files, templates, third-party packages or plugin.
+Upstream scope and attribution: README.md and docs/REFERENCES.md at the commit above.

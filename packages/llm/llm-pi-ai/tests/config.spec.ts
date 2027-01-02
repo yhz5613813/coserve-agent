@@ -18,6 +18,17 @@ const routeWith = (profile: Record<string, unknown>): (() => unknown) =>
 const configWith = (model: Record<string, unknown>): (() => unknown) =>
   routeWith({ models: [{ id: 'm', ...model }] })
 
+it('limits timeouts only when the provider omits retryPolicy', () => {
+  for (const retryPolicy of [undefined, { mode: 'normal' }, { mode: 'always' }] as const) {
+    const profiles = Config({ providers: { openai: retryPolicy ? { retryPolicy } : {} } }).providers.get()
+    const profile = resolveProfiles(structuredClone(profiles) as Options['providers'], 'deferred').get('openai')
+    expect(profile?.streamIdleTimeoutMs).toBe(300_000)
+    expect(profile?.retryPolicy.mode).toBe(retryPolicy?.mode ?? 'normal')
+    if (retryPolicy) expect(profile?.retryPolicy).not.toHaveProperty('maxTimeoutRetries')
+    else expect(profile?.retryPolicy).toMatchObject({ maxRetries: 5, maxTimeoutRetries: 1 })
+  }
+})
+
 describe('reasoning schema boundary', () => {
   it('accepts an empty provider section and propagates unexpected catalog failures', () => {
     expect(() => { assertServiceable({}) }).not.toThrow()

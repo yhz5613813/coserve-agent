@@ -34,6 +34,7 @@ async function fixture(t:TestContext) {
           async actions(){return {offers:[],warnings:[]}},
           async saveCopy(file){return file},
           async inspectReference(){throw Error('inspection failed')},
+          async inspectActive(){return {bodies:[],parameters:[],warnings:[]}},
           async exportModel(){
             const child=await import(new URL('./resources/child.ts',import.meta.url).href);
             return Buffer.from('${label}:'+await child.read());
@@ -58,6 +59,26 @@ async function fixture(t:TestContext) {
   return {root,plugins,id,folder,gate,readers,install};
 }
 
+for (const api of [undefined,2]) test('interactive API '+api+' protects sketch semantics and detaches on shutdown',async t=>{
+  const {plugins,id,folder}=await fixture(t);
+  await fs.writeFile(path.join(folder,'provider.ts'),`
+    export function createProvider(){
+      let releases=0;
+      return {
+        interactiveApi:${api},
+        async interactive(owner,command){return {plane:command.plane}},
+        releaseWindows(){ releases++ },
+        async settings(){ return {releases} }
+      };
+    }
+  `);
+  const {provider}=await plugins.load(id);
+  if (api===2) assert.deepEqual(await provider.interactive!('owner',{plane:'YZ'}),{plane:'YZ'});
+  else assert.equal(provider.interactive,undefined);
+  await plugins.releaseWindows();
+  assert.deepEqual(await provider.settings('status',{}),{releases:1});
+});
+
 test('an update refuses loading and every previously obtained provider operation',async t=>{
   const {plugins,id,gate,readers}=await fixture(t);
   const {provider}=await plugins.load(id);
@@ -65,7 +86,7 @@ test('an update refuses loading and every previously obtained provider operation
   for (const operation of [
     ()=>plugins.load(id,false),()=>provider.settings('enable',{changed:true}),()=>provider.actions(),
     ()=>provider.exportModel('run',undefined,{}),()=>provider.saveCopy('file'),
-    ()=>provider.inspectReference!({bytes:Buffer.alloc(0)}),
+    ()=>provider.inspectReference!({bytes:Buffer.alloc(0)}),()=>provider.inspectActive!(),
   ]) await assert.rejects(operation(),{status:409});
   assert.deepEqual(await readers(),[]);
   await fs.rmdir(gate);
@@ -183,5 +204,50 @@ test('a same-version replacement invalidates pending calls and reloads chained i
   assert.deepEqual((await plugins.describe(id)).settings,{label:'Second'});
   assert.deepEqual(await current.provider.settings('status',{}),{});
   assert.equal(String(await current.provider.exportModel('run',undefined,{})),'Second:Second:Second:Second');
+  assert.deepEqual(await readers(),[]);
+});
+
+test('a rejected factory can retry without changing generation and successful loads share one instance',async t=>{
+  const {plugins,id,folder,readers}=await fixture(t);
+  await fs.writeFile(path.join(folder,'provider.ts'),`
+    let attempts=0;
+    export async function createProvider(){
+      if (++attempts===1) throw Error('factory unavailable');
+      return {async settings(){return attempts}};
+    }
+  `);
+  await assert.rejects(plugins.load(id),/factory unavailable/);
+  assert.deepEqual(await readers(),[]);
+  const [first,second]=await Promise.all([plugins.load(id),plugins.load(id)]);
+  assert.equal(first.provider,second.provider);
+  assert.equal(await first.provider.settings('status',{}),2);
+  assert.deepEqual(await readers(),[]);
+});
+
+test('an entry evaluation failure retries the same installation with a fresh module URL',async t=>{
+  const {plugins,id,folder,readers}=await fixture(t);
+  await fs.writeFile(path.join(folder,'provider.ts'),`
+    import {existsSync} from 'node:fs';
+    if (!existsSync(new URL('./ready',import.meta.url))) throw Error('entry unavailable');
+    export function createProvider(){return {async settings(){return 'ready'}}}
+  `);
+  await assert.rejects(plugins.load(id),/entry unavailable/);
+  await fs.writeFile(path.join(folder,'ready'),'');
+  const {provider}=await plugins.load(id);
+  assert.equal(await provider.settings('status',{}),'ready');
+  assert.deepEqual(await readers(),[]);
+});
+
+test('resource-only replacements invalidate handles and reload lazy imports and require',async t=>{
+  const {plugins,id,folder,readers}=await fixture(t);
+  const old=await plugins.load(id);
+  assert.equal(String(await old.provider.exportModel('run',undefined,{})),'First:First:First:First');
+  for (const file of ['leaf.ts','required.ts','sibling.js']) {
+    await fs.writeFile(path.join(folder,'resources',file),"export const value='Updated';");
+  }
+  await assert.rejects(old.provider.settings('enable',{changed:true}),{status:409});
+  const {provider}=await plugins.load(id);
+  assert.deepEqual(await provider.settings('status',{}),{});
+  assert.equal(String(await provider.exportModel('run',undefined,{})),'First:Updated:Updated:Updated');
   assert.deepEqual(await readers(),[]);
 });

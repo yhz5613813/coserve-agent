@@ -62,6 +62,21 @@ class ReferenceStepTests(unittest.TestCase):
         self.assertAlmostEqual(result["summary"]["surface_area_mm2"], 20)
         self.assertIsNone(result["summary"]["material_volume_mm3"])
 
+    def test_partial_cylinder_has_mixed_planar_profiles(self):
+        angle = math.radians(117)
+        solid = BRepPrimAPI_MakeCylinder(22., 3., angle).Shape()
+        result = analyze_step(write_step(solid, self.path))
+        profiles = result["topology"]["mixed_planar_profiles"]
+        self.assertEqual(len(profiles), 2)
+        for profile in profiles:
+            self.assertFalse(profile["inner"])
+            segments = profile["segments"]
+            self.assertEqual([s["line_mm"] for s in segments if "line_mm" in s], [22., 22.])
+            arc, = [s for s in segments if "radius_mm" in s]
+            self.assertEqual(arc["radius_mm"], 22.)
+            self.assertAlmostEqual(arc["sweep_deg"], 117.)
+        self.assertEqual(result["inferences"]["bore_candidate_group_count"], 0)
+
     def test_bore_is_only_an_inference(self):
         tool = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, 5, -1), gp_Dir(0, 0, 1)), 2, 6).Shape()
         result = analyze_step(write_step(BRepAlgoAPI_Cut(box(10, 10, 4), tool).Shape(), self.path))

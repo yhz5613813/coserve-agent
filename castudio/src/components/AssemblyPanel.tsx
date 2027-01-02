@@ -11,8 +11,16 @@ const axes = ['X', 'Y', 'Z'] as const;
 const displayCoordinate = (n: number) => Number(n.toFixed(8));
 const componentFile = (f: Artifact) => f.category === 'cad' && /\.(step|stp|glb|stl)$/i.test(f.name);
 
+/**
+ * @param file Current /files record. Older servers omit the dependency fingerprint.
+ * @returns Cache identity for a model and, for assemblies, its resolved components.
+ */
+export function modelVersion(file: Artifact) {
+  return encodeURIComponent(JSON.stringify([file.modified, file.size, file.assemblyFingerprint]));
+}
+
 /** Component list of the current part's assembly.json. Every edit is saved at once (PUT with the last etag); `revision` reloads the list after the file changed. */
-export function AssemblyPanel({ projectId, parts, revision, ready, active, treeRequest }: { projectId: string; parts: Part[]; revision: number; ready: boolean; active: boolean; treeRequest: number }) {
+export function AssemblyPanel({ projectId, parts, revision, ready, active, treeRequest }: { projectId: string; parts: Part[]; revision: string; ready: boolean; active: boolean; treeRequest: number }) {
   const { view: viewport, meshes, selection } = useContext(StageContext);
   const selected = meshes?.find(m => m.id === selection?.meshId)?.componentId;
   const [query, setQuery] = useState(''), [fileQuery, setFileQuery] = useState('');
@@ -59,7 +67,7 @@ export function AssemblyPanel({ projectId, parts, revision, ready, active, treeR
     let live = true;
     void api.files(target.id).then(list => { if (!live) return; const models = list.filter(componentFile); setCandidates(models); setAddPath(models[0]?.path ?? ''); }, e => { if (live) setError((e as Error).message); });
     return () => { live = false; };
-  }, [target?.id]);
+  }, [target?.id, target?.partId, target?.currentRevision]);
   const save = async (components: AssemblyComponent[]) => {
     if (!view) return;
     setWorking(true); setSaved(false); setError('');

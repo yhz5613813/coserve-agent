@@ -278,6 +278,21 @@ test('feature history follows saved source rather than live edits or STEP face o
   } finally { await f.cleanup(); }
 });
 
+test('selection excerpts use only the frozen feature and stay out of ordinary feature lists', async () => {
+  const f = await fixture();
+  try {
+    const file = path.join(f.workspace, 'plate.py');
+    await fs.writeFile(file, '# ---- feature: bore ----\n# comment\nhole = cut(plate, D)\n# ---- feature: base ----\nbase = box(30)\n' + 'other = 0\n'.repeat(80));
+    const revision = await f.history.publish(f.id, { requestId: 'plate', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/plate' },
+      new Map([['plate.step', Buffer.from('step')]]), null);
+    await fs.writeFile(file, 'newer = 42');
+    assert.equal((await f.history.features(f.id, revision.id)).nodes[0].excerpt, undefined);
+    const { nodes } = await f.history.features(f.id, revision.id, true);
+    assert.equal(nodes[0].excerpt, 'hole = cut(plate, D)');
+    assert.equal(nodes[1].excerpt?.split('\n').length, 12);
+  } finally { await f.cleanup(); }
+});
+
 test('bare parameter headings preserve distinct source labels across repeated operations', async () => {
   const f=await fixture();
   try {
@@ -309,6 +324,20 @@ test('feature links warn about indirect impact without authorizing derived or eq
     ]);
     assert.deepEqual(view.nodes[2].inputs, ['R']);
     assert.match(view.parameterLinksAdvisory, /source declarations.*saved overrides.*direct lexical references.*Derived parameters.*published graph.*authorizes parameterEdit/);
+  } finally { await f.cleanup(); }
+});
+
+test('standalone Unicode controls link only complete Python names in a frozen feature', async () => {
+  const f = await fixture();
+  try {
+    const text = ['孔宽 = 7 # note # ui: number(unit="mm", label="净宽")','内部 = 2',
+      '# ---- feature: skip ----','draw(孔宽=对象.孔宽, x=左孔宽, y=孔宽值)',
+      '# ---- feature: slot ----','draw(宽=孔宽, h=内部)'].join('\n');
+    await fs.writeFile(path.join(f.workspace,'body.py'),text);
+    const revision = await f.history.publish(f.id,{requestId:'slot',primarySource:'body.py',sources:['body.py'],archive:'builds/slot'},
+      new Map([['body.step',Buffer.from('step')]]),null);
+    const {parameterLinks} = await f.history.features(f.id,revision.id);
+    assert.deepEqual(parameterLinks,[{source:'body.py',name:'孔宽',label:'净宽',unit:'mm',value:7,features:[{name:'slot',line:5}]}]);
   } finally { await f.cleanup(); }
 });
 
@@ -477,4 +506,92 @@ test('uploading the same name with identical bytes reuses the earlier import wit
     assert.equal((await fs.readdir(path.join(f.workspace, 'imports'))).length, 3);
     assert.equal(await revisions(), count + 4);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await f.cleanup(); }
+});
+
+test('restore removes a later published sidecar, preserves drafts and can restore it again', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const source = 'plate.py', sidecar = 'plate.parameters.json', file = path.join(f.workspace, sidecar);
+  const first = await publishDesign(f, 25, null);
+  await fs.writeFile(file, 'published');
+  const second = await f.history.publish(f.id, {
+    requestId: 'later', primarySource: source, sources: [source, sidecar], archive: 'builds/later',
+    protectedParameters: [], protectedSidecar: ['width'],
+  }, new Map([['part.step', Buffer.from('later')]]), first.id);
+  const restore = () => f.history.restorePublication(f.id, first.id, second.id, 'back');
+  await fs.writeFile(file, 'draft');
+  await assert.rejects(restore(), {status: 409});
+  assert.equal(await fs.readFile(file, 'utf8'), 'draft');
+  await fs.writeFile(file, 'published');
+  const back = await restore();
+  await assert.rejects(fs.access(file), {code: 'ENOENT'});
+  assert.equal((await f.history.revisionFiles(f.id, back.id)).hash(sidecar), undefined);
+  const again = await f.history.restorePublication(f.id, second.id, back.id, 'again');
+  assert.deepEqual(again.protectedSidecar, ['width']);
+  assert.equal(await fs.readFile(file, 'utf8'), 'published');
+});
+
+for (const draft of ['draft', 'candidate']) test('publication preserves a concurrent save of ' + draft, async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const first = await publishDesign(f, 25, null);
+  const source = path.join(f.workspace, 'plate.py'), model = path.join(f.workspace, 'part.step');
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to);
+    if (to === model && path.basename(from).startsWith('.studio-publish-')) await fs.writeFile(source, draft);
+  });
+  await assert.rejects(f.history.publish(f.id, {
+    requestId: 'next', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/next',
+  }, new Map([['part.step', Buffer.from('next')]]), first.id,
+  new Map([['plate.py', Buffer.from('candidate')]])), {status: 409});
+  assert.equal(await fs.readFile(source, 'utf8'), draft);
+  assert.equal(await fs.readFile(model, 'utf8'), 'model-25');
+  assert.deepEqual((await f.history.publications(f.id)).map(p => p.id), [first.id]);
+});
+
+test('index failure preserves a new external edit to an already replaced source', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const first = await publishDesign(f, 25, null);
+  const source = path.join(f.workspace, 'plate.py');
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to.endsWith('publications.json')) {
+      await fs.writeFile(source, 'draft');
+      throw Error('index failure');
+    }
+    await rename(from, to);
+  });
+  await assert.rejects(f.history.publish(f.id, {
+    requestId: 'next', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/next',
+  }, new Map([['part.step', Buffer.from('next')]]), first.id,
+  new Map([['plate.py', Buffer.from('candidate')]])), /index failure/);
+  assert.equal(await fs.readFile(source, 'utf8'), 'draft');
+  assert.equal(await fs.readFile(path.join(f.workspace, 'part.step'), 'utf8'), 'model-25');
+});
+
+test('restart resumes an interrupted rollback without undoing a later source save', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const first = await publishDesign(f, 25, null);
+  const rename = fs.rename;
+  const interrupted = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to.endsWith('publications.json')) throw Error('index failure');
+    if (path.basename(from).startsWith('.studio-restore-')) throw Error('rollback interrupted');
+    await rename(from, to);
+  });
+  await assert.rejects(f.history.publish(f.id, {
+    requestId: 'next', primarySource: 'plate.py', sources: ['plate.py'], archive: 'builds/next',
+  }, new Map([['part.step', Buffer.from('next')]]), first.id,
+  new Map([['plate.py', Buffer.from('candidate')]])), /rollback interrupted/);
+  interrupted.mock.restore();
+  const source = path.join(f.workspace, 'plate.py');
+  await fs.writeFile(source, 'draft');
+  const reopened = new History(f.store);
+  await reopened.recover(f.id);
+  assert.equal(await fs.readFile(source, 'utf8'), 'draft');
+  assert.equal(await fs.readFile(path.join(f.workspace, 'part.step'), 'utf8'), 'model-25');
+  assert.deepEqual((await reopened.publications(f.id)).map(p => p.id), [first.id]);
+  await assert.rejects(fs.access(path.join(f.store.projectRoot(f.id), 'history', 'pending.json')), {code: 'ENOENT'});
 });

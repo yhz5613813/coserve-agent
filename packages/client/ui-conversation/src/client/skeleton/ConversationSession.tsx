@@ -83,7 +83,8 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
     if (summary === undefined) break
     chain.unshift({
       id: summary.id,
-      displayTitle: /^<cad-(part|reference)>\{/.test(summary.displayTitle) ? summary.cwd?.split(/[\\/]/).pop() || 'CAD' : summary.displayTitle,
+      displayTitle: /^\s*<cad-(?:part|reference)>\s*\{/.test(summary.displayTitle)
+        ? summary.cwd?.split(/[\\/]/).pop() || 'CAD' : summary.displayTitle,
       subagent: summary.origin === 'subagent',
     })
     if (summary.origin !== 'subagent') break

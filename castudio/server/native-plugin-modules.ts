@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 const requireHere=createRequire(import.meta.url);
 type Scope={resources:string;key:string};
 const modules=new Map<string,{scope:Scope;source:string}>();
-const active=new Map<string,{generation:string;url:string}>();
+const active=new Map<string,{generation:string|undefined;url:string}>();
 const resourceCode=/^[\w-]+\.[cm]?[jt]s$/;
 
 // Node's require(esm) cache ignores the query. Give resources distinct filenames
@@ -40,7 +40,7 @@ function registerPluginHooks() {
 /**
  * @param entry Validated provider entry under a registered reader.
  * @param version Manifest version exposed to the provider.
- * @param generation Identity of the installed entry across directory exchanges.
+ * @param generation Identity of the entry and its declared resources.
  * @returns The module shared by all readers of this installation.
  */
 export async function importProvider(entry:string,version:string,generation:string) {
@@ -60,7 +60,14 @@ export async function importProvider(entry:string,version:string,generation:stri
   const source=url.href;
   url.searchParams.set('version',version);
   url.searchParams.set('generation',scope.key);
-  active.set(source,{generation,url:url.href});
+  const current={generation,url:url.href};
+  active.set(source,current);
   modules.set(url.href,{scope,source});
-  return import(url.href);
+  try {
+    return await import(url.href);
+  } catch (error) {
+    // Node caches failed evaluations by URL. Retain the scope for cleanup on retry.
+    if (active.get(source)===current) active.set(source,{generation:undefined,url:url.href});
+    throw error;
+  }
 }

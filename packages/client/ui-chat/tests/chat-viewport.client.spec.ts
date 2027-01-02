@@ -212,6 +212,22 @@ it('keeps a collapsed header stationary for hidden growth and content inserted b
   expect(header.getBoundingClientRect().top).toBe(40)
 })
 
+it.each([64, 4096])('retains the hit row without collecting all %s anchors while paging', (count) => {
+  const h = fixture()
+  for (let index = 1; index < count; index++) h.row(h.column, `old-${index}`, (index - count) * 60)
+  const hit = h.row(h.column, 'assistant', -10, 'reasoning')
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [hit] })
+  const candidates = vi.spyOn(h.column, 'querySelectorAll')
+
+  h.viewport.beginPreserving()
+  h.prepend(200)
+
+  expect(h.viewport.preserve()?.position).toEqual({
+    anchorKey: hit.dataset.chatAnchorKey, anchorTop: -10, scrollTop: 200,
+  })
+  expect(candidates).not.toHaveBeenCalled()
+})
+
 it('captures a grouped member and preserves its reading position after history grows above it', () => {
   const h = fixture()
   const group = h.group()

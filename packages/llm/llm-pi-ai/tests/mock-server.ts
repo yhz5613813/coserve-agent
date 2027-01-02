@@ -4,6 +4,8 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 
 export interface MockServer {
   url: string
+  /** GET requests for capacity discovery are separate from the scripted inference responses. */
+  listings: { path: string; headers: IncomingMessage['headers'] }[]
   paths: string[]
   requests: unknown[]
   headers: IncomingMessage['headers'][]
@@ -68,7 +70,8 @@ export async function mockServer(script: {
   /** Keep the SSE response open after its scripted events until the client disconnects. */
   holdOpen?: boolean
   headers?: Record<string, string>
-}[]): Promise<MockServer> {
+}[], listing?: (request: IncomingMessage, response: ServerResponse) => void): Promise<MockServer> {
+  const listings: MockServer['listings'] = []
   const paths: string[] = []
   const requests: unknown[] = []
   const headers: IncomingMessage['headers'][] = []
@@ -76,6 +79,12 @@ export async function mockServer(script: {
   const requestReceived = Promise.withResolvers<undefined>()
   const responseClosed = Promise.withResolvers<undefined>()
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    if (request.method === 'GET' && request.url?.split('?')[0]?.endsWith('/models')) {
+      listings.push({ path: request.url, headers: request.headers })
+      if (listing) listing(request, response)
+      else response.writeHead(404).end()
+      return
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     response.on('close', () => {
       clearTimeout(timer)
@@ -125,6 +134,7 @@ export async function mockServer(script: {
   if (address === null || typeof address === 'string') throw new Error('no port')
   return {
     url: `http://127.0.0.1:${address.port}`,
+    listings,
     paths,
     requests,
     headers,

@@ -156,7 +156,7 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
   const plugins = page.locator('[data-plugin-panel]')
   const openDetails = page.getByRole('button', { name: 'View Computer use', exact: true })
   const pane = settings.locator(':scope > [class*="_options"]')
-  await openDetails.evaluate((element) => { element.scrollIntoView({ block: 'center' }) })
+  await openDetails.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
   expect(await pane.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
   await openDetails.click()
   const panel = page.locator('[data-cua-settings]')

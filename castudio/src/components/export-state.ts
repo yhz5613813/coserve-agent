@@ -1,4 +1,4 @@
-import type { Artifact } from '../../shared/types';
+import type { Artifact, BuildRun, Part } from '../../shared/types';
 import type { UploadResult } from '../api';
 import { tr } from '../../shared/i18n';
 
@@ -10,12 +10,49 @@ const stepName = /\.(step|stp)$/i, catiaName = /\.(CATPart|CATProduct)$/i;
 const dirOf = (file: string) => file.slice(0, file.lastIndexOf('/') + 1);
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '');
 
-/** The STEP file the shown model can be exported from: the model itself, or the STEP beside it (builds/<id>, parametric/exports/<rid>, imports/<id>/converted). */
+export type ExportContext = {
+  part?: Pick<Part, 'currentRevision' | 'formats'>;
+  run?: Pick<BuildRun, 'state' | 'baseRevision' | 'publishedRevision'> | null;
+  building?: boolean;
+  updating?: boolean;
+  draft?: boolean;
+  checking?: boolean;
+  unavailable?: boolean;
+};
+
+/** Only files in this publication can be downloaded as a previous version.
+ * @param context Current part and changes that have yet to reach the viewport.
+ * @param asset Selected model.
+ * @param step Matching STEP sibling, if available.
+ * @returns A hold reason and an optional immutable alternative to the live export.
+ */
+export function exportState(context: ExportContext, asset: Artifact | null, step?: Artifact) {
+  const { part, run, building, updating, draft, checking, unavailable } = context;
+  const revision = part?.currentRevision;
+  const published = revision && asset && part.formats?.includes(asset.path) ? revision : undefined;
+  const relevant = run && (run.baseRevision === undefined || run.baseRevision === (revision ?? null));
+  const pending = relevant && !run.publishedRevision ? run.state : undefined;
+  const reason = building || pending === 'running' || pending === 'preparing'
+    ? tr('正在重建，请等待新版本发布', 'Rebuilding. Wait for the new version to publish.')
+    : updating ? tr('正在更新模型，请等待版本同步', 'Updating the model. Wait for the version to sync.')
+    : pending === 'failed' ? tr('重建失败，本次修改未发布', 'Rebuild failed. Changes were not published.')
+    : pending === 'cancelled' || pending === 'interrupted' ? tr('重建已停止，本次修改未发布', 'Rebuild stopped. Changes were not published.')
+    : pending === 'succeeded' ? tr('已构建，本次修改尚未发布', 'Built but not yet published.')
+    : draft ? tr('参数修改尚未发布', 'Parameter changes are unpublished.')
+    : checking ? tr('正在核对构建状态', 'Checking build status.')
+    : unavailable ? tr('无法核对构建状态', 'Build status unavailable.')
+    : undefined;
+  const file = published && asset && !updating && !checking
+    ? step && part?.formats?.includes(step.path) ? step : asset
+    : undefined;
+  return { reason, published, previous: reason && published && file ? { revision: published, file } : undefined };
+}
+
+/** The STEP file the shown model can be exported from: the model itself, or its same-stem STEP sibling (builds/<id>, parametric/exports/<rid>, imports/<id>/converted). */
 export function findStepSource(asset: Artifact | null, files: Artifact[]): Artifact | undefined {
   if (!asset) return undefined;
   if (stepName.test(asset.name)) return asset;
-  const beside = files.filter(f => stepName.test(f.name) && dirOf(f.path) === dirOf(asset.path));
-  return beside.find(f => stemOf(f.name) === stemOf(asset.name)) ?? beside.find(f => f.name.toLowerCase() === 'model.step') ?? (beside.length === 1 ? beside[0] : undefined);
+  return files.find(f => stepName.test(f.name) && dirOf(f.path) === dirOf(asset.path) && stemOf(f.name) === stemOf(asset.name));
 }
 
 /** Built-in exports only. Installed providers supply their own actions. */

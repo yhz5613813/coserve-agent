@@ -1,3 +1,4 @@
+import { declarations } from './design-diff.js';
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -9,6 +10,7 @@ import { History } from './history.js';
 import { DESIGN_ARCHIVE_FILE, DESIGN_INLINE_BYTES, DESIGN_MAX_BYTES, storePublication } from './design-storage.js';
 import { captureFeedback, captureFields, capturedExactSlopes, capturedHeadingIds, capturedPatterns, capturedPrismStock, capturedWorkplanes, currentCapture, manualStockCapture, oversizedStock, sidecarHeadingCapture, stockBoundary, type ObservedPattern } from './design-context.js';
 import { Runtime } from './runtime.js';
+import { withParameterValues } from '../shared/parameters.js';
 import { Parameters, parameterPath } from './parameters.js';
 import { parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 import { parameterCaptions } from '../shared/parameter-label.js';
@@ -154,6 +156,67 @@ async function checkParameterUses(executable: string, file: string, hash: string
     throw new ParameterEditError('PARAMETER_EDIT_SCOPE', tr('参数在特征范围外被使用，或实际引用与特征行不一致', 'Parameter uses extend outside the features or differ from the listed feature lines'));
 }
 
+// The digest pins the input. Match each requested override to the exact old
+// and new literals, and independently check the expressions consuming them.
+async function checkManualDimensions(executable:string, saved:string, candidate:string, names:Set<string>,
+  sidecar:string[], changes:unknown) {
+  if (!names.size && !sidecar.length && changes===undefined) return;
+  const old = sourceParameters(saved), next = sourceParameters(candidate);
+  const unique = (parameters: typeof old) => {
+    const result = new Map<string, typeof old[number] | undefined>();
+    for (const p of parameters) result.set(p.name,result.has(p.name) ? undefined : p);
+    return result;
+  };
+  const before = unique(old), after = unique(next);
+  const overrides = new Set<string>();
+  const invalid = () => new HttpError(409,tr('参数已变化，请核对明确指定的参数名、原值、范围及目标值',
+    'Parameters have changed. Check requested names, original values, bounds and targets.'));
+  if (changes!==undefined) {
+    if (!Array.isArray(changes) || !changes.length || changes.length>old.length) throw invalid();
+    for (const change of changes) {
+      const {name,from,to}=change ?? {};
+      const a=before.get(name), b=after.get(name);
+      if (!a || !b || overrides.has(name) || !Number.isFinite(to) || !Number.isFinite(from)
+        || a.value!==from || b.value!==to || from===to || a.unit!==b.unit ||
+        (a.integer && (!Number.isSafeInteger(from) || !Number.isSafeInteger(to))) ||
+        (a.min!==undefined && to<a.min) || (a.max!==undefined && to>a.max)) throw invalid();
+      overrides.add(name);
+      names.add(name);
+    }
+  }
+  const conflicts = new Set<string>();
+  const lines: [string,number,number][] = [];
+  for (const name of names) {
+    const a=before.get(name), b=after.get(name);
+    if (!a || !b || a.unit!==b.unit || a.integer!==b.integer || (!overrides.has(name) && a.value!==b.value)) conflicts.add(name);
+    else lines.push([name,a.line+1,b.line+1]);
+  }
+  if (!conflicts.size) {
+    const checker = fileURLToPath(new URL('./manual_dimensions.py',import.meta.url));
+    let output='';
+    const result=await runProcess(executable,['-I','-S','-B','-X','utf8',checker],{
+      cwd:path.dirname(checker),timeout:8000,input:JSON.stringify({saved,candidate,names:[...names],sidecar,lines}),
+      output:chunk=>{ output=(output+chunk).slice(0,1024*1024); },
+    });
+    let bad:unknown;
+    if (result.code===0 && !result.timedOut) {
+      try { bad=JSON.parse(output).conflicts; } catch { /* Reject malformed output. */ }
+    }
+    if (!Array.isArray(bad) || !bad.every(name=>typeof name==='string' && (names.has(name)||sidecar.includes(name))))
+      throw new HttpError(422,tr('无法验证手动尺寸的引用，请检查建模环境','Could not verify manual dimension references. Check the modeling runtime.'));
+    for (const name of bad) conflicts.add(name);
+  }
+  if (conflicts.size) {
+    const summary=[...conflicts].slice(0,10).map(name=>{
+      const p=before.get(name);
+      return p ? name+'='+p.value+(p.unit ?? '') : name;
+    }).join(', ');
+    throw new HttpError(409,tr(
+      '保留已调尺寸 '+summary+' 和参数文件读取逻辑。用 cad_part source 重读并保留原有引用。仅在用户明确改尺寸时用 parameterEdit 或声明 parameterChanges。',
+      'Keep adjusted dimensions '+summary+' and the parameter file reader. Read cad_part source and preserve existing uses. Only for requested changes use parameterEdit or declare parameterChanges.'));
+  }
+}
+
 // Ranged text reads can drop the BOM, CRs and terminal newlines. Restore them before hashing the replacement.
 function savedFormat(saved: string, candidate: string) {
   const bom = saved.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -194,9 +257,36 @@ export function checkedPublication(job: CadInspectionJob, build: string, model: 
 const stepGeometry = /=\s*\(?\s*(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP|SHELL_BASED_SURFACE_MODEL|GEOMETRIC_CURVE_SET)\s*\(/i;
 const activeState =(run: BuildRun) => ['preparing', 'running'].includes(run.state);
 const launcher = fileURLToPath(new URL('../resources/parametric/feature_preview.py', import.meta.url));
-type BuildReceipt = { path: string; revision?: string; primarySource?: string; designFeedback?: DesignFeedback };
+type PublishScope = { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string; reviewRows?: string[]; relationPin?: import('./relations.js').RelationPin };
+type ManualPublish = { submittingSlider?: string; recordsFor: (project:string, build:string)=>Promise<CadInspectionJob[]>; changed: (project:string)=>void };
+/** Entry-only evidence. Up to six examples with one-based lines. Absence says nothing about geometric effect. */
+type ParameterFeedback = { unreferencedParameters?: { count: number; examples: { name: string; line: number }[] } };
+type BuildReceipt = ParameterFeedback & { path: string; revision?: string; primarySource?: string; designFeedback?: DesignFeedback };
 /** Staged counts must survive confirmation retries without appearing in status responses. */
-type StoredRun = BuildRun & { archivedDesign?: { manifestHash: string; archiveHash?: string; primaryModel?:string; feedback: Omit<DesignFeedback, 'stage'> } };
+type StoredRun = BuildRun & ParameterFeedback & { archivedDesign?: { manifestHash: string; archiveHash?: string; primaryModel?:string; feedback: Omit<DesignFeedback, 'stage'> } };
+
+function appendBuildLog(run: BuildRun, text: string) {
+  run.log += text;
+  if (run.log.length > 512000) { run.log = run.log.slice(-512000); run.truncated = true; }
+}
+
+/** Check all editable literals in one isolated parse. Optional diagnostics never authorize edits. */
+async function parameterFeedback(run: StoredRun, entry: string, declared: ReturnType<typeof sourceParameters>, signal: AbortSignal) {
+  let output = '';
+  const result = await runProcess(run.executable, ['-I', '-S', '-B', '-X', 'utf8', parameterChecker, entry,
+    run.candidateHash ?? run.sourceHash, '--unreferenced'], {
+    cwd: path.dirname(parameterChecker), signal, timeout: 5000,
+    output: text => { output = (output + text).slice(0, 256000); },
+  });
+  if (result.timedOut || result.code !== 0 || !output.startsWith('[')) return;
+  const lines = new Set<number>(JSON.parse(output));
+  const unused = declared.filter(p => lines.has(p.line + 1));
+  if (!unused.length) return;
+  const examples = unused.slice(0, 6).map(p => ({ name: p.name, line: p.line + 1 }));
+  run.unreferencedParameters = { count: unused.length, examples };
+  const details = examples.map(p => `${p.name}（第 ${p.line} 行）`).join('、');
+  appendBuildLog(run, `\n入口源码中有 ${unused.length} 个可编辑参数未被引用：${details}。请核对驱动关系并测量修改后的几何。\n`);
+}
 type PreviewDesign = {
   design_status?: DesignFeedback['status'];
   design_record?: DesignRecord | null;
@@ -379,17 +469,22 @@ export class Builds {
     await this.store.project(project);
     const dirs = await fs.readdir(this.root(project)).catch(e => { if (e.code === 'ENOENT') return []; throw e; });
     const runs = await Promise.all(dirs.filter(id => /^[a-f0-9-]{36}$/.test(id)).map(async id => {
-      try { return await this.read(project, id); }
+      try { return await this.readInProject(project, id); }
       catch (error) { if (error instanceof HttpError && error.status === 404) return null; throw error; }
     }));
     return runs.filter((run): run is BuildRun => run !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
-  async read(project: string, id: string): Promise<BuildRun> {
+  async read(project: string, id: string, waitMs = 0): Promise<BuildRun & ParameterFeedback> {
+    if (waitMs > 0 && this.active.get(project)?.run.id === id)
+      await this.store.waitForWriter(project, AbortSignal.timeout(Math.min(waitMs, 8000)));
+    await this.store.project(project);
+    return this.readInProject(project, id);
+  }
+  private async readInProject(project: string, id: string) {
     const { archivedDesign: _archive, ...run } = await this.readStored(project, id);
     return run;
   }
   private async readStored(project: string, id: string): Promise<StoredRun> {
-    await this.store.project(project);
     const active = this.active.get(project);
     if (active?.run.id === id) {
       // Expose a terminal state only after its record is durable and its lock is released.
@@ -404,8 +499,42 @@ export class Builds {
       run.state = 'interrupted'; run.error = '服务在构建期间中断；原项目未被构建产物覆盖，请重新构建'; run.finishedAt = new Date().toISOString(); await this.persist(project.id, run);
     }
   }
+  /** Follow restored versions back to their origins. Older installations may
+   * keep immutable snapshots but no run.json. Never mix in abandoned branches. */
+  private async adjustedNames(project:string, source:string, releases:Awaited<ReturnType<History['publications']>>) {
+    const names=new Set<string>(), sidecar=new Set<string>();
+    const byId=new Map(releases.map((r,i)=>[r.id,i]));
+    let newer:Map<string,number>|undefined, newerFile:Map<string,number>|undefined;
+    for (let i=0;i<releases.length;i++) {
+      const item=releases[i];
+      if (item.primarySource!==source || !item.archive.startsWith('builds/')) break;
+      if (item.restoredFrom) {
+        const origin=byId.get(item.restoredFrom);
+        if (origin===undefined || origin<=i) throw new HttpError(409,tr('恢复历史不完整','Incomplete restore history'));
+        i=origin-1;
+        continue;
+      }
+      if (newer || item.protectedParameters===undefined || item.protectedSidecar===undefined) {
+        const snapshot=await this.history.revisionFiles(project,item.id);
+        const values=async (file:string)=>new Map((snapshot.hash(file) ? declarations(file,await snapshot.file(file)) ?? [] : []).map(p=>[p.name,p.value]));
+        const inputs=await values(source), params=await values(parameterPath(source));
+        // The first legacy release can already contain slider edits with no earlier snapshot to compare.
+        for (const edit of item.manualEdits ?? []) {
+          if (!item.protectedParameters && inputs.get(edit.name)===edit.to) names.add(edit.name);
+          if (!item.protectedSidecar && params.get(edit.name)===edit.to) sidecar.add(edit.name);
+        }
+        for (const [name,value] of inputs) if (newer?.has(name) && newer.get(name)!==value) names.add(name);
+        for (const [name,value] of params) if (newerFile?.has(name) && newerFile.get(name)!==value) sidecar.add(name);
+        newer=inputs; newerFile=params;
+      }
+      for (const name of item.protectedParameters ?? []) names.add(name);
+      for (const name of item.protectedSidecar ?? []) sidecar.add(name);
+      if (item.protectedParameters && item.protectedSidecar) break;
+    }
+    return {names,sidecar};
+  }
   /** A failed digest precondition returns 412. Without an explicit engine, reuse the published entry's runtime. */
-  async start(project: string, source: unknown, expectedSource: unknown, expectedParameters?: unknown, engine?: unknown, candidate?: string, target?: { partId?: string; baseRevision?: string | null; parameterEdit?: unknown; expectedSourceHash?: unknown }) {
+  async start(project: string, source: unknown, expectedSource: unknown, expectedParameters?: unknown, engine?: unknown, candidate?: string, target?: { partId?: string; baseRevision?: string | null; parameterEdit?: unknown; expectedSourceHash?: unknown; manualParameters?: unknown; parameterChanges?: unknown; manualRebuild?: boolean }, automatic?:ManualPublish) {
     if (engine !== undefined && engine !== 'cadflow' && engine !== 'gmsh') throw new HttpError(400, tr('构建引擎必须为 cadflow 或 gmsh', 'Build engine must be cadflow or gmsh'));
     const release = this.store.acquire(project, '构建');
     let dispatched = false;
@@ -438,14 +567,19 @@ export class Builds {
       }
       const parameters = creating ? { hash: null, document: null } : await new Parameters(this.store, this.history).read(project, source);
       if ((expectedParameters ?? null) !== parameters.hash) throw new HttpError(409, tr('参数已变化，请重新载入参数后构建', 'Parameters have changed; reload them before building'));
-      const current = (await this.history.publications(project))[0];
+      const releases = await this.history.publications(project), current = releases[0];
       const baseRevision = current?.id ?? null;
       if (target?.baseRevision !== undefined && baseRevision !== target.baseRevision) throw new HttpError(409, tr('当前修订已变化', 'The current revision has changed'));
       if (current && current.primarySource !== source && (candidate !== undefined || expectedHash !== undefined))
         throw new HttpError(409, tr('请修改原主入口 ', 'Edit the original main entry ') + current.primarySource);
       // Restoring a publication keeps its archive but assigns a new request ID.
       const publishedRun = current?.primarySource === source && /^builds\/([a-f0-9-]{36})$/.exec(current.archive)?.[1];
-      const selectedEngine = engine ?? (publishedRun ? (await this.read(project, publishedRun)).engine : undefined) ?? 'cadflow';
+      const prior = publishedRun && (engine === undefined || parameters.document)
+        ? await this.read(project,publishedRun).catch(error=>{
+          if (error instanceof HttpError && error.status===404) return undefined;
+          throw error;
+        }) : undefined;
+      const selectedEngine = engine ?? prior?.engine ?? 'cadflow';
       const runtime = selectedEngine === 'gmsh'
         ? await jsonRead<{executable?: string}>(path.join(this.store.root, 'thermal-runtime.json'), {})
         : await this.runtime.config();
@@ -464,7 +598,7 @@ export class Builds {
         const name = edit.name;
         if (current.sources.some(path => /\.py$/i.test(path) && path !== source))
           throw new ParameterEditError('PARAMETER_EDIT_MULTIPLE_SOURCES', tr('快捷修改仅支持单个 Python 源文件', 'Parameter shortcuts require a single Python source file'));
-        if (parameters.document?.parameters.some(parameter => parameter.name === name))
+        if (parameters.document?.parameters.some(parameter => parameter.name.normalize('NFKC') === name))
           throw new ParameterEditError('PARAMETER_EDIT_SIDECAR', tr('参数文件中有同名参数，请先核对实际驱动来源', 'The parameter file declares the same name. Check which value drives the part'));
         const { nodes, parameterLinks } = await this.history.features(project, current.id);
         const matches = sourceParameters(saved).filter(p => p.name === name);
@@ -504,16 +638,104 @@ export class Builds {
         run.candidateHash = digest(Buffer.from(candidate));
         run.edits = parameterEdits(saved ?? '', candidate);
       }
-      if (parameters.document && parameters.hash) run.parameters = { path: parameters.path, hash: parameters.hash, values: parameters.document.parameters.map(({ name, value, unit }) => ({ name, value, unit })) };
+      const {names:pinned,sidecar} = await this.adjustedNames(project,source,releases);
+      if (target?.parameterChanges!==undefined && (expectedHash===undefined || target.parameterEdit!==undefined || candidate===undefined))
+        throw new HttpError(400,tr('请使用已核对的源码摘要和完整候选提交参数变更','Parameter changes require a digest and complete candidate'));
+      // Saving in the source drawer (or an older parameter editor) can precede
+      // a failed build. Compare with the last committed input even for an AI
+      // candidate, otherwise that candidate can erase newly saved dimensions.
+      const savedEdits: NonNullable<BuildRun['manualEdits']> = [];
+      if (current?.primarySource===source) {
+        const files=await this.history.revisionFiles(project,current.id);
+        if (saved!==null && current.sources.includes(source) && files.hash(source)!==sourceHash) {
+          const previous=(await files.file(source)).toString('utf8');
+          for (const edit of parameterEdits(previous,saved)) {
+            pinned.add(edit.name);
+            if (edit.from!==undefined) savedEdits.push(edit);
+          }
+        }
+        if (parameters.document && files.hash(parameters.path)!==parameters.hash) {
+          const previous=files.hash(parameters.path)
+            ? declarations(parameters.path,await files.file(parameters.path)) : prior?.parameters?.values;
+          const old=new Map(previous?.map(p=>[p.name,p.value]));
+          for (const {name,label,value,unit} of parameters.document.parameters) {
+            const from=old.get(name);
+            if (from===value) continue;
+            sidecar.add(name);
+            if (from!==undefined) savedEdits.push({name,label,from,to:value,unit});
+          }
+        }
+      }
+      if (saved!==null && pinned.size) {
+        const declared = new Set(sourceParameters(saved).map(p=>p.name));
+        for (const name of pinned) if (!declared.has(name)) pinned.delete(name);
+      }
+      for (const name of sidecar) if (!parameters.document?.parameters.some(p=>p.name===name)) sidecar.delete(name);
+      if (saved!==null && candidate!==undefined && target?.parameterEdit===undefined) {
+        const edits=run.edits ?? [];
+        let manual=false;
+        if (expectedHash===undefined && (target===undefined || target.manualRebuild===true)
+          && edits.length && edits.every(e=>e.from!==undefined)) {
+          try { manual=withSourceValues(saved,Object.fromEntries(edits.map(e=>[e.name,e.to])))===candidate; }
+          catch (error) { throw new HttpError(400,(error as Error).message); }
+        }
+        if (manual) {
+          await checkManualDimensions(executable,saved,candidate,new Set(),[],edits);
+          run.manualEdits=edits;
+          for (const edit of edits) pinned.add(edit.name);
+        } else {
+          if (target?.manualRebuild) throw new HttpError(400,tr('手动重建只允许调整参数','Manual rebuild accepts only slider changes'));
+          await checkManualDimensions(executable,saved,candidate,pinned,[...sidecar],target?.parameterChanges);
+        }
+      } else if (target?.parameterEdit!==undefined) {
+        for (const edit of run.edits ?? []) pinned.add(edit.name);
+      }
+      run.protectedParameters=[...pinned];
+      let stagedParameters: Buffer | undefined;
+      if (target?.manualParameters !== undefined) {
+        if (candidate !== undefined || target.parameterEdit !== undefined || expectedHash !== undefined || !parameters.document ||
+            !parameters.hash || !target.partId || target.baseRevision === undefined)
+          throw new HttpError(400,tr('请用当前零件及修订单独提交参数文件调整','Submit parameter changes separately for the current part and revision'));
+        const old = new Map(parameters.document.parameters.map(p => [p.name,p.value]));
+        let adjusted;
+        try { adjusted = withParameterValues(parameters.document,target.manualParameters); }
+        catch (error) { throw new HttpError(422,(error as Error).message); }
+        run.manualEdits = adjusted.parameters.flatMap(({name,label,value,unit}) => {
+          const from = old.get(name);
+          return from === undefined || from === value ? [] : [{name,label,from,to:value,unit}];
+        });
+        if (!run.manualEdits.length) throw new HttpError(409,tr('参数未变化','The parameters have not changed'));
+        stagedParameters = Buffer.from(JSON.stringify(adjusted,null,2));
+        if (stagedParameters.length > 256000) throw new HttpError(413,tr('参数文件过大','Parameter file too large'));
+        run.baseParameterHash = parameters.hash;
+        run.parameters = {path:parameters.path,hash:digest(stagedParameters),values:adjusted.parameters.map(({name,value,unit})=>({name,value,unit}))};
+        for (const edit of run.manualEdits) sidecar.add(edit.name);
+      }
+      run.protectedSidecar=[...sidecar];
+      if (!stagedParameters && parameters.document && parameters.hash) run.parameters = { path: parameters.path, hash: parameters.hash, values: parameters.document.parameters.map(({ name, value, unit }) => ({ name, value, unit })) };
+      if (target?.manualRebuild && (!target.partId || target.baseRevision===undefined ||
+          expectedHash!==undefined || !run.manualEdits?.length || (!stagedParameters && !run.candidateHash)))
+        throw new HttpError(400,tr('手动重建需要已选零件、当前修订及参数变更','A manual rebuild needs the selected part, revision and parameter edits'));
+      if (savedEdits.length) {
+        // Report a saved edit once. For another slider move before the first
+        // publication, keep the original baseline and final value together.
+        const combined=new Map(savedEdits.map(edit=>[edit.name,edit]));
+        for (const edit of run.manualEdits ?? []) {
+          const first=combined.get(edit.name);
+          combined.set(edit.name,first ? {...edit,from:first.from} : edit);
+        }
+        run.manualEdits=[...combined.values()].filter(edit=>edit.from!==edit.to);
+      }
       await this.persist(project, run);
       const controller = new AbortController();
-      const done = outsideRequest(() => Promise.resolve().then(() => this.execute(project, run, controller.signal, candidate, target?.parameterEdit !== undefined))).finally(() => { this.active.delete(project); release(); this.events.emit(project, 'build_changed', { id: run.id }); });
+      const done = outsideRequest(() => Promise.resolve().then(() => this.execute(project, run, controller.signal, candidate, target?.parameterEdit !== undefined, stagedParameters,
+        target?.manualRebuild ? automatic : undefined))).finally(() => { this.active.delete(project); release(); this.events.emit(project, 'build_changed', { id: run.id }); });
       this.active.set(project, { run, controller, done }); dispatched = true;
       void done.catch(error => console.error('构建记录保存失败：', (error as Error).message));
       return structuredClone(run);
     } finally { if (!dispatched) release(); }
   }
-  private async execute(project: string, run: BuildRun, signal: AbortSignal, candidate: string | undefined, parameterEdit: boolean) {
+  private async execute(project: string, run: BuildRun, signal: AbortSignal, candidate: string | undefined, parameterEdit: boolean, stagedParameters?: Buffer, automatic?:ManualPublish) {
     try {
       const before = await this.history.snapshot(project, `构建 ${run.source} 前`); run.revision = before.id;
       const workspace = this.workspace(project, run.id);
@@ -521,7 +743,11 @@ export class Builds {
       if ((originals.get(run.source) ?? '') !== run.sourceHash) throw new Error('源码在构建准备期间发生变化，请重试');
       if (parameterEdit && [...originals.keys()].some(name => name !== run.source && /\.py$/i.test(name) && !/^(builds|parametric)\//.test(name)))
         throw new Error('PARAMETER_EDIT_MULTIPLE_SOURCES: ' + tr('构建快照中还有其他 Python 源码，请核对后提交完整 candidate', 'The build snapshot includes other Python sources. Review them before submitting a complete candidate'));
-      if ((originals.get(parameterPath(run.source)) ?? null) !== (run.parameters?.hash ?? null)) throw new Error('参数在构建准备期间发生变化，请重新载入后重试');
+      if ((originals.get(parameterPath(run.source)) ?? null) !== (run.baseParameterHash ?? run.parameters?.hash ?? null)) throw new Error('参数在构建准备期间发生变化，请重新载入后重试');
+      if (stagedParameters && run.parameters) {
+        await fs.writeFile(await safePath(workspace,run.parameters.path),stagedParameters);
+        originals.set(run.parameters.path,run.parameters.hash);
+      }
       signal.throwIfAborted(); run.state = 'running'; await this.persist(project, run);
       const entry = await safePath(workspace, run.source, !!run.sourceHash);
       if (candidate !== undefined) {
@@ -534,16 +760,16 @@ export class Builds {
       }
       const source = candidate ?? await fs.readFile(entry, 'utf8');
       const trace = run.engine === 'cadflow' && /\b(?:import|from)\s+cadflow\b/.test(source);
+      const controls = sourceParameters(source);
       if (trace) {
-        const declared = sourceParameters(source).map(({ name, value, unit, label, line }) => ({ name, value, unit, label, line }));
+        const declared = controls.map(({ name, value, unit, label, line }) => ({ name, value, unit, label, line }));
         const file = await safePath(workspace, '.cadflow-preview/inputs.json', false);
         await jsonWrite(file, { declared, parameters: run.parameters?.values ?? [] });
       }
       const receipt = path.join(this.root(project,run.id),'capture.json');
-      const result = await runProcess(run.executable, trace ? ['-u', '-B', launcher, '--capture-receipt', receipt, entry] : ['-u', entry], { cwd: workspace, signal, timeout: 10 * 60 * 1000, output: text => {
-        if (!text) return; run.log += text;
-        if (run.log.length > 512000) { run.log = run.log.slice(-512000); run.truncated = true; }
-      } });
+      const result = await runProcess(run.executable, trace ? ['-u', '-B', launcher, '--capture-receipt', receipt, entry] : ['-u', entry], {
+        cwd: workspace, signal, timeout: 10 * 60 * 1000, output: text => appendBuildLog(run, text),
+      });
       run.exitCode = result.code;
       if (signal.aborted) throw new Error('构建已取消');
       if (result.timedOut) throw new Error('构建超过 10 分钟，已终止');
@@ -566,8 +792,18 @@ export class Builds {
           run.artifacts.push({ path: relative, size: stat.size, hash });
         }
       };
-      await scan(workspace, 0); signal.throwIfAborted(); run.state = 'succeeded';
+      await scan(workspace, 0); signal.throwIfAborted();
       if (digest(await fs.readFile(entry)) !== originals.get(run.source)) throw new Error('构建修改了主入口，拒绝发布');
+      if (run.parameters && digest(await fs.readFile(await safePath(workspace,run.parameters.path))) !== run.parameters.hash)
+        throw new Error(tr('构建修改了参数文件，拒绝发布','Build changed the parameter file. Publication refused.'));
+      // Sidecar values can override source declarations independently.
+      if (controls.length && !run.parameters) {
+        await parameterFeedback(run, entry, controls, signal).catch(error => {
+          if (!signal.aborted) console.warn('Cannot check entry parameter references', run.id, (error as Error).message);
+        });
+        signal.throwIfAborted();
+      }
+      run.state = 'succeeded';
       if (trace) run.featurePreview = await previewNames(workspace, run);
       const steps = run.artifacts.filter(a => /\.(step|stp)$/i.test(a.path));
       if (trace && steps.length) {
@@ -605,6 +841,23 @@ export class Builds {
           run.designFeedback = {stage:'build', status:'unavailable'};
         }
       }
+      // An inspector rebuild has no separate review step. Keep the part locked
+      // through publication, including while the webview waits for the next poll.
+      if (automatic) {
+        signal.throwIfAborted();
+        // Geometry has already succeeded. Publish may need a model choice
+        // or overwrite confirmation. The UI resumes the same run via /publish.
+        try {
+          await this.publishLocked(project,run,false,{baseRevision:run.baseRevision},undefined,automatic.recordsFor,automatic.submittingSlider);
+        } catch (error) {
+          if (!(error instanceof HttpError && error.status===409))
+            console.warn('Manual publication needs a receipt check',run.id,(error as NodeJS.ErrnoException).code);
+        }
+        if (run.publishedRevision) {
+          try { automatic.changed(project); }
+          catch { console.warn('Cannot notify clients of manual publication',run.id); }
+        }
+      }
     } catch (error) { run.state = signal.aborted ? 'cancelled' : 'failed'; run.error = (error as Error).message; run.artifacts = []; }
     finally { run.finishedAt = new Date().toISOString(); await this.persist(project, run); }
   }
@@ -623,18 +876,46 @@ export class Builds {
     if (bytes.length < 84 || bytes.readUInt32LE(80) * 50 + 84 !== bytes.length) throw new HttpError(422, tr('预览网格无效', 'Invalid preview mesh'));
     return bytes;
   }
+  /** Read optional display names for the exact STEP just verified by file().
+   * Missing means anonymous, null means the named export could not be resolved. */
+  async componentNames(project: string, id: string, stepPath: string, hash: string, count: number): Promise<string[] | null | undefined> {
+    try {
+      const file = await safePath(this.workspace(project, id), `.cadflow-preview/${hash}.components.json`);
+      const stat = await fs.stat(file);
+      if (!stat.isFile() || stat.size > 512 * 1024) return null;
+      const data = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (data?.source_sha256 !== hash || data.stepPath !== stepPath || data.status === 'unresolved'
+        || !Array.isArray(data.names) || !count || data.names.length !== count
+        || !data.names.every((name: unknown) => typeof name === 'string' && name.length <= 256 && name.trim() && !/[\u0000-\u001f]/.test(name))) return null;
+      return data.names;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+  }
   async file(project: string, id: string, relative: string) {
-    const run = await this.read(project, id), artifact = run.artifacts.find(a => a.path === relative);
+    return this.artifactFile(project,await this.read(project,id),relative);
+  }
+  private async artifactFile(project:string, run:BuildRun, relative:string) {
+    const id=run.id, artifact = run.artifacts.find(a => a.path === relative);
     if (run.state !== 'succeeded' || !artifact) throw new HttpError(404, tr('没有可下载的成功产物', 'No successful artifact to download'));
     const file = await safePath(this.workspace(project, id), relative), stat = await fs.stat(file);
     if (!stat.isFile() || stat.size !== artifact.size || stat.size > 128 * 1024 * 1024) throw new HttpError(409, tr('构建产物已变化', 'The build artifact has changed'));
     const bytes = await fs.readFile(file); if (digest(bytes) !== artifact.hash) throw new HttpError(409, tr('构建产物已变化', 'The build artifact has changed')); return bytes;
   }
-  async publish(project: string, id: string, archiveOnly = false, scope?: { partId?: string; baseRevision?: string | null; primaryModel?: string; confirmFiles?: string; relationPin?: import('./relations.js').RelationPin }, inspection?: CadInspectionJob, recordsFor?: (project: string) => Promise<CadInspectionJob[]>) {
+  async publish(project: string, id: string, archiveOnly = false, scope?: PublishScope, inspection?: CadInspectionJob, recordsFor?: ManualPublish['recordsFor']) {
     const release = this.store.acquire(project);
+    try {
+      await this.history.recover(project);
+      await this.store.project(project);
+      return await this.publishLocked(project,await this.readStored(project,id),archiveOnly,scope,inspection,recordsFor);
+    } finally { release(); }
+  }
+  private async publishLocked(project:string,run:StoredRun,archiveOnly:boolean,scope?:PublishScope,inspection?:CadInspectionJob,recordsFor?:ManualPublish['recordsFor'],submittingSlider?:string) {
+    const id=run.id;
     let staging: string | undefined;
     try {
-      await this.history.recover(project); const run = await this.readStored(project, id);
       if (scope?.partId !== undefined && scope.partId !== (await this.store.project(project)).partId) throw new HttpError(409, tr('零件已更换', 'The part has changed'));
       if (scope?.baseRevision !== undefined && scope.baseRevision !== run.baseRevision) throw new HttpError(409, tr('构建基线与修改目标不符', 'The build baseline does not match the edit target'));
       if (run.state !== 'succeeded' || !run.artifacts.length) throw new HttpError(409, tr('构建没有可保存的成功产物', 'The build has no successful artifacts to save'));
@@ -644,16 +925,17 @@ export class Builds {
       const model = steps.length === 1 ? steps[0] : scope?.primaryModel;
       const modelHash = run.artifacts.find(a => a.path === model)?.hash;
       if (!archiveOnly && model && modelHash && recordsFor && !run.publishedRevision)
-        requireResolvedChecks(await recordsFor(project), id, model, modelHash);
+        requireResolvedChecks(await recordsFor(project, id), id, model, modelHash);
       const checked = inspection && checkedPublication(inspection, id, model, modelHash);
       const prefix = `builds/${id}`, target = await safePath(this.store.workspace(project), prefix, false);
       if (run.artifacts.some(a => a.path === 'studio-build-manifest.json')) throw new HttpError(409, tr('构建产物使用了保留的 studio-build-manifest.json 文件名', 'A build artifact uses the reserved file name studio-build-manifest.json'));
       if (run.artifacts.some(a => a.path.split('/')[0].toLowerCase() === DESIGN_ARCHIVE_FILE))
         throw new HttpError(409, tr('构建产物使用了保留文件名 ' + DESIGN_ARCHIVE_FILE, 'A build artifact uses the reserved file name ' + DESIGN_ARCHIVE_FILE));
-      const snapshotOnly = archiveOnly || (!run.candidateHash && !run.artifacts.some(a => /\.(step|stp|fcstd|scadpkg|stl|glb|obj)$/i.test(a.path)));
+      const snapshotOnly = archiveOnly || (!run.candidateHash && !run.baseParameterHash && !run.artifacts.some(a => /\.(step|stp|fcstd|scadpkg|stl|glb|obj)$/i.test(a.path)));
       const feedbackEligible = !snapshotOnly && run.engine === 'cadflow' && steps.length === 1;
       const receipt = (): BuildReceipt => snapshotOnly ? { path: prefix } : {
         path: prefix, revision: run.publishedRevision, primarySource: run.source,
+        ...(run.unreferencedParameters && {unreferencedParameters: run.unreferencedParameters}),
         ...(run.archivedDesign && (feedbackEligible || run.archivedDesign.feedback.capture) &&
           {designFeedback: {stage:'published' as const, ...run.archivedDesign.feedback}}),
       };
@@ -687,13 +969,21 @@ export class Builds {
           if (digest(bytes) !== run.candidateHash || !outputs.size) throw new HttpError(409, tr('候选源码已变化或缺少模型', 'The candidate source has changed or has no model'));
           edits.set(run.source, bytes);
         }
+        if (run.baseParameterHash) {
+          if (!run.parameters || run.parameters.path !== parameterPath(run.source) || !outputs.size)
+            throw new HttpError(409,tr('参数重建缺少参数文件或模型','Parameter rebuild is missing its file or model'));
+          const bytes = await fs.readFile(await safePath(this.workspace(project,id),run.parameters.path));
+          if (digest(bytes) !== run.parameters.hash)
+            throw new HttpError(409,tr('构建副本中的参数已变化，请重新构建','Staged parameters changed. Rebuild first.'));
+          edits.set(run.parameters.path,bytes);
+        }
         const sources = await this.history.sourcePaths(project, run.revision!, parameterPath(run.source));
         if (!run.sourceHash) sources.push(run.source);
-        const publication = await this.history.publish(project, { requestId: id, primarySource: run.source, sources, archive: prefix, inspection: checked }, outputs, run.baseRevision ?? null, edits, async () => {
+        const publication = await this.history.publish(project, { requestId: id, primarySource: run.source, sources, archive: prefix, reviewRows: scope?.reviewRows, inspection: checked, manualEdits: run.manualEdits, protectedParameters: run.protectedParameters, protectedSidecar: run.protectedSidecar }, outputs, run.baseRevision ?? null, edits, async () => {
           const { changes } = await this.history.compare(project, run.revision!);
           if (changes.some(c => sources.includes(c.path) || c.path === parameterPath(run.source) || (/\.py$/i.test(c.path) && !/^(builds|parametric)\//.test(c.path))))
             throw new HttpError(409, tr('构建后源码或参数已变化，请重新构建', 'The source or parameters changed after the build; rebuild'));
-        }, scope?.confirmFiles, scope?.relationPin);
+        }, scope?.confirmFiles, scope?.relationPin, undefined, submittingSlider);
         run.publishedRevision = publication.id;
         // History.publish verifies the STEP but returns no archive hashes. Confirmation
         // retries can freeze a user-edited manifest or archive. Check both against the revision index.
@@ -726,7 +1016,7 @@ export class Builds {
       try { await fs.access(target); throw new HttpError(409, tr('目标目录已存在，保留已有成果', 'The target folder already exists; existing results are kept')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
       staging = await fs.mkdtemp(path.join(this.root(project,id),'publish-'));
       for (const artifact of run.artifacts) {
-        const bytes = await this.file(project, id, artifact.path), file = await safePath(staging, artifact.path, false);
+        const bytes = await this.artifactFile(project, run, artifact.path), file = await safePath(staging, artifact.path, false);
         await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, bytes);
       }
       const preview: PreviewDesign = modelHash && /^[a-f0-9]{64}$/.test(modelHash)
@@ -795,7 +1085,6 @@ export class Builds {
       run.published = prefix; await this.persist(project, run);
       return await finalize();
     } finally {
-      release();
       if (staging) await fs.rm(staging,{recursive:true,force:true});
     }
   }

@@ -472,6 +472,15 @@ function argumentsValid(op: string, p: Record<string, unknown>, count: number, e
   const points = (v: unknown) => Array.isArray(v) && v.length >= 2 && v.every(vector);
   const graphOp = /^(make_|fit_point_grid_|sew_faces_|fill_holes_|free_boundaries_|apply_tag_|add_|constrain_)/.test(op);
   if (graphOp !== (engine === 'GraphSession')) return false;
+  if (op === 'compound') {
+    const names = p.component_names;
+    if (names === undefined) return count > 0 && !Object.keys(p).length;
+    if (!count || !Array.isArray(names) || names.length !== count || !names.every(text)
+      || !fields(p, ['component_names', 'component_materials', 'component_finishes'])) return false;
+    const instances = new Set(names);
+    return instances.size === count && [p.component_materials, p.component_finishes].every(info =>
+      info === undefined || plain(info) && Object.entries(info).every(([name, value]) => instances.has(name) && text(value)));
+  }
   if (op !== 'make_bspline_surface_rface' && (p.uv_outer !== undefined || p.uv_holes !== undefined)) return false;
   if (op === 'make_fillet_rsolid' || op === 'make_chamfer_rsolid') return count >= 2;
   if (p.selected_edges !== undefined && ((op !== 'fillet' && op !== 'chamfer') || !selectedEdgesValid(p))) return false;

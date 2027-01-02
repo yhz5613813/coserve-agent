@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-/** Test driver that serves a fake CAStudio workbench and sends four turns through one Headless Loader composition. */
+/** Exercise a viewport and a bound CATIA export through one Headless Loader composition. */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
+import { join, resolve } from 'node:path'
 import { runFixtureTurn } from '@deepseek-ai/dsh-loader-smoke'
 import { bootProductionProfile } from '../../../../test-support/loader-smoke/tests/fixtures/production-profile.ts'
 
@@ -131,6 +130,51 @@ const server = createServer((req, res) => {
     json(200, viewports())
     return
   }
+  if (url.pathname === '/api/projects/fixture-project/target') {
+    json(200, { id: 'fixture-project--plate', partId: 'plate', slug: 'plate', name: 'Plate', revision: 'r1',
+      primarySource: 'plate.py', dirty: false, relationVersion: 0 })
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/projects/fixture-project/catia-tools') {
+    let data = ''
+    req.on('data', chunk => { data += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(data)
+      if (!body.sessionId || body.stepPath || body.chatTarget) return json(400, { error: 'Wrong session' })
+      if (body.action === 'create') return json(200, { windowId: 'window-1' })
+      if (body.action === 'pad' && body.windowId === 'window-1' && body.shape === 'circle' && body.radius === 5 && body.depth === 10)
+        return json(200, { windowId: 'window-1', featureId: 1, depth: 10 })
+      if (body.windowId !== 'window-1') return json(409, { error: 'Wrong window' })
+      if (body.action === 'hole' && body.x === 0 && body.y === 0 && body.z === 10 && body.diameter === 2 && !('depth' in body))
+        return json(200, { windowId: body.windowId, featureId: 2 })
+      if (body.action === 'inspect') return json(200, { windowId: body.windowId, features: [{ featureId: 2, diameter: 2 }] })
+      if (body.action === 'adjust' && body.featureId === 2 && body.expectedDiameter === 2 && body.diameter === 3)
+        return json(200, { windowId: body.windowId, featureId: 2, diameter: 3 })
+      if (body.action === 'shaft' && body.angle === 360 && JSON.stringify(body.profile) === '[[0,4],[2,4],[2,6,1,7],[0,6]]')
+        return json(200, { windowId: body.windowId, featureId: 3, angle: 360 })
+      if (body.action === 'view' && body.view === 'isometric') return json(200, { windowId: body.windowId, view: body.view })
+      if (body.action === 'save' && body.name === 'Hub') return json(200, { windowId: body.windowId, path: 'parts/Hub.CATPart' })
+      json(409, { error: 'Wrong window or geometry' })
+    })
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/projects/fixture-project--plate/native-export/catia-actions') {
+    json(200, { offers: [{ provider: 'coserve-catia', id: 'history', label: 'History', source: true,
+      format: 'CATPart', token: 'selection-token' }], warnings: [] })
+    return
+  }
+  if (req.method === 'POST' && url.pathname === '/api/projects/fixture-project--plate/native-export') {
+    let data = ''
+    req.on('data', chunk => { data += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(data)
+      if (body.token !== 'selection-token' || body.provider !== 'coserve-catia' || body.action !== 'history' ||
+        body.path !== 'plate.step' || body.chatTarget?.partId !== 'plate' || body.chatTarget.baseRevision !== 'r1')
+        return json(409, { error: 'Wrong selection' })
+      json(201, { path: 'exports/CATPart/100/plate.CATPart', method: 'history' })
+    })
+    return
+  }
   if (req.method === 'GET' && url.pathname === '/api/projects/fixture-project/viewport/state') {
     json(200, { connected: true, ageMs: 50, state: structuredClone(state) })
     return
@@ -155,13 +199,16 @@ process.env['COSERVE_CASTUDIO_URL'] = `http://127.0.0.1:${(server.address() as A
 const ctx = await bootProductionProfile({
   binName: 'tool-castudio-e2e',
   profile: 'headless',
-  overlayPaths: [resolveConfigPath(configPath, undefined)],
+  overlayPaths: [resolve(configPath)],
 })
 try {
   await runFixtureTurn(ctx, { task: 'inspect the workbench' })
   await runFixtureTurn(ctx, { task: 'frame the top view' })
   await runFixtureTurn(ctx, { task: 'select the bolt by name' })
   await runFixtureTurn(ctx, { task: 'capture the viewport' })
+  PROJECTS[0]!.workspacePath = process.cwd()
+  await runFixtureTurn(ctx, { task: 'Silently export a CATPart from the published plate using history.' })
+  await runFixtureTurn(ctx, { task: 'Create a visible CATIA hub with a circular pad of radius 5 and depth 10. Drill a through hole of diameter 2, adjust it to 3, revolve a rounded rim, show isometric and save a new copy named Hub.' })
 } finally {
   await ctx.fiber.dispose()
   await new Promise<void>(resolve => server.close(() => { resolve() }))

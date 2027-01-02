@@ -10,6 +10,7 @@ import type { Context, Events } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { RetryId } from './brand.ts'
@@ -21,14 +22,28 @@ export { RetryId } from './brand.ts'
 export const name = 'llm-retry'
 export const inject = ['agents', 'sessionProjections']
 
-/** This policy executor has no config; providers own `retryPolicy`. */
-export type Config = Readonly<Record<string, never>>
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Continuation of a completed, length-limited request. @persistenceAttribution */
+    'llm-retry': { kind: 'llm-retry' } & ContextFormed
+  }
+}
+
+/** Provider retryPolicy governs failures separately from partial replies. */
+export interface Config {
+  /** Automatic follow-up steps after a cutoff in one turn. Zero disables the fallback. */
+  maxOutputContinuations?: number
+}
 
 /** Runtime schema for {@link Config}. */
-export const Config = z.object({}) as unknown as z<Config>
+export const Config: z<Config> = z.object({ maxOutputContinuations: z.number().step(1).min(0) })
 
 function validateConfig(config: Config): void {
-  const [key] = Object.keys(config)
+  if (config.maxOutputContinuations !== undefined
+    && (!Number.isSafeInteger(config.maxOutputContinuations) || config.maxOutputContinuations < 0)) {
+    throw new Error('llm-retry: maxOutputContinuations must be a non-negative safe integer')
+  }
+  const key = Object.keys(config).find(key => key !== 'maxOutputContinuations')
   if (key === undefined) return
   if (key === 'retryPolicy') {
     throw new Error('llm-retry: retryPolicy belongs under each provider configuration')
@@ -73,11 +88,12 @@ function retryPolicyKey(policy: ResolvedRetryPolicy): string {
       policy.initialDelayMs,
       policy.maxDelayMs,
       policy.jitterRatio,
+      ...policy.maxTimeoutRetries === undefined ? [] : [policy.maxTimeoutRetries],
     ])
 }
 
-function retryStateKey(provider: string, policyKey: string): string {
-  return JSON.stringify([provider, policyKey])
+function retryStateKey(provider: string, policyKey: string, code?: 'TIMEOUT'): string {
+  return JSON.stringify(code === undefined ? [provider, policyKey] : [provider, policyKey, code])
 }
 
 function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<boolean> {
@@ -113,7 +129,7 @@ const llmRetryStateSchema: zod.ZodType<LlmRetryState> = zod.record(zod.string(),
  * Recovery admitted during activation awaits projection registration. A
  * registration failure propagates; cancellation or disposal suppresses retries.
  * @param ctx - plugin context that owns the listener and active waits.
- * @param config - empty executor config; provider registrations own policy.
+ * @param config - per-turn output continuation limit. Providers own failed-request policy.
  * @param internals - non-serializable deterministic hooks for tests.
  * @returns when recovery listeners and their projection are ready.
  */
@@ -121,7 +137,7 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
   validateConfig(config)
   const projectionReady = ctx.sessionProjections.register({
     key: 'llmRetry',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: llmRetryStateSchema,
     init: () => ({}),
     apply: (state, event) => {
@@ -130,12 +146,35 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
       const key = retryStateKey(event.data.provider, event.data.policyKey)
       const entry = state[key]
       if (entry?.retry === event.data.retry && entry.retryId === event.data.retryId) return state
-      return { ...state, [key]: { retry: event.data.retry, retryId: event.data.retryId } }
+      const { retry, retryId, provider, policyKey, failure } = event.data
+      const updated = { ...state, [key]: { retry, retryId } }
+      if (failure.code === 'TIMEOUT') {
+        const timeoutKey = retryStateKey(provider, policyKey, 'TIMEOUT')
+        updated[timeoutKey] = { retry: (state[timeoutKey]?.retry ?? 0) + 1, retryId }
+      }
+      return updated
     },
   })
   const random = internals.random ?? Math.random
   const lifetime = new AbortController()
   const active = new Set<Promise<RequestErrorAction>>()
+  const limit = config.maxOutputContinuations ?? 5
+
+  // A fresh step rechecks the selected model, prompt budget and permissions.
+  // Replaying the previous request would lose text and repeat completed work.
+  ctx.on('agent/output-limit', ({ agent, resumed, signal }) => {
+    if (resumed >= limit || signal.aborted || lifetime.signal.aborted
+      || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return
+    const text = [
+      '上一步输出达到单次上限。沿用用户的语言和最新要求，从已保留内容的断点直接接着完成，省略计划和推理。没有正文时先给出结论。',
+      '本次续写没有新增授权。先核对已有工具结果，不重复执行已完成的操作。结果不确定时先查询状态。',
+      '被截断步骤中的工具调用均未执行。需要时重新发起一次完整、最小的调用，不拼接残缺参数。',
+      resumed + 1 === limit ? '这是本轮最后一次自动续写。用简短文字给出已验证的结果和未完成项，不宣称未完成的工作已经成功。'
+        : resumed > 0 ? '只补充剩余必要内容。长文件分成小段修改，优先局部编辑。' : '',
+    ].filter(Boolean).join(' ')
+    return createUserMessage({ content: [{ type: 'text', text }],
+      source: { kind: 'llm-retry', form: 'notice', summary: '自动接续上一段回复' } })
+  })
 
   function track(operation: Promise<RequestErrorAction>): Promise<RequestErrorAction> {
     const tracked = operation.finally(() => active.delete(tracked))
@@ -217,7 +256,11 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
     const retryState = llmRetryProjectionHandle.stateOf(agent.session)
     const previous = retryState[retryStateKey(provider, policyKey)]
     const previousRetry = previous?.retry ?? 0
-    if (policy.mode === 'normal' && previousRetry >= policy.maxRetries) return next()
+    if (policy.mode === 'normal') {
+      if (previousRetry >= policy.maxRetries) return next()
+      if (failure.code === 'TIMEOUT' && policy.maxTimeoutRetries !== undefined
+        && (retryState[retryStateKey(provider, policyKey, 'TIMEOUT')]?.retry ?? 0) >= policy.maxTimeoutRetries) return next()
+    }
     const retry = previousRetry + 1
     const retryId = previous?.retryId ?? RetryId(randomUUID())
     let delayMs: number

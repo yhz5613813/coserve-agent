@@ -408,9 +408,38 @@ def compare_model(steps, body, topologies, deadline):
     return report
 
 
+def compound_preview(body, parts, owner, model, folder):
+    """Show cumulative placed members in the order supplied to the exported group."""
+    limit = 32 * 1024 * 1024
+    final = folder / "complete.stl"
+    body.export_stl(str(final))
+    size = final.stat().st_size
+    if size > limit:
+        return
+    total = len(parts)
+    count = min(total, 16, max(2, int(limit * 1.7 / max(size, 1))))
+    names = []
+    for i in range(1, count):
+        end = round(i * total / count)
+        partial = owner.compound(parts[:end])
+        if not partial.topology.get("faces"):
+            continue
+        target = folder / f"{len(names)}.stl"
+        partial.export_stl(str(target))
+        size += target.stat().st_size
+        if size > limit:
+            target.unlink()
+            break
+        names.append(f"组合进度 · {end} / {total}")
+    final.replace(folder / f"{len(names)}.stl")
+    names.append(f"组合完成 · {total} / {total}")
+    (folder / "index.json").write_text(json.dumps(dict(model=model, names=names), ensure_ascii=False), encoding="utf-8")
+
+
 def capture(body, path, caller):
     import cadflow as cad
-    model = canonical(path).relative_to(workspace).as_posix()
+    final_path = canonical(path)
+    model = final_path.relative_to(workspace).as_posix()
     observed.pop(model, None)
     folder = workspace / ".cadflow-preview"
     folder.mkdir(exist_ok=True)
@@ -454,12 +483,25 @@ def capture(body, path, caller):
             print(f"Design record unavailable: {error}", file=sys.stderr)
     key = None
     if record:
-        key = hashlib.sha256(canonical(path).read_bytes()).hexdigest()
+        key = hashlib.sha256(final_path.read_bytes()).hexdigest()
         record["source_sha256"] = key
         payload = capture_payload(record, allow_nan=False)
         (folder/(key+'.json')).write_bytes(payload)
         if "design_capture" in record:
             observed[model] = hashlib.sha256(payload).hexdigest()
+    if getattr(body, "components", None):
+        # Coloring can rewrite the STEP after the SDK matched its temporary file.
+        key = key or hashlib.sha256(final_path.read_bytes()).hexdigest()
+        components = dict(source_sha256=key, stepPath=model)
+        try:
+            components["names"] = body.step_component_names(str(final_path))
+        except (AttributeError, OSError, RuntimeError, ValueError) as error:
+            components["status"] = "unresolved"
+            print(f"Optional STEP component names unavailable: {error}", file=sys.stderr)
+        try:
+            (folder / f"{key}.components.json").write_text(json.dumps(components), encoding="utf8")
+        except OSError as error:
+            print(f"Optional STEP component file unavailable: {error}", file=sys.stderr)
     if type(body) is Solid:
         try:
             prefix = graph_prefix(body, body._get_runtime("graph.node"))
@@ -468,6 +510,13 @@ def capture(body, path, caller):
         except Exception as error:
             print(f"Optional graph observations unavailable: {error}", file=sys.stderr)
         return
+    # A compound has no primary operand. Its finished members are distinct
+    # from compound cutting tools, which must never appear as assembled parts.
+    if id(body) in recipes:
+        op, args, _ = recipes[id(body)]
+        if op == "compound" and len(args["shapes"]) > 1:
+            compound_preview(body, args["shapes"], nodes[id(body)][4], model, folder)
+            return
     chain = []
     while id(body) in nodes:
         shape, parent, name, section, owner = nodes[id(body)]
@@ -647,7 +696,7 @@ def trace(frame, event, result):
         # Follow the primary body. A tool contributes its feature name, never a standalone frame.
         parent = args.get("body", args.get("left", args.get("shape")))
         keys = ('width','height','depth','radius','body','tool','shape','left','right','x','y','z',
-                'profiles','profile','path','solid','center','normal','points','closed','periodic')
+                'profiles','profile','path','solid','center','normal','points','closed','periodic','shapes')
         if result is parent or result is args.get("tool", args.get("right")):
             return
         tool = args.get("tool", args.get("right"))

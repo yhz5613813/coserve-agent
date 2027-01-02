@@ -39,6 +39,18 @@ test('an assembly exports its own STEP and visible meshes, even beside a lone ST
   assert.deepEqual([o.glb.enabled, o.stl.enabled, o.obj.enabled], [true, true, true]);
 });
 
+test('housing.stl cannot borrow bracket.step or a generic model.step', () => {
+  const asset = file('builds/a/housing.stl');
+  for (const name of ['bracket.step', 'model.step']) {
+    const result = exportOptions({ asset, files: [asset, file('builds/a/' + name)], visibleMeshes: 1 });
+    assert.equal(result.step, undefined);
+    assert.equal(by(result).step.enabled, false);
+    assert.equal(by(result).stl.enabled, true);
+  }
+  const sibling = file('builds/a/housing.STP');
+  assert.equal(findStepSource(asset, [file('builds/a/bracket.step'), sibling]), sibling);
+});
+
 test('STEP siblings of published models are found next to them', () => {
   const cases: [string, string[]][] = [
     ['builds/ab/part.glb', ['builds/ab/part.step']],
@@ -47,7 +59,7 @@ test('STEP siblings of published models are found next to them', () => {
   ];
   for (const [model, siblings] of cases) assert.equal(findStepSource(file(model), siblings.map(p => file(p)))?.path, siblings[0], model);
   assert.equal(findStepSource(file('a.glb'), [file('x.step'), file('y.step')]), undefined);
-  assert.equal(findStepSource(file('a.glb'), [file('model.step'), file('y.step')])?.path, 'model.step');
+  assert.equal(findStepSource(file('a.glb'), [file('model.step'), file('y.step')]), undefined);
   assert.equal(findStepSource(file('a.glb'), [file('other/a.step')]), undefined);
   assert.equal(findStepSource(null, [file('a.step')]), undefined);
 });
@@ -81,4 +93,31 @@ test('uploadNotice and uploadOpenPath cover plain uploads and every conversion s
   assert.equal(uploadOpenPath({ ...base, conversion: { state: 'done', message: '', step: 'imports/u1/converted/model.step', glb: 'imports/u1/converted/model.glb' } }), 'imports/u1/converted/model.step');
   assert.equal(uploadOpenPath({ ...base, conversion: { state: 'failed', message: 'x' } }), base.path);
   assert.equal(uploadOpenPath({ path: 'imports/u1/a.stl', name: 'a.stl' }), 'imports/u1/a.stl');
+});
+
+test('STEP export checks the displayed asset and sibling before and after reading', async t => {
+  const {api} = await import('../src/api.js');
+  const asset = file('housing.stl'), step = file('housing.step');
+  const assembly = {...file('assembly.json'), assemblyFingerprint:'A+B'};
+  let listing: Artifact[] = [], after: Artifact[] = [];
+  const reads: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/files')) return Response.json(listing);
+    reads.push(url);
+    listing = after;
+    if (url.includes('assemblyFingerprint=')) return Response.json({error:'Assembly components changed'}, {status:409});
+    return new Response('captured');
+  });
+  listing = [asset, {...step, modified:2}];
+  await assert.rejects(api.exportStep('id', asset, step), /模型已更改|model changed/);
+  assert.equal(reads.length, 0);
+  listing = [asset, step];
+  after = [{...asset, size:11}, step];
+  await assert.rejects(api.exportStep('id', asset, step), /模型已更改|model changed/);
+  assert.equal(reads.length, 1);
+  listing = after = [asset, step];
+  assert.equal(await (await api.exportStep('id', asset, step)).text(), 'captured');
+  assert.equal(reads.at(-1), 'api/projects/id/export-step?path=housing.step');
+  await assert.rejects(api.exportStep('id', assembly), /Assembly components changed/);
+  assert.match(reads.at(-1)!, /path=assembly.json&assemblyFingerprint=A%2BB/);
 });

@@ -1,23 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
+import type { ParameterEdits } from '../parameter-review';
 import { withParameterValues, type ParameterState } from '../../shared/parameters';
 import { api } from '../api';
 import { tr } from '../../shared/i18n';
 export function ParameterEditor({ projectId, source, disabled, run, changed, editState, confirmDiscard }: {
   projectId: string; source: string; disabled: boolean;
   run: (hash: string | null) => Promise<void>; changed: () => Promise<void>;
-  editState: (state: { dirty: boolean; working: boolean }) => void;
+  editState: (state: ParameterEdits) => void;
   confirmDiscard: (dirty: boolean, text: string, proceed: () => void) => void;
 }) {
   const [state, setState] = useState<ParameterState | null>(null), [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [working, setWorking] = useState(false);
-  const dirty = !!state?.document?.parameters.some(p => draft[p.name] !== String(p.value));
+  const changes = state?.document?.parameters.filter(p => !draft[p.name]?.trim() || Number(draft[p.name]) !== p.value) ?? [];
+  const dirty = changes.length > 0;
   const accept = (value: ParameterState) => { setState(value); setDraft(Object.fromEntries(value.document?.parameters.map(p => [p.name, String(p.value)]) || [])); };
   useEffect(() => {
     let live = true;
     void api.parameters(projectId, source).then(value => { if (live) accept(value); }).catch(e => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [projectId, source]);
-  useEffect(() => { editState({ dirty, working }); return () => editState({ dirty: false, working: false }); }, [dirty, working, editState]);
+  useLayoutEffect(() => () => editState({ dirty: false, working: false }), [editState]);
   useEffect(() => {
     const leave = (event: BeforeUnloadEvent) => { if (dirty || working) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', leave); return () => window.removeEventListener('beforeunload', leave);
@@ -34,14 +37,22 @@ export function ParameterEditor({ projectId, source, disabled, run, changed, edi
     try { accept(await api.parameters(projectId, source)); } catch (e) { setError((e as Error).message); } finally { setWorking(false); }
   });
   const save = async (build: boolean) => {
-    if (!state || validation) return;
+    if (!state || validation || disabled || working || (dirty && !state.hash)) return false;
     setWorking(true); setError(''); setNotice('');
     try {
       let saved = state;
-      if (dirty && state.hash) { saved = await api.saveParameters(projectId, source, state.hash, values); accept(saved); setNotice(tr('参数已保存，修改前后版本已保留。', 'Parameters saved; the versions before and after the change are kept.')); await changed(); }
+      if (dirty && state.hash) { saved = await api.saveParameters(projectId, source, state.hash, values); flushSync(() => accept(saved)); setNotice(tr('参数已保存，修改前后版本已保留。', 'Parameters saved; the versions before and after the change are kept.')); await changed(); }
       if (build) await run(saved.hash);
-    } catch (e) { setError((e as Error).message); } finally { setWorking(false); }
+      return true;
+    } catch (e) { setError((e as Error).message); return false; }
+    finally { flushSync(() => setWorking(false)); }
   };
+  useLayoutEffect(() => {
+    editState({dirty, working, review: dirty && !disabled && !working && !validation && state?.hash ? {
+      snapshot: draft, apply: () => save(false),
+      details: changes.map(p => p.label + '  ' + p.value + ' → ' + draft[p.name] + (p.unit === 'unitless' ? '' : ' ' + p.unit)).join('\n'),
+    } : undefined});
+  });
   return <div className="parameter-editor">
     {state?.document ? <>
       <h4>{state.document.title}</h4><div className="parameter-grid">{state.document.parameters.map(p => <label key={p.name}>{p.label}<span className="parameter-input"><input aria-label={tr(`参数 ${p.label}`, `Parameter ${p.label}`)} type="number" value={draft[p.name] ?? ''} min={p.min} max={p.max} step={p.step ?? 'any'} disabled={disabled || working} onChange={e => { setDraft(old => ({ ...old, [p.name]: e.target.value })); setNotice(''); }}/><span>{p.unit === 'unitless' ? tr('无量纲', 'unitless') : p.unit}</span></span><small>{p.min}–{p.max}{p.type === 'integer' ? tr(' · 整数', ' · integer') : ''}</small></label>)}</div>

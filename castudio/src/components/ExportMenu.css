@@ -1,6 +1,10 @@
 /* Content of the export popover; the surface itself is the shared .ui-popover. */
 .tool-button.export-trigger{width:auto;white-space:nowrap}
 .export-body{padding:6px;white-space:normal;overflow-wrap:anywhere;container-type:inline-size}
+.export-hold{display:grid;gap:10px}
+.export-hold summary{cursor:pointer;font-size:13px}
+.export-hold small{margin:6px 0}
+.export-hold a{font-size:13px;color:inherit;text-decoration:underline}
 .export-body form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0}
 .export-options{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .export-options:empty{display:none}

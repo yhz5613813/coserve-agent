@@ -1,12 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { caStudioFetch } from '@deepseek-ai/dsh-castudio-context'
+import { caStudioFetch, cadScopes } from '@deepseek-ai/dsh-castudio-context'
 import type { ImageBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { expect, it, vi } from 'vitest'
 import { candidateViews, detailCamera } from '../src/candidate-views.ts'
 import { referenceImage } from '../src/reference-image.ts'
 
-vi.mock('@deepseek-ai/dsh-castudio-context', () => ({ caStudioFetch: vi.fn() }))
+vi.mock('@deepseek-ai/dsh-castudio-context', () => ({ caStudioFetch: vi.fn(), cadScopes: new WeakMap() }))
 
 const photo: ImageBlock['attachment'] = {
   attachmentId: 'sha256:photo' as ImageBlock['attachment']['attachmentId'],
@@ -28,7 +28,7 @@ const exec = {
   agent: { session: { requestHeader: () => ({ config: { provider: 'fixture', model: 'vision' } }) } },
 } as ToolRunContext
 
-it.each(['current', 'confirmed', 'previous'] as const)('maps %s photo details back to normalized full-image edges', async (source) => {
+it.each(['current', 'confirmed', 'previous'] as const)('maps %s photo details back to normalized full-image edges', async source => {
   const feature = 'Offset button above the seam, keep its right neighbor'
   const output = await referenceImage(ctx, exec, photo, source, 2, [50, 25, 30, 25], feature)
   const result = JSON.parse(output.result)
@@ -51,7 +51,34 @@ it('keeps full-image reads free of local edit instructions without a feature', a
   for (const key of ['featureContext', 'placement', 'outputToSource']) expect(result).not.toHaveProperty(key)
 })
 
-it.each([' ', 'x'.repeat(257)])('rejects empty or oversized feature context before rendering', async (feature) => {
+it('prioritizes the selected crop and exact text without assigning a camera or changing explicit choices', async () => {
+  const session = exec.agent!.session
+  const target = { id: 'p--plate', partId: 'one', slug: 'plate', name: 'Plate', revision: 'r2', dirty: false }
+  const feature = 'keep this edge'
+  const words = 'a'.repeat(600) + feature + ' clear of its neighbor.' + 'b'.repeat(600)
+  cadScopes.set(session, { project: 'p', target, confirmedImages: [photo],
+    confirmed: ['【参考】lower', '【参考】upper', '【参考】' + feature],
+    imageLinks: [{ row: 1, images: [1], imageIndex: 1, region: [0, 60, 10, 10] },
+      { row: 2, images: [1], imageIndex: 1, region: [0, 0, 15, 10] }, { row: 3, images: [1] }],
+    rowSources: [undefined, undefined, { id: 'original', text: words }],
+    editRegion: { partId: 'one', revision: 'r2', sourceHash: 'hash', bounds: [1, 2, 3, 4, 5, 6] },
+  })
+  try {
+    const result = JSON.parse((await referenceImage(ctx, exec, photo, 'confirmed', 1, [0, 0, 10, 10], feature)).result)
+    expect(result.comparison.confirmedRows.map((link: { row: number }) => link.row)).toEqual([3, 2, 1])
+    expect(result.comparison.userExcerpt).toEqual({ messageId: 'original', text: words.slice(472, 984) })
+    expect(result.comparison.selectedBoundsMm).toEqual([1, 2, 3, 4, 5, 6])
+    expect(result.comparison).not.toHaveProperty('otherViews')
+    expect(result.comparison).not.toHaveProperty('camera')
+    target.revision = 'r3'
+    const next = JSON.parse((await referenceImage(ctx, exec, photo, 'confirmed', 1)).result)
+    expect(next.comparison).not.toHaveProperty('selectedBoundsMm')
+  } finally {
+    cadScopes.delete(session)
+  }
+})
+
+it.each([' ', 'x'.repeat(257)])('rejects empty or oversized feature context before rendering', async feature => {
   await expect(referenceImage(ctx, exec, photo, 'current', 1, undefined, feature)).rejects.toThrow('visual feature')
 })
 

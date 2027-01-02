@@ -42,8 +42,10 @@ test('candidate views use only the selected successful build and its unchanged S
     calls.push(args.slice(2));
     folders.push(cwd);
     assert.deepEqual(await fs.readFile(path.join(cwd, 'source.step')), bytes);
-    if (args.at(-1) === 'detail') cameras.push(JSON.parse(await fs.readFile(path.join(cwd, 'camera.json'), 'utf8')));
+    if (args[3] === 'detail') cameras.push(JSON.parse(await fs.readFile(path.join(cwd, 'camera.json'), 'utf8')));
     else await assert.rejects(fs.stat(path.join(cwd, 'camera.json')), { code: 'ENOENT' });
+    if (args.at(-1) === '99') return { code: 4, timedOut: false };
+    if (args.includes('--include-bodies')) await jsonWrite(path.join(cwd, 'appearance.json'), appearance);
     if (whileRendering) await whileRendering();
     if (!empty) await fs.writeFile(path.join(cwd, 'views.png'), Buffer.from(pngBase64, 'base64'));
     return { code: 0, timedOut: false };
@@ -64,6 +66,10 @@ test('candidate views use only the selected successful build and its unchanged S
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
   const request = { run, stepPath };
+  const appearance = { basis: 'STEP display', colors: ['#456789'], distinct: 1, material: 'unknown' };
+  for (const includeBodies of [null, 1, [], ['1'], [true], [0], [-1], [1.5], [1, 1], [Number.MAX_SAFE_INTEGER + 1],
+    Array.from({ length: 65 }, (_, i) => i + 1)])
+    assert.equal((await post({ ...request, includeBodies })).status, 400);
   const frame = { position: [12, -80, 30], target: [12, 0, 6], up: [0, 0, 1] };
   const parallel = { ...frame, height: 24 }, perspective = { ...frame, viewAngle: 32 };
   for (const camera of [undefined, frame, { ...parallel, viewAngle: 32 }, { ...parallel, height: 0 },
@@ -92,8 +98,10 @@ test('candidate views use only the selected successful build and its unchanged S
     assert.deepEqual(await res.json(), { ...request, sha256, viewSet: 'detail', camera, views: { layout: ['detail'], pngBase64 } });
   }
   assert.deepEqual(cameras, [parallel, perspective]);
+  assert.equal((await post(request)).status, 200);
+  assert.equal(calls.length, 4);
   empty = true;
-  assert.equal((await post(request)).status, 422);
+  assert.equal((await post({ ...request, viewSet: 'detail', camera: { ...parallel, height: 25 } })).status, 422);
   await fs.writeFile(file, Buffer.alloc(bytes.length));
   assert.equal((await post(request)).status, 409);
   await jsonWrite(manifest, { ...record, state: 'failed' });
@@ -113,10 +121,19 @@ test('candidate views use only the selected successful build and its unchanged S
   assert.equal((await post(saved, other.id)).status, 409);
   await fs.writeFile(path.join(store.workspace(id), stepPath), 'later workspace draft');
   assert.deepEqual(await (await post(saved)).json(), { ...saved, sha256, views: { layout: ['detail'], pngBase64 } });
+  for (const includeBodies of [[2, 1], [2], [2, 1]]) {
+    const selected = { ...saved, includeBodies };
+    assert.deepEqual(await (await post(selected)).json(), { ...selected, sha256, appearance, views: { layout: ['detail'], pngBase64 } });
+  }
+  assert.deepEqual(calls.slice(6), [
+    ['--candidate-views', 'detail', '--include-bodies', '2', '1'],
+    ['--candidate-views', 'detail', '--include-bodies', '2'],
+  ]);
+  assert.equal((await post({ ...saved, includeBodies: [99] })).status, 400);
   await fs.writeFile(path.join(store.workspace(id), stepPath), bytes);
   whileRendering = () => publish(revision);
+  assert.equal((await post({ ...saved, camera: parallel })).status, 409);
   assert.equal((await post(saved)).status, 409);
-  assert.equal((await post(saved)).status, 409);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 10);
   for (const folder of folders) await assert.rejects(fs.stat(folder), { code: 'ENOENT' });
 });

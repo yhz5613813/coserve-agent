@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { createApp } from '../server/app.js';
 import { NativePlugins, type NativeInput } from '../server/native-plugins.js';
 import { nativePointer } from '../server/native-receipt.js';
+import { bindPart } from '../server/relations.js';
 
 function signal() {
   let resolve!: () => void;
@@ -16,7 +17,7 @@ function signal() {
   return {promise,resolve};
 }
 
-async function startExport(t: TestContext, source='model.step', published=false, report?: (input:NativeInput)=>void, action='convert') {
+async function startExport(t: TestContext, source='model.step', published=false, report?: (input:NativeInput)=>void, action='convert', chat=false) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(),'native-export-lock-'));
   const {app,store,history,events} = await createApp(dir);
   const server = createServer(app);
@@ -56,16 +57,22 @@ async function startExport(t: TestContext, source='model.step', published=false,
   t.mock.method(NativePlugins.prototype,'list',async () => [{id:provider,enabled:true,version:'1',settings:{}}]);
   t.mock.method(NativePlugins.prototype,'load',async () => ({
     format:'CATPart',actionFormats:new Map(),provider:{
+      isolatedExport:true,
       actions:async () => ({offers:[{id:'convert',source:true}],warnings:[]}),
       exportModel:convert,
     },
   }));
   const base = 'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/projects/'+part.id;
-  const token=source ? (await (await fetch(base+'/native-export/actions?path='+encodeURIComponent(source))).json()).offers[0].token : undefined;
   const headers = {'content-type':'application/json'};
+  const chatTarget=chat ? {sessionId:'chat',partId:part.partId!,baseRevision:(await history.publications(part.id))[0].id,version:0} : undefined;
+  if (chatTarget) await bindPart(store,root.id,'chat',{partId:chatTarget.partId});
+  const menu=chatTarget ? await fetch(base+'/native-export/catia-actions',{method:'POST',headers,body:JSON.stringify({path:source,chatTarget})})
+    : source ? await fetch(base+'/native-export/actions?path='+encodeURIComponent(source)) : undefined;
+  if (menu && !menu.ok) assert.fail(await menu.text());
+  const token=menu ? (await menu.json()).offers[0].token : undefined;
   const client=new AbortController();
   const response = fetch(base+'/native-export',{method:'POST',headers,signal:client.signal,
-    body:JSON.stringify({provider,action,path:source || undefined,token})});
+    body:JSON.stringify({provider,action,path:source || undefined,token,chatTarget})});
   const early = await Promise.race([entered.promise,response]);
   if (early) assert.fail(await early.text());
   const finish = async () => {
@@ -75,8 +82,33 @@ async function startExport(t: TestContext, source='model.step', published=false,
     return result;
   };
   const edit = () => fetch(base+'/file',{method:'PUT',headers,body:JSON.stringify({path:'draft.py',text:'saved'})});
-  return {store,history,root,part,workspace,file,finish,edit,publish,events,client};
+  return {store,history,root,part,workspace,file,finish,edit,publish,events,client,base,chatTarget};
 }
+
+test('chat creates a new project CATPart from a bound publication and rejects changed STEP bytes',async t=>{
+  const {base,workspace,file,finish,chatTarget}=await startExport(t,'shaft.step',true,undefined,'convert',true);
+  const result=await finish();
+  assert.equal(result.status,201);
+  const saved=await result.json();
+  assert.match(saved.path,/^exports\/CATPart\/\d+\/shaft\.CATPart$/);
+  assert.equal(await fs.readFile(path.join(workspace,saved.path),'utf8'),'original');
+  await fs.writeFile(file,'changed outside Studio');
+  const menu=await fetch(base+'/native-export/catia-actions',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({path:'shaft.step',chatTarget})});
+  assert.equal(menu.status,409);
+});
+
+for (const change of ['target','draft']) test('chat discards CATPart after an intervening '+change+' change',async t=>{
+  const {store,root,part,workspace,finish,base}=await startExport(t,'shaft.step',true,undefined,'convert',true);
+  if (change==='target') await bindPart(store,root.id,'chat',{partId:part.partId!,relationVersion:2});
+  else {
+    const response=await fetch(base+'/draft',{method:'PUT',headers:{'content-type':'application/json'},
+      body:JSON.stringify({client:'other',dirty:true})});
+    assert.equal(response.status,200);
+  }
+  assert.equal((await finish()).status,409);
+  await assert.rejects(fs.stat(path.join(workspace,'exports')),{code:'ENOENT'});
+});
 
 test('a new publication with unchanged STEP supersedes the frozen CATIA selection',async t => {
   const {part,history,publish,finish,workspace} = await startExport(t,'shaft.step',true);
@@ -218,7 +250,7 @@ test('a long write at CATIA completion times out without another conversion',asy
 
 for (const failure of ['snapshot','touch','both']) {
   test('a committed CATIA file survives a failed '+failure+' with an explicit warning',async t=>{
-    const {store,history,events,finish,workspace}=await startExport(t);
+    const {store,history,events,finish,workspace,part,root}=await startExport(t);
     const emit=t.mock.method(events,'emit');
     const fail=async()=>{ throw new Error('simulated bookkeeping failure'); };
     t.mock.method(console,'warn',()=>{});
@@ -232,7 +264,9 @@ for (const failure of ['snapshot','touch','both']) {
     assert.equal(touch.mock.callCount(),1);
     assert.equal(/历史|history/.test(body.historyWarning),failure!=='touch');
     assert.equal(/修改时间|modification time/.test(body.historyWarning),failure!=='snapshot');
-    assert.deepEqual(emit.mock.calls.map(c=>c.arguments[1]),failure==='touch' ? ['artifacts_changed','history_changed'] : ['artifacts_changed']);
+    const notifications=(id:string)=>emit.mock.calls.filter(c=>c.arguments[0]===id).map(c=>c.arguments[1]);
+    assert.deepEqual(notifications(root.id),['artifacts_changed']);
+    assert.deepEqual(notifications(part.id),failure==='touch' ? ['artifacts_changed','history_changed'] : ['artifacts_changed']);
   });
 }
 

@@ -18,6 +18,29 @@ function fixture(): DesignRecord {
   };
 }
 
+test('compound labels bind ordered occurrences, including two references to the same source', () => {
+  const record = fixture();
+  const root = record.nodes[2];
+  delete root.role;
+  root.op = 'compound';
+  assert.deepEqual(parseDesignRecord(record), record);
+  root.inputs.push('base');
+  root.params = { component_names: ['left', 'pin', 'right'] };
+  assert.deepEqual(parseDesignRecord(record), record);
+  root.params.component_materials = { pin: 'customer alloy' };
+  root.params.component_finishes = { right: 'black' };
+  assert.deepEqual(parseDesignRecord(record), record);
+  root.params.component_materials = { absent: 'steel' };
+  assert.equal(parseDesignRecord(record), undefined);
+  delete root.params.component_materials;
+  root.params.component_finishes = { pin: '' };
+  assert.equal(parseDesignRecord(record), undefined);
+  for (const labels of [['left', 'right'], ['left', 'pin', 'left'], ['left', '', 'right'], ['a', 2, 'b']]) {
+    root.params = { component_names: labels };
+    assert.equal(parseDesignRecord(record), undefined);
+  }
+});
+
 test('preserves explicit bindings, unit conversion and ordered operands without binding equal literals', () => {
   const record = fixture();
   assert.deepEqual(parseDesignRecord(record), record);

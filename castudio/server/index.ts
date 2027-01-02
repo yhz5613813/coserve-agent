@@ -32,6 +32,7 @@ const shutdown = async () => {
   server.close();
   await drainNativePlugins();
   if (!studio) process.exit(0);
+  await studio.nativePlugins.releaseWindows();
   const { optimizations, builds, thermal, thermalEditor, structural, parametric, cadInspections } = studio;
   void optimizations.dispose().then(() => Promise.allSettled([builds.dispose(), thermal.dispose(), thermalEditor.dispose(), structural.dispose(), parametric.dispose(), cadInspections.dispose()])).finally(() => process.exit(0));
 };

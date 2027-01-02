@@ -231,6 +231,8 @@ def measure(faces, records, check):
             return -n if faces[i].Orientation() == TopAbs_REVERSED else n
         return angle(normal(a, first), normal(b, second), oriented=True)
     b = face_id("b")
+    if a == b:
+        raise ValueError("Select two distinct faces")
     if kind == "side":
         # Measure geometric Z extrema in a frame whose Z is page-right.
         transform = gp_Trsf()
@@ -248,7 +250,7 @@ def measure(faces, records, check):
         return projected_center(b) - projected_center(a)
     if kind == "plane_distance":
         planes = [BRepAdaptor_Surface(faces[i]) for i in (a, b)]
-        if a == b or any(p.GetType() != GeomAbs_Plane for p in planes):
+        if any(p.GetType() != GeomAbs_Plane for p in planes):
             raise ValueError("Need two distinct planar faces")
         p, q = (s.Plane() for s in planes)
         if not p.Axis().Direction().IsParallel(q.Axis().Direction(), 1e-10):

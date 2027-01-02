@@ -266,6 +266,18 @@ describe('ToolResultPruner session transaction', () => {
     expect(second).toEqual({ pruned: [], charsRemoved: 0 })
   })
 
+  it('can leave results complete until the model has read them', () => {
+    const session = Session.create(SessionId('unread'))
+    const long = [{ type: 'text' as const, text: 'A'.repeat(100) }]
+    appendToolStep(session, 1, 'read', long)
+    appendToolStep(session, 2, 'latest', long)
+    session.append('turn/start', { turn: 3 })
+    const prune = service()
+    expect(prune.pruneSession(session, { keepUnread: true }).pruned.map(entry => entry.callId)).toEqual([ToolCallId('read')])
+    expect(prune.pruneSession(session, { keepUnread: true }).pruned).toEqual([])
+    expect(prune.pruneSession(session).pruned.map(entry => entry.callId)).toEqual([ToolCallId('latest')])
+  })
+
   it('replays to the identical pruned model messages', () => {
     const session = Session.create(SessionId('replay'))
     appendToolStep(session, 1, 'a', [{ type: 'text', text: 'A'.repeat(100) }])

@@ -222,13 +222,14 @@ export class Store {
   /**
    * Moves the part's folder and its record directory (project.json, history, messages) to `<projects dir>/.trash/<timestamp>-<part id>/{workspace,record}`,
    * outside every workspace and on the projects volume, so the moves are renames. Restoring is moving `workspace` back to `parts/<slug>` and `record` to `<projects dir>/.coserve/<part id>`.
-   * Returns the absolute trash folder. The caller checks that no agent run is active on the part.
+   * Checks the confirmed identity inside the parts queue because a recreated part can reuse the slug. Returns the absolute trash folder.
    */
-  deletePart(rootId: string, slug: string): Promise<{ deleted: true; id: string; trash: string }> {
+  deletePart(rootId: string, slug: string, expectedPartId?: string): Promise<{ deleted: true; id: string; trash: string }> {
     return this.serialParts(rootId, async () => {
       const part = (await this.listParts(rootId)).find(p => p.slug === slug);
-      if (slug === 'default') throw new HttpError(400, tr('默认零件不能删除', 'The default part cannot be deleted'));
+      if (slug === 'default' || part?.id === rootId) throw new HttpError(400, tr('默认零件不能删除', 'The default part cannot be deleted'));
       if (!part) throw new HttpError(404, tr('零件不存在', 'Part does not exist'));
+      if (expectedPartId !== undefined && expectedPartId !== part.partId) throw new HttpError(409, tr('零件已变化，请重新选择', 'The part has changed. Select it again.'));
       const release = this.acquire(part.id);
       try {
         const trash = path.join(this.projectsDir, '.trash', `${Date.now()}-${part.id}`);

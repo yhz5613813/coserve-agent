@@ -26,7 +26,7 @@ import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { expectTooltipOnTop, openSettings, ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
+import { connectFreshWorkspaceZh, expectTooltipOnTop, openSettings, ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/models-settings', import.meta.url))
 const EMPTY_EXPECTED = join(SNAPSHOT_DIR, 'empty.expected.md')
@@ -106,7 +106,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     const dialog = page.getByRole('dialog', { name: '设置' })
     await dialog.waitFor({ timeout: 10_000 })
     await dialog.getByRole('button', { name: '模型', exact: true }).click()
-    await dialog.getByText('填入各提供商的 API 密钥即可使用其模型。').waitFor({ timeout: 10_000 })
+    await dialog.getByText('填入密钥后启用模型').waitFor({ timeout: 10_000 })
     // The dormant pi-ai adapter contributes its whole installed catalog; no
     // provider is configured yet, so the page is one add button.
     const add = dialog.getByRole('button', { name: '添加模型提供商' })
@@ -167,7 +167,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     const row = dialog.getByText('minimax-cn', { exact: true }).first()
     await row.waitFor({ timeout: 10_000 })
-    await dialog.getByText('已保存 minimax-cn。', { exact: true }).waitFor({ timeout: 10_000 })
+    await dialog.getByText('已保存 minimax-cn。').waitFor({ timeout: 10_000 })
     expect(await dialog.getByRole('img', { name: 'API 密钥已配置' }).count()).toBe(0)
     expect(await dialog.getByRole('img', { name: 'API 密钥缺失' }).count()).toBe(0)
     const document = await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')
@@ -204,7 +204,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       { timeout: 10_000 },
     ).toBe(0)
     await dialog.getByRole('img', { name: 'API 密钥已配置' }).waitFor({ timeout: 10_000 })
-    await dialog.getByText('已保存 minimax-cn。', { exact: true }).waitFor({ timeout: 10_000 })
+    await dialog.getByText('已保存 minimax-cn。').waitFor({ timeout: 10_000 })
     const document = await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')
     expect(document).toContain('minimax-cn:')
     expect(document).toContain('apiKeyEnv: MINIMAX_CN_API_KEY')
@@ -221,7 +221,10 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-models-customized'))
     const dialog = page.getByRole('dialog', { name: '设置' })
     await dialog.getByRole('button', { name: '编辑 minimax-cn' }).click()
-    await dialog.getByPlaceholder('留空使用已保存凭据', { exact: true }).waitFor({ timeout: 10_000 })
+    const masked = dialog.getByRole('textbox', { name: 'API 密钥', exact: true })
+    await masked.waitFor({ timeout: 10_000 })
+    expect(await masked.inputValue()).toBe('')
+    expect(await masked.getAttribute('placeholder')).not.toContain('sk-e2e-minimax')
     expect(await dialog.textContent()).not.toContain('API 密钥来源：')
     expect(await dialog.textContent()).not.toMatch(/oauth/i)
     await dialog.getByText('自定义设置').click()
@@ -232,7 +235,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     // The editor closes back to the row; the fold's write merged into the
     // stored profile beside the reference.
     await expect.poll(async () => dialog.getByLabel('API 地址').count(), { timeout: 10_000 }).toBe(0)
-    await dialog.getByText('已保存 minimax-cn。', { exact: true }).waitFor({ timeout: 10_000 })
+    await dialog.getByText('已保存 minimax-cn。').waitFor({ timeout: 10_000 })
     const document = await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')
     expect(document).toContain('baseURL: https://gateway.minimax.example/v1')
     expect(document).toContain('apiKeyEnv: MINIMAX_CN_API_KEY')
@@ -295,7 +298,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     // The custom-API mode is the second segment of the one add card; its
     // purpose line replaces the catalog one.
     await dialog.getByRole('tab', { name: '自定义模型 API' }).click()
-    await dialog.getByText('连接中转站、自部署服务或其他兼容 OpenAI / Anthropic 协议的接口，需填写 API 地址、协议和模型。').waitFor({ timeout: 10_000 })
+    await dialog.getByText('连接中转或自建服务').waitFor({ timeout: 10_000 })
     // The third-party panel stays mounted, hidden, beside this one, so the
     // form is addressed through its own panel.
     const custom = dialog.getByRole('tabpanel', { name: '自定义模型 API' })
@@ -307,16 +310,19 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     // declares its own levels instead.
     expect(await dialog.getByLabel('推理强度').count()).toBe(0)
     await custom.getByRole('button', { name: '添加模型', exact: true }).click()
+    const reasoning = custom.getByRole('group', { name: '开启思考 1' })
+    const thinking = reasoning.getByRole('switch', { name: '开启思考 1' })
+    expect(await thinking.isVisible()).toBe(true)
     await custom.getByLabel('模型 ID 1').fill('acme-large')
+    await thinking.click()
+    expect(await thinking.isChecked()).toBe(true)
+    expect(await custom.getByRole('button', { name: '模型选项 1' }).getAttribute('aria-expanded')).toBe('false')
     await custom.getByRole('button', { name: '模型选项 1' }).click()
-    expect(await custom.getByLabel('上下文窗口 1').getAttribute('placeholder')).toBe('1M')
-    expect(await custom.getByLabel('最大输出 token 数 1').getAttribute('placeholder')).toBe('128K')
+    expect(await custom.getByLabel('上下文窗口 1').getAttribute('placeholder')).toBe('自动识别')
+    expect(await custom.getByLabel('最大输出 token 数 1').getAttribute('placeholder')).toBe('自动识别')
     expect(await custom.getByRole('group', { name: '输入类型 1' }).getByRole('checkbox', { name: '图片' }).isChecked()).toBe(false)
     await custom.getByRole('group', { name: '输入类型 1' }).getByRole('checkbox', { name: '图片' }).check()
-    // The switch seeds off, low, medium, and high rows; this route serves no medium.
-    const reasoning = custom.getByRole('group', { name: '推理等级 1' })
-    await reasoning.getByRole('switch', { name: '推理等级 1' }).click()
-    await reasoning.getByRole('button', { name: '删除档位 medium', exact: true }).click()
+    expect(await reasoning.getByRole('combobox').count()).toBe(0)
     await custom.getByRole('button', { name: '创建提供商', exact: true }).click()
 
     const row = dialog.getByText('Acme Gateway', { exact: true }).first()
@@ -325,9 +331,9 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     expect(document).toContain('acme-gateway:')
     expect(document).toContain('reasoningEfforts:')
     await expect(scaffold.ctx.llm.resolveModelInfo('acme-gateway', 'acme-large')).resolves.toMatchObject({
-      context: { contextWindow: 1_000_000 },
+      context: { contextWindow: 128_000 }, defaultMaxTokens: 32_768,
       inputModalities: ['text', 'image'],
-      reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+      reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }] },
     })
 
     // The tag follows the adapter's installed catalog: this route is in no
@@ -354,13 +360,10 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     expect(await protocol.inputValue()).toBe('openai-completions')
     const name = dialog.getByLabel('显示名称', { exact: true })
     expect(await name.inputValue()).toBe('Acme Gateway')
+    expect(await dialog.getByRole('switch', { name: '开启思考 1' }).isChecked()).toBe(true)
     await dialog.getByRole('button', { name: '模型选项 1' }).click()
     expect(await dialog.getByRole('group', { name: '输入类型 1' }).getByRole('checkbox', { name: '图片' }).isChecked()).toBe(true)
-    // The stored levels come back as rows beside the values they send.
-    const reasoning = dialog.getByRole('group', { name: '推理等级 1' })
-    expect(await reasoning.getByRole('combobox').evaluateAll(selects => selects.map(select => (select as HTMLSelectElement).value)))
-      .toEqual(['off', 'low', 'high'])
-    expect(await reasoning.getByLabel('high API 参数值').inputValue()).toBe('high')
+    expect(await dialog.getByRole('group', { name: '开启思考 1' }).getByRole('textbox').count()).toBe(0)
     await assertModelInputLayout(page, dialog)
     const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(DECLARED_EDIT_EXPECTED, snapshot, MODE)
@@ -368,8 +371,6 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     await protocol.selectOption('anthropic-messages')
     await name.fill('Acme 网关')
     await dialog.getByRole('group', { name: '输入类型 1' }).getByRole('checkbox', { name: '图片' }).uncheck()
-    // A gateway with its own spelling for the top level.
-    await reasoning.getByLabel('high API 参数值').fill('deep')
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(async () => dialog.getByLabel('API 协议').count(), { timeout: 10_000 }).toBe(0)
     // The adapter re-resolved the route under the new protocol and re-registered
@@ -379,15 +380,14 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     await dialog.getByText('Acme 网关', { exact: true }).first().waitFor({ timeout: 10_000 })
     // The status line names the route as the refreshed directory reports it;
     // the target captured when the card opened still carries the old name.
-    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。', { exact: true }).waitFor({ timeout: 10_000 })
+    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。').waitFor({ timeout: 10_000 })
     const document = await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')
     expect(document).toContain('api: anthropic-messages')
     expect(document).toContain('displayName: Acme 网关')
-    expect(document).toContain('high: deep')
-    // The level keeps its id and name; only its wire spelling changed.
+    expect(document).toContain('high: high')
     await expect(scaffold.ctx.llm.resolveModelInfo('acme-gateway', 'acme-large')).resolves.toMatchObject({
       inputModalities: ['text'],
-      reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high', name: 'High' }] },
+      reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }] },
     })
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
@@ -450,7 +450,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       for (const read of obsolete) read.release()
       await Promise.all(oldResponses.map(async (response) => { await (await response).finished() }))
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })))
-      const saved = dialog.getByText('已保存 Acme 网关 (acme-gateway)。', { exact: true })
+      const saved = dialog.getByText('已保存 Acme 网关 (acme-gateway)。')
       const edit = dialog.getByRole('button', { name: '编辑 Acme 网关 (acme-gateway)' })
       expect(await saved.count()).toBe(0)
       expect(await edit.isDisabled()).toBe(true)
@@ -509,7 +509,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       // The saved notice confirms the browser directory refresh after the editor closes.
       // Reopening before it copies the previous selection into a new draft, which
       // checkbox polling cannot correct.
-      await dialog.getByText('已保存 openai。', { exact: true }).waitFor({ timeout: 10_000 })
+      await dialog.getByText('已保存 openai。').waitFor({ timeout: 10_000 })
       await edit.click()
       await dialog.getByText('自定义设置').click()
       await dialog.getByRole('button', { name: '模型选项 1' }).click()
@@ -549,7 +549,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       await dialog.getByLabel(`显示名称 ${String(position)}`, { exact: true }).fill(id)
     }
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
-    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。', { exact: true }).waitFor()
+    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。').waitFor()
     const before = structuredClone(settings())
     const path = join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml')
     const document = await readFile(path, 'utf8')
@@ -573,8 +573,11 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       await target.hover({ position: { x: targetBox.width / 2, y: targetBox.height * 0.75 } })
       const insertion = await target.evaluate((button) => {
         const rect = button.closest('[data-row-key]')!.getBoundingClientRect()
-        return { x: rect.left + 20, y: rect.bottom + 4 }
+        return { x: rect.left + rect.width / 2, y: rect.bottom + 4 }
       })
+      // Cross the thinking row away from its controls so Chromium delivers dragover before the gap.
+      await page.mouse.move(insertion.x, insertion.y - 20)
+      await page.mouse.move(insertion.x, insertion.y - 18)
       await page.mouse.move(insertion.x, insertion.y, { steps: 3 })
       expect(await dialog.locator('[data-drop-target]').evaluate(element => getComputedStyle(element).zIndex)).toBe('1')
       await page.mouse.up()
@@ -587,12 +590,12 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       if (!save) expect(settings()).toEqual(before)
     }
 
-    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。', { exact: true }).waitFor()
+    await dialog.getByText('已保存 Acme 网关 (acme-gateway)。').waitFor()
     expect(settings()).toMatchObject({ providers: {
       'acme-gateway': { models: [
         { id: 'order-second', name: 'order-second' },
         { id: 'order-third', name: 'order-third' },
-        { id: 'acme-large', input: ['image'], reasoningEfforts: { off: null, low: 'low', high: 'deep' } },
+        { id: 'acme-large', input: ['image'], reasoningEfforts: { off: null, low: 'low', medium: 'medium', high: 'high' } },
       ] },
       'minimax-cn': { apiKeyEnv: 'MINIMAX_CN_API_KEY', baseURL: 'https://gateway.minimax.example/v1' },
     } })
@@ -702,7 +705,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
         expect(scaffold.ctx.settings.describe().find(row => row.ns === 'llm-pi-ai')?.value).toMatchObject({
           providers: { [provider]: { models: [{ id: 'layout-model', name: '手机保存后的名称' }, { id: 'next-model', name: '下一模型' }] } },
         })
-        await dialog.getByText(`已保存 ${provider}。`, { exact: true }).waitFor()
+        await dialog.getByText(`已保存 ${provider}。`).waitFor()
         await edit.click()
         await dialog.getByText('自定义设置').click()
         await name.waitFor({ state: 'hidden' })
@@ -810,6 +813,45 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
       }
     }, 60_000,
   )
+
+  it('selects an effort from the composer after enabling thinking in settings', async () => {
+    const chat = await browser.newPage({ locale: ZH_BROWSER_LOCALE, viewport: { width: 1680, height: 1000 } })
+    try {
+      await chat.goto(scaffold.authenticatedUrl)
+      await connectFreshWorkspaceZh(chat, scaffold.workspaceCwd, 'thinking-picker')
+      const trigger = chat.getByRole('button', { name: /^选择模型/ })
+      await trigger.click()
+      await chat.getByRole('menuitem', { name: /^模型/ }).click()
+      await chat.getByRole('menuitemradio', { name: 'acme-large', exact: true }).click()
+      await chat.getByRole('menu').waitFor({ state: 'detached' })
+      await trigger.click()
+      await chat.getByRole('menuitem', { name: /推理等级/ }).click()
+      const choices = chat.getByRole('menuitemradio')
+      await expect.poll(() => choices.allTextContents()).toEqual(['Off', 'Low', 'Medium', 'High'])
+      await chat.getByRole('menuitemradio', { name: 'High', exact: true }).click()
+      await expect.poll(() => trigger.getAttribute('aria-label')).toContain('推理等级 High')
+    } finally {
+      await chat.close()
+    }
+  }, 60_000)
+
+  it('persists an explicit opt-out from the collapsed row and removes the selectable efforts', async () => {
+    const dialog = page.getByRole('dialog', { name: '设置' })
+    const edit = dialog.getByRole('button', { name: '编辑 Acme 网关 (acme-gateway)' })
+    const thinking = dialog.locator('[data-row-key]').filter({ has: page.locator('input[value="acme-large"]') }).getByRole('switch')
+    await edit.click()
+    await dialog.getByText('自定义设置').click()
+    expect(await thinking.isChecked()).toBe(true)
+    await thinking.click()
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await thinking.waitFor({ state: 'detached' })
+    expect(await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')).toContain('reasoningEfforts: false')
+    expect((await scaffold.ctx.llm.resolveModelInfo('acme-gateway', 'acme-large')).reasoning).toBeUndefined()
+    await edit.click()
+    await dialog.getByText('自定义设置').click()
+    expect(await thinking.isChecked()).toBe(false)
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  })
 
   it('confirms an identified provider deletion before removing its profile and key', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-models-delete'))

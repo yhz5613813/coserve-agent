@@ -97,7 +97,7 @@ export function registerNativePlugins(ctx: Context, bridge: Pick<StudioBridge, '
         disposers.get(updated.id)?.()
         disposers.delete(updated.id)
       }
-      return bridge.request('/api/native-plugins').then((value) => {
+      return bridge.request('/api/native-plugins').then(value => {
         if (current !== generation) return
         for (const dispose of disposers.values()) dispose()
         disposers.clear()
@@ -127,11 +127,11 @@ export function registerNativePlugins(ctx: Context, bridge: Pick<StudioBridge, '
           disposers.set(id, dispose)
         }
         return disposers
-      }).catch((error) => {
+      }).catch(error => {
         if (current === generation) console.warn('castudio: could not load native plugin settings', error)
       })
     }
-    const unwatch = bridge.service?.onStatus((status) => {
+    const unwatch = bridge.service?.onStatus(status => {
       if (status.state === 'ready') refresh()
       else {
         probe++
@@ -142,7 +142,7 @@ export function registerNativePlugins(ctx: Context, bridge: Pick<StudioBridge, '
     // Desktop subscribes the window on its first status request. A newer
     // status event wins over the initial reply, even without CadController.
     if (installNative && bridge.service) {
-      void bridge.service.status().then((status) => {
+      void bridge.service.status().then(status => {
         if (!disposed && !probe && status.state === 'ready') refresh()
       }, () => {
         if (!disposed && !probe) refresh()

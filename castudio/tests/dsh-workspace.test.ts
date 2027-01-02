@@ -9,6 +9,25 @@ import { prepareDshWorkspace, refreshDshGuides } from '../server/dsh-workspace.j
 import { createApp } from '../server/app.js';
 import type { AddressInfo } from 'node:net';
 
+test('a projects directory opened through an alias resolves to the conversation workspace', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-alias-'));
+  const real = path.join(root, 'actual'), alias = path.join(root, 'link');
+  await fs.mkdir(real);
+  await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const { app, store, events } = await createApp(root, { projects: alias });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  try {
+    const project = await store.createProject('mount');
+    const projects = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/dsh/projects`)).json();
+    assert.equal(projects[0].workspacePath, await fs.realpath(path.join(alias, project.id)));
+  } finally {
+    events.dispose();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('desktop plugin routes update discoverable project skills and their reference files', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-plugin-'));
   const { app, store, plugins } = await createApp(root);
@@ -56,6 +75,8 @@ test('the guide points at COSERVE_CASTUDIO_URL and startup refresh rewrites the 
     assert.match(await fs.readFile(guide, 'utf8'), /\$env:COSERVE_CASTUDIO_URL[\s\S]*\$COSERVE_CASTUDIO_URL[\s\S]*127\.0\.0\.1:41111/);
     const visualPath = path.join(path.dirname(guide), 'references', 'visual-modeling.md');
     await fs.writeFile(visualPath, 'stale');
+    const assemblyPath = path.join(path.dirname(guide), 'references', 'assembly-checks.md');
+    await fs.writeFile(assemblyPath, 'stale');
     const receiptPath = path.join(path.dirname(guide), 'references', 'catpart-receipts.md');
     await fs.writeFile(receiptPath, 'stale');
     process.env.STUDIO_PORT = '42222';
@@ -63,6 +84,8 @@ test('the guide points at COSERVE_CASTUDIO_URL and startup refresh rewrites the 
     const text = await fs.readFile(guide, 'utf8');
     assert.match(text, /127\.0\.0\.1:42222/); assert.doesNotMatch(text, /41111/);
     assert.match(await fs.readFile(visualPath, 'utf8'), /imageSource="previous"/);
+    assert.match(await fs.readFile(visualPath, 'utf8'), /exact referring words.*Preserve explicit and locked conditions.*without editing rows or geometry/);
+    assert.match(await fs.readFile(assemblyPath, 'utf8'), /Names alone do not identify STEP solids/);
     assert.match(await fs.readFile(receiptPath, 'utf8'), /currentExport=true/);
     await assert.rejects(fs.access(path.join(store.workspace(untouched.id), '.coserve')));
   } finally {
@@ -83,6 +106,7 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     const text = await fs.readFile(instructions, 'utf8');
     assert.match(text, /Preserve these instructions/);
     assert.match(text, /DSH is the sole conversation and tool-execution harness/);
+    assert.match(text, /cad_part action=source.*action=build.*expectedSourceHash.*complete candidate/);
     const workflow = await fs.readFile(path.join(prepared.workspacePath, '.coserve/skills/castudio/SKILL.md'), 'utf8');
     assert.match(workflow, /engine: 'gmsh'/);
     assert.match(workflow, /PLATE\.py.*expectedSource/);
@@ -96,6 +120,8 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(workflow, /explicit ordinary request.*authorizes normal delivery.*read-only.*stop instructions.*stage limits.*no-publish.*confirmations still apply/);
     assert.match(workflow, /new value conflicts.*revise and reconfirm.*Never override it automatically/);
     assert.match(workflow, /CATIA export receipts.*references\/catpart-receipts\.md/);
+    assert.match(workflow, /catpart_export actions.*stepPath.*isolated desktop/);
+    assert.match(workflow, /catia_tools create.*windowId.*inspect.*expectedDepth/);
     assert.doesNotMatch(workflow, /native\.nextFormulaOffset|native\.pointState|driverScope/);
     const receipts = await fs.readFile(path.join(prepared.workspacePath, '.coserve/skills/castudio/references/catpart-receipts.md'), 'utf8');
     assert.match(receipts, /当前导出的 CATPart.*currentExport=true.*不传 receiptPath 或任何偏移.*仅查源码时省略 currentExport.*续页去掉 currentExport.*native\.receiptPath.*ambiguous_current_export.*cad_part files.*文件名.*时间.*选定后用对应的 receiptPath.*不预设共享.*独立、实时联动或已修改/);
@@ -122,6 +148,17 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(visual, /user-stated counts, through features, unchanged properties and placement.*datum and direction.*image-observed counts.*可见 N 个/);
     assert.match(visual, /drawings, photos and product renders.*closeups.*styling inspiration.*curved profiles.*transitions/);
     assert.match(visual, /independent small components.*presence, count, shape, relief, attachment and visibility.*unknown, not missing/);
+    assert.match(visual, /multi-part references.*another view or a section.*intentional openings, clearance/);
+    const checks = await fs.readFile(path.join(prepared.workspacePath, '.coserve/skills/castudio/references/assembly-checks.md'), 'utf8');
+    assert.match(workflow, /references\/assembly-checks.md/);
+    assert.match(workflow, /prefer model\.group with distinct occurrence names when supported/);
+    assert.match(checks, /if hasattr\(model, "group"\):\n +pair = model\.group.*\nelse:\n +pair = model\.compound/);
+    assert.match(checks, /if hasattr\(model, "measure_along"\):\n +m = model\.measure_along/);
+    assert.match(checks, /measure_along.*\n.*signed_gap/);
+    assert.match(checks, /independent|component/);
+    assert.match(checks, /cad\.fastener\.bolt/);
+    assert.match(checks, /Keep its source with the value/);
+    assert.doesNotMatch(workflow, /multi-part references|repeated interfaces/);
     assert.match(visual, /same part overall and in detail.*unverified/);
     assert.match(visual, /normal_angle.*independently supported normal.*cannot prove tangency throughout or G2 continuity/);
     assert.match(visual, /reference_image.*imageSource="current".*confirmed.*imageIndex.*region=/);
@@ -157,7 +194,6 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(workflow, /deliveries/);
     assert.match(workflow, /archive.sha256/);
     assert.match(workflow, /selected.kind/);
-    assert.match(workflow, /Hand the user the files they asked for with the `present` tool/);
     assert.match(workflow, /thermal` with/);
     assert.doesNotMatch(workflow, /finish the turn instead of polling/);
     for (const skill of ['castudio', 'cadflow', 'thermal-sim', 'structural-sim', 'heatsink-optimization'])
@@ -169,7 +205,7 @@ test('DSH gets the real project, engineering skills and preserved local instruct
     assert.match(workflow, /open one with the `read_image` tool/);
     assert.match(workflow, /<cad-part>\{"projectId","part","name","folder"\}<\/cad-part>/);
     assert.match(workflow, /<cad-selection>\{"projectId","part","label","selection"/);
-    assert.match(workflow, /On Windows the shell tool runs PowerShell/);
+    assert.match(workflow, /In CAD chat use cad_part build, status and publish/);
     assert.match(workflow, /model\.smooth_fillet\(shape, setback, edges, continuity="G2"\)/);
     assert.match(workflow, /model\.import_step\("model.step"\)/);
     assert.match(workflow, /constant-radius fillets/);

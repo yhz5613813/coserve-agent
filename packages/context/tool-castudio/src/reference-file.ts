@@ -9,7 +9,7 @@ const maxResponseBytes = 6 * 1024 * 1024
 const maxReportBytes = 16 * 1024
 const layout = ['isometric', 'top', 'front', 'right']
 
-export const referenceDenied = 'This CAD attachment is read-only. Use reference_file for inspection and model independently from measurements.'
+export const referenceDenied = 'This CAD attachment is read-only. For a current attachment use cad_part action=reference_file with attachmentIndex (count STEP, STP and CATPart files from 1 in this message). For a prior inspection use referenceCallId alone with that action. Never import the file into code. Only model independently from measurements.'
 
 /** Match only known attachment handles, including the filesystem backend's mapped path. */
 export function usesReferenceHandle(ctx: Context, files: readonly FileBlock['attachment'][] | undefined, input: string, kind: 'read' | 'grep' | 'code', cwd = '') {
@@ -38,6 +38,7 @@ export function usesReferenceHandle(ctx: Context, files: readonly FileBlock['att
 }
 
 const inspectionErrors = new Map([
+  ['CATPART_GEOMETRY_UNSUPPORTED', 'Could not verify the complete solid. Attach STEP or retry when CATIA is available.'],
   ['CATIA_PLUGIN_REQUIRED', 'Install and enable the CATIA plugin.'],
   ['CATIA_PLUGIN_OUTDATED', 'Upgrade the CATIA plugin for reference inspection.'],
   ['CATIA_UNSUPPORTED', 'Use Windows with a licensed local CATIA V5.'],
@@ -158,7 +159,7 @@ export async function admitViews(ctx: Context, exec: ToolRunContext, views: unkn
 function nativeSamples(native: Record<string, unknown>) {
   const rows = (value: unknown) => Array.isArray(value) ? value.filter(record) : []
   const name = (value: unknown) => typeof value === 'string' && value.length > 64 ? value.slice(0, 63) + '…' : value
-  const generic = (row: Record<string, unknown>) => Number(!row.name || new RegExp(String.raw`^(?:body|partbody|pad|pocket|hole|sketch|parameter|length|real|string)[. _-]*\d*$`, 'i').test(String(row.name)))
+  const generic = (row: Record<string, unknown>) => Number(!row.name || /^(?:body|partbody|pad|pocket|hole|sketch|parameter|length|real|string)[. _-]*\d*$/i.test(String(row.name)))
   const namedFirst = (a: Record<string, unknown>, b: Record<string, unknown>) => generic(a) - generic(b)
   const bodies = rows(native.bodies).sort(namedFirst).map(body => ({
     name: name(body.name), features: rows(body.features).sort(namedFirst).map(f => ({ name: name(f.name), type: name(f.type) })),
@@ -194,13 +195,13 @@ export async function inspectReferenceFile(ctx: Context, exec: ToolRunContext, o
     throw new Error('Cannot verify the uploaded reference. Attach the file again.')
   }
   if (offset !== file.bytes) throw new Error('Incomplete reference attachment.')
+  const format = extension.toLowerCase() === 'catpart' ? 'CATPart' : 'STEP'
   const form = new FormData()
   form.append('file', new Blob([bytes]), 'reference.' + extension)
   const response = await fetch(origin + '/api/projects/' + encodeURIComponent(project) + '/reference-file', {
-    method: 'POST', body: form, redirect: 'error', signal: AbortSignal.any([exec.signal, AbortSignal.timeout(300_000)]),
+    method: 'POST', body: form, redirect: 'error', signal: AbortSignal.any([exec.signal, AbortSignal.timeout(format === 'CATPart' ? 480_000 : 300_000)]),
   })
   const report = await readReport(response)
-  const format = extension.toLowerCase() === 'catpart' ? 'CATPart' : 'STEP'
   if (!record(report) || report.format !== format || !record(report.geometry))
     throw new Error('Invalid reference geometry report.')
   const { image, viewWarning } = await admitViews(ctx, exec, report.views, attachments)

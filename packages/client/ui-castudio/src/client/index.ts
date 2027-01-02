@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -11,15 +12,19 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { CadController, projectForWorkspace, type CadProject } from './cad-controller.ts'
-import { attachCadReference, stagePart, unstageReference, cadPartRule, choice, partSource, pinRule, cadReference, cadReferenceRule, cadReferenceSource } from './cad-reference.ts'
+import { CadController, normalizePath, parseParts, projectForWorkspace, type CadProject } from './cad-controller.ts'
+import { readPartReference } from '../part-marker.ts'
+import {
+  attachCadReference, CAD_PART_SOURCE, CAD_REFERENCE_SOURCE, cadPartRule, cadReference, cadReferenceRule, cadReferenceSource,
+  choice, draftPreview, draftTarget, hasEditTarget, type LocalPublication, partSource, pinRule, stagePart, unstageReference,
+} from './cad-reference.ts'
 import { PinnedPart, CadPartReference, CadReference } from './CadReference.tsx'
 import { CadDock, type PartChoiceFace } from './PartChoice.tsx'
 import { PartBadge } from './PartBadge.tsx'
-import { CAD_PART_SOURCE } from './cad-reference.ts'
-import { constraintDraft, reviewedPrompt, type ReviewFace, type ReviewState } from './ModelReview.tsx'
+import type { ParameterCheck } from './ParameterReview.tsx'
+import { constraintDraft, createSheetSubmission, type ReviewFace, type ReviewState } from './ModelReview.tsx'
 import { constraintSource } from './constraint-source.ts'
-import { analysisRequest, newPartAnalysisRequest, constraintHistory, clearReviewedRows, continueWithoutRows } from './constraint-review.ts'
+import { analysisRequest, newPartAnalysisRequest, constraintHistory } from './constraint-review.ts'
 import { partSubgroup, recentParts, recommendPart } from './part-choice.ts'
 import { CadWorkspace, CadOpenButton, type CadFace } from './CadWorkspace.tsx'
 import { CadResults, type CadResultFace } from './ResultCard.tsx'
@@ -39,7 +44,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Attach CAD through public UI services; DSH retains the entire agent harness. */
-export const inject = ['slots', 'locale', 'layout', 'theme', 'sidebarRight', 'sidebarRightTabs', 'workspaces', 'uiWorkspace', 'sessions', 'conversation', 'inputTriggers', 'uiConversation']
+export const inject = ['slots', 'locale', 'layout', 'theme', 'sidebarRight', 'sidebarRightTabs', 'workspaces', 'uiWorkspace', 'sessions', 'uiSession', 'conversation', 'inputTriggers', 'uiConversation']
 
 /** Register a CAD tab beside the original conversation, without a separate chat. */
 export function apply(ctx: Context): void {
@@ -57,17 +62,28 @@ export function apply(ctx: Context): void {
   const projectOf = (id: SessionId) => projectForWorkspace(
     controller.snapshot.getSnapshot().projects, ctx.sessions.list.getSnapshot().byId[id]?.cwd,
   )
+  const reviewedPublications = new WeakMap<AbortSignal, LocalPublication>()
   for (const target of [true, false]) {
     const source = partSource(target, projectOf, id => controller.parts(id), async (pin) => {
       await bridge.request('/api/projects/' + encodeURIComponent(pin.projectId) + '/target', 'POST', pin)
-    }, { section: t('projectParts'), empty: t('unpublished'), stale: t('stalePart'), readOnly: t('pinnedPart') })
+    }, { section: t('projectParts'), empty: t('unpublished'), stale: t('stalePart'), staleRevision: t('staleRevision'), readOnly: t('pinnedPart'), conflict: t('roleConflict') },
+    signal => reviewedPublications.get(signal), (id, projectId, partId) => {
+      const binding = ctx.sessions.binding(id)
+      const chips = binding ? ctx.conversation.input.for(binding.ctx).state.getSnapshot().occurrences : []
+      if (target) return chips.some(item => item.source === 'castudio-reference'
+        && readPartReference(item.ref)?.projectId === projectId && JSON.parse(item.ref).partId === partId)
+      const staged = chips.find(item => item.source === CAD_PART_SOURCE)
+      if (staged) return draftTarget(staged.ref, id, projectId)?.partId === partId
+      const active = controller.snapshot.getSnapshot().editTargets?.[id]
+      return active?.projectId === projectId && active.partId === partId
+    })
     ctx.effect(() => ctx.inputTriggers.registerSource(source), source.name)
   }
   ctx.effect(() => ctx.uiConversation.userText.register(pinRule), 'castudio.pin-rule')
   ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
     name: 'conversation.user.text.node', key: 'cad-reference', locale: 'castudio',
     inject: () => ({ locate(id: SessionId, pin: Omit<ReturnType<typeof choice>, 'sessionId'>) {
-      if (projectOf(id)?.id !== pin.projectId) return
+      if (!onScreen(id) || projectOf(id)?.id !== pin.projectId) return
       openCad()
       controller.requestOpen(id, { projectId: pin.projectId, part: pin.part, partId: pin.partId, revision: pin.revision, readOnly: true })
     } }),
@@ -83,13 +99,12 @@ export function apply(ctx: Context): void {
       const title = attempt === 1 ? desired : `${desired} (${attempt})`
       try { await ctx.workspaces.rename(workspaceId, title); return }
       catch (error) {
-        const message = String((error as Error)?.message ?? error)
+        const message = typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
         if (!message.includes('name-conflict')) { console.warn('castudio: workspace title left unchanged', error); return }
       }
     }
     console.warn('castudio: workspace title left unchanged; every candidate name was taken')
   }
-  const normalizePath = (value: string): string => value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
   const workspaceRow = (workspacePath: string) => ctx.workspaces.list.getSnapshot().items
     .find(row => normalizePath(row.path) === normalizePath(workspacePath))
   const workspaceIdle = (workspaceId: Parameters<typeof ctx.workspaces.delete>[0]): boolean => {
@@ -126,24 +141,32 @@ export function apply(ctx: Context): void {
     const projects = controller.snapshot.getSnapshot().projects
     if (projects.length === 0) return
     const known = new Set(projects.map(project => project.id))
+    const knownPaths = new Set(projects.map(project => normalizePath(project.workspacePath)))
     for (const row of ctx.workspaces.list.getSnapshot().items) {
       const path = normalizePath(row.path)
       const owner = /\/\.coserve\/castudio\/projects\/([^/]+)\/workspace$/.exec(path)?.[1]
-      if (row.sessionIds.length > 0 || owner === undefined || known.has(owner)) continue
-      void ctx.workspaces.delete(row.workspaceId).catch(error => console.warn('castudio: stale project workspace left in place', error))
+      if (row.sessionIds.length > 0 || owner === undefined || known.has(owner) || knownPaths.has(path)) continue
+      void ctx.workspaces.delete(row.workspaceId).catch((error: unknown) => {
+        console.warn('castudio: stale project workspace left in place', error)
+      })
     }
   }
   const controller = new CadController(bridge, openWorkspace, forgetWorkspace)
   const initialTheme = ctx.theme.getTheme()
   controller.setTheme(initialTheme.active.colorScheme, initialTheme.preference)
-  ctx.on('theme/change', theme => controller.setTheme(theme.active.colorScheme, theme.preference))
+  ctx.on('theme/change', (theme) => { controller.setTheme(theme.active.colorScheme, theme.preference) })
   controller.setLocale(ctx.locale.getLocale().active)
-  ctx.on('locale/change', locale => controller.setLocale(locale.active))
-  ctx.effect(() => () => controller.dispose(), 'castudio.controller')
+  ctx.on('locale/change', (locale) => { controller.setLocale(locale.active) })
+  ctx.effect(() => () => { controller.dispose() }, 'castudio.controller')
+  const parameterReviews = new Map<SessionId, ParameterCheck>()
   const face: CadFace = {
+    bindParameterReview(id, review) {
+      parameterReviews.set(id, review)
+      return () => { if (parameterReviews.get(id) === review) parameterReviews.delete(id) }
+    },
     loadDrawing: (id,image) => ctx.uiConversation.imageUrl(id,image),
     reviewSource: id => reviewFor(boundSession(id).ctx, id),
-    chooseAppearance: preference => ctx.theme.setTheme(preference),
+    chooseAppearance: (preference) => { ctx.theme.setTheme(preference) },
     hooks: { cad: controller.snapshot },
     refresh: () => { void controller.load() },
     restartService: () => { void controller.restartService() },
@@ -159,7 +182,7 @@ export function apply(ctx: Context): void {
       if (removed) sweepOrphanWorkspaces()
       return removed
     },
-    dismissNotice: () => controller.dismissNotice(),
+    dismissNotice: () => { controller.dismissNotice() },
     renameProject: async (id, name) => {
       const renamed = await controller.rename(id, name)
       if (!renamed) return false
@@ -170,18 +193,36 @@ export function apply(ctx: Context): void {
       if (workspace !== undefined && workspace.title !== name) await renameWorkspace(workspace.workspaceId, name)
       return true
     },
-    dismissReference: (id, seq) => controller.dismissReference(id, seq),
+    acknowledgeOpen: (id, seq) => { controller.acknowledgeOpen(id, seq) },
+    dismissReference: (id, seq) => { controller.dismissReference(id, seq) },
+    partDeleted: (projectId, partId, part) => controller.partDeleted(projectId, partId, part),
+    async followCreated(id, projectId, partId, slug, current) {
+      const binding = ctx.sessions.binding(id)
+      if (!binding) return
+      const input = ctx.conversation.input.for(binding.ctx)
+      const available = () => {
+        const draft = input.state.getSnapshot()
+        return current() && onScreen(id) && ctx.sessions.binding(id) === binding && projectOf(id)?.id === projectId
+          && !ctx.sessions.list.getSnapshot().byId[id]?.running && draft.phase === 'plain'
+          && !draft.occurrences.some(item => item.source === CAD_PART_SOURCE)
+          && !controller.snapshot.getSnapshot().openRequests[id]?.readOnly
+      }
+      if (!available()) return
+      const { part, expectedVersion } = await controller.createdPart(projectId, id, partId, slug, t('stalePart'))
+      if (!available()) return
+      if (!stagePart(input, { ...choice(id, projectId, part), expectedVersion })) throw new Error(t('stalePart'))
+    },
     appendContext: (id, text) => {
       const binding = ctx.sessions.binding(id)
       if (binding) ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
     },
-    constraintAction: async (id, action) => {
+    constraintAction: async (id, action, isCurrent) => {
       const binding = ctx.sessions.binding(id)
       if (!binding) return 'stale'
       const review = reviewFor(binding.ctx, id)
       const refusal = () => {
         const item = review.getSnapshot().confirmed?.find(row => row.projectId === action.projectId && row.partId === action.partId)
-        if (ctx.sessions.binding(id) !== binding || projectOf(id)?.id !== action.projectId || !item
+        if (!isCurrent() || !onScreen(id) || ctx.sessions.binding(id) !== binding || projectOf(id)?.id !== action.projectId || !item
           || item.reviewId !== action.reviewId || JSON.stringify(item.rows) !== JSON.stringify(action.rows)) return 'stale' as const
         return ctx.sessions.list.getSnapshot().byId[id]?.running ? 'busy' as const : undefined
       }
@@ -196,13 +237,15 @@ export function apply(ctx: Context): void {
       const text = constraintDraft({ name: part.name, partId: action.partId }, action.rows, action.index, action.value)
       if (!text) return 'stale'
       if (ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' }) !== 'applied') return 'busy'
-      review.set({ ...review.getSnapshot(), enabled: true })
+      const current = review.getSnapshot()
+      if (!current.enabled) review.set({ ...current, enabled: true })
       return 'applied'
     },
     attachSelection: (id, projectId, selection, span) => {
       const binding = ctx.sessions.binding(id)
-      const reference = cadReference(projectId, selection, { face: t('cadFace'), triangle: t('cadTriangle') })
-      if (binding && reference) attachCadReference(ctx.conversation.input.for(binding.ctx), reference, span)
+      const reference = cadReference(projectId, selection, { face: t('cadFace'), triangle: t('cadTriangle') }, id)
+      return !!binding && !!reference && onScreen(id) && projectOf(id)?.id === projectId
+        && attachCadReference(ctx.conversation.input.for(binding.ctx), reference, span)
     },
   }
   const tabId = '@deepseek-ai/dsh-client-ui-castudio/cad'
@@ -228,18 +271,31 @@ export function apply(ctx: Context): void {
       },
     }),
   }, CadViewer)), 'castudio.viewer')
+  const onScreen = (id: SessionId) => ctx.uiSession.adapter.current.getSnapshot().key === id
   const openCad = () => { ctx.sidebarRight.openTab('cad') }
   // A new conversation may inherit a collapsed CAD tab. Offer it once at the
   // first submission, including when the composer remounts during that turn.
   const offered = new WeakSet<Context>()
   const autoOpenCad = (id: SessionId, running: boolean) => {
     const binding = ctx.sessions.binding(id)
-    if (!binding || !running || offered.has(binding.ctx)) return
+    if (!binding || !running || !onScreen(id) || offered.has(binding.ctx)) return
     offered.add(binding.ctx)
     if (binding.eventSource.getSnapshot().entries.some(({ event }) => event.type === 'turn/end')) return
     if (!ctx.sidebarRight.isExpanded() || ctx.sidebarRight.active() === undefined) openCad()
   }
-  const buttonFace = () => ({ hooks: { cad: controller.snapshot }, openCad, autoOpenCad })
+  const buttonFace = (id: SessionId) => ({ hooks: { cad: controller.snapshot }, autoOpenCad, openCad() {
+    if (!onScreen(id)) return
+    const project = projectOf(id)
+    const binding = ctx.sessions.binding(id)
+    // Reopening a retained tab must respect its own file, camera and part choices.
+    if (project && binding && !ctx.sidebarRight.openTabs.getSnapshot().some(tab => tab.sessionId === id && tab.kind === 'cad')) {
+      const preview = draftPreview(id, project.id, controller.snapshot.getSnapshot(),
+        ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.cadPart?.projectId,
+        ctx.conversation.input.for(binding.ctx).state.getSnapshot().occurrences)
+      if (preview) controller.requestOpen(id, preview)
+    }
+    openCad()
+  } })
   ctx.effect(() => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left', id: 'cad-workspace', order: -10, locale: 'castudio', inject: buttonFace,
   }, CadOpenButton)), 'castudio.composer')
@@ -253,7 +309,7 @@ export function apply(ctx: Context): void {
   })
   ctx.effect(() => () => { drawings.dispose() }, 'castudio.drawings')
   const resultFace: CadResultFace = {
-    loadDrawing: face.loadDrawing,
+    loadDrawing: (id, image) => face.loadDrawing(id, image),
     hooks: { cad: controller.snapshot, drawings: drawings.state },
     requirementsAt: (id, turn, project) => {
       const entries = ctx.sessions.binding(id)?.eventSource.getSnapshot().entries
@@ -264,6 +320,7 @@ export function apply(ctx: Context): void {
     draw: (projectId, source, dark) => { drawings.draw(projectId, source, dark) },
     redraw: (projectId, source, dark) => { drawings.retry(projectId, source, dark) },
     openResult: (sessionId, projectId, source, { part, revision, previous, snapshot }) => {
+      if (!onScreen(sessionId) || projectOf(sessionId)?.id !== projectId) return
       openCad()
       controller.requestOpen(sessionId, {
         projectId, part: part.slug, ...(part.partId === undefined ? {} : { partId: part.partId }),
@@ -288,31 +345,60 @@ export function apply(ctx: Context): void {
   const declinedParts = createSnapshotStore<{ declined: SessionId[] }>({ declined: [] })
   const partChoiceFace = (sessionId: SessionId): PartChoiceFace => ({
     hooks: { cad: controller.snapshot, partDeclined: declinedParts },
+    syncTarget(projectId, draft, committed) {
+      if (projectOf(sessionId)?.id !== projectId) return
+      const pin = draft === undefined ? undefined : draftTarget(draft, sessionId, projectId)
+      if (pin) return controller.syncTarget(sessionId, { projectId, part: pin.part, partId: pin.partId, revision: pin.revision })
+      if (!committed || draft !== undefined) return controller.syncTarget(sessionId, undefined)
+      const previous = controller.snapshot.getSnapshot().editTargets?.[sessionId]
+      // Session summaries only carry the slug. Never reopen its replacement by slug alone.
+      let current = true
+      void controller.selection(projectId, sessionId, t('stalePart')).then(({ partId }) => {
+        if (!current || projectOf(sessionId)?.id !== projectId || controller.snapshot.getSnapshot().editTargets?.[sessionId] !== previous) return
+        controller.syncTarget(sessionId, partId ? { projectId, part: committed, partId } : undefined)
+      }, (error: unknown) => {
+        if (current) console.warn('castudio: could not restore edit target', error)
+      })
+      return () => { current = false }
+    },
     showProjects: (id) => {
+      if (!onScreen(sessionId)) return
       openCad()
       if (id !== undefined) void controller.open(id)
     },
     loadParts: async (project) => {
       const [parts, shown, binding] = await Promise.all([
         controller.parts(project.id), controller.shownPart(project, sessionId),
-        bridge.request('/api/projects/' + encodeURIComponent(project.id) + '/target?selection=1&client=' + encodeURIComponent(sessionId)),
+        controller.selection(project.id, sessionId, t('stalePart')),
       ])
-      const expectedVersion = binding === null ? null : binding && typeof binding === 'object' && 'relationVersion' in binding
-        ? binding.relationVersion : undefined
-      if (expectedVersion !== null && typeof expectedVersion !== 'number') throw new Error(t('stalePart'))
       const recent = recentParts(Object.values(ctx.sessions.list.getSnapshot().byId), project.id)
-      return { parts, recommended: recommendPart(parts, { recent, shown }), expectedVersion }
+      return { parts, recommended: recommendPart(parts, { recent, shown }), expectedVersion: binding.expectedVersion,
+        ...(binding.partId && { boundId: binding.partId }) }
+    },
+    createPart: async (projectId, name, expectedVersion, current) => {
+      const binding = ctx.sessions.binding(sessionId)
+      if (!binding || !onScreen(sessionId) || projectOf(sessionId)?.id !== projectId) throw new Error(t('stalePart'))
+      const input = ctx.conversation.input.for(binding.ctx)
+      const target = () => input.state.getSnapshot().occurrences.find(item => item.source === CAD_PART_SOURCE)?.ref
+      const previous = target()
+      const part = await controller.createPart(projectId, name, t('duplicatePart'), t('stalePart'))
+      if (!current() || !onScreen(sessionId) || ctx.sessions.binding(sessionId) !== binding || projectOf(sessionId)?.id !== projectId
+        || ctx.sessions.list.getSnapshot().byId[sessionId]?.running || previous !== target() || input.state.getSnapshot().phase !== 'plain'
+        || !stagePart(input, { ...choice(sessionId, projectId, part), expectedVersion })) throw new Error(t('createdUnselected'))
+      openCad()
+      controller.syncTarget(sessionId, { projectId, part: part.slug, partId: part.partId, revision: null }, 'select')
     },
     choosePart: (projectId, part, expectedVersion, readOnly) => {
       const binding = ctx.sessions.binding(sessionId)
-      if (binding === undefined) return
+      if (binding === undefined) return false
       const input = ctx.conversation.input.for(binding.ctx)
-      if (projectOf(sessionId)?.id !== projectId || !part.partId) return
+      if (!onScreen(sessionId) || projectOf(sessionId)?.id !== projectId || !part.partId) return false
       const pin = choice(sessionId, projectId, part)
-      if (readOnly) { stagePart(input, pin, t('pinnedPart')); return }
-      if (expectedVersion === undefined || !stagePart(input, { ...pin, expectedVersion })) return
+      if (readOnly) return stagePart(input, pin, t('pinnedPart'))
+      if (expectedVersion === undefined || !stagePart(input, { ...pin, expectedVersion })) return false
       openCad()
-      controller.requestOpen(sessionId, { projectId, part: part.slug, partId: part.partId, revision: part.currentRevision ?? null })
+      controller.syncTarget(sessionId, { projectId, part: part.slug, partId: part.partId, revision: part.currentRevision ?? null }, 'select')
+      return true
     },
     removeReference: (projectId, part) => {
       const binding = ctx.sessions.binding(sessionId)
@@ -320,19 +406,18 @@ export function apply(ctx: Context): void {
       unstageReference(ctx.conversation.input.for(binding.ctx), span =>
         binding.ctx.bail(binding.ctx, 'slash/input-insert-text', { text: '', span }) === true, projectId, part)
     },
-    decline: () => declinedParts.update((state) => { if (!state.declined.includes(sessionId)) state.declined.push(sessionId) }),
+    decline: () => { declinedParts.update((state) => { if (!state.declined.includes(sessionId)) state.declined.push(sessionId) }) },
   })
   const boundSession = (id: SessionId) => {
     const binding = ctx.sessions.binding(id)
     if (!binding) throw new Error(`CAD review requested for unbound Session ${id}`)
     return binding
   }
-  const newReview = () => createSnapshotStore<ReviewState>({ enabled: false, sheet: null })
-  const reviews = new WeakMap<Context, ReturnType<typeof newReview>>()
+  const reviews = new WeakMap<Context, ReturnType<typeof createSnapshotStore<ReviewState>>>()
   const reviewFor = (scope: Context, id: SessionId) => {
     const existing = reviews.get(scope)
     if (existing) return existing
-    const store = newReview()
+    const store = createSnapshotStore<ReviewState>({ enabled: false, sheet: null, drawings: [] })
     reviews.set(scope, store)
     const events = boundSession(id).eventSource
     const sync = (initial = false) => {
@@ -341,18 +426,24 @@ export function apply(ctx: Context): void {
         for (const { event } of change.entries) {
           if (event.type !== 'cad/created-target') continue
           const { projectId, partId, slug } = event.data
-          if (projectOf(id)?.id === projectId) controller.requestOpen(id, { projectId, partId, part: slug, revision: null })
+          if (event.data.review && event.data.review.sessionId !== id) continue
+          if (projectOf(id)?.id === projectId
+            && !ctx.conversation.input.for(scope).state.getSnapshot().occurrences.some(item => item.source === CAD_PART_SOURCE))
+            controller.syncTarget(id, { projectId, partId, part: slug })
         }
       }
       if (!initial && change.kind === 'append' && !change.entries.some(({ event }) =>
-        event.type === 'user/message' || event.type === 'turn/end')) return
+        event.type === 'user/message' || event.type === 'turn/end' || event.type === 'cad/created-target')) return
       const { confirmed, proposal, analyzing, images } = constraintHistory(entries, id)
       const state = store.getSnapshot()
       const sheet = proposal && proposal.revision !== state.dismissed
         ? state.sheet?.revision === proposal.revision ? state.sheet : { ...proposal, mode: 'queue' as const }
         : null
-      store.set({ ...state, enabled: initial && analyzing ? true : state.enabled, sheet, confirmed,
-        drawings: sheet && images.length && sheet === state.sheet ? state.drawings ?? [] : [] })
+      const enabled = initial && analyzing ? true : state.enabled
+      const nextConfirmed = state.confirmed && JSON.stringify(state.confirmed) === JSON.stringify(confirmed) ? state.confirmed : confirmed
+      const drawings = sheet && images.length && sheet === state.sheet ? state.drawings ?? [] : state.drawings?.length ? [] : state.drawings ?? []
+      if (enabled !== state.enabled || sheet !== state.sheet || nextConfirmed !== state.confirmed || drawings !== state.drawings)
+        store.set({ ...state, enabled, sheet, confirmed: nextConfirmed, drawings })
       if (sheet && images.length && sheet.revision !== state.sheet?.revision) {
         const version = sheet.revision
         void Promise.all(images.map(image => ctx.uiConversation.imageUrl(id,image).catch(() => ''))).then((urls) => {
@@ -362,27 +453,36 @@ export function apply(ctx: Context): void {
       }
     }
     sync(true)
-    scope.effect(() => events.subscribe(() => sync()))
+    scope.effect(() => events.subscribe(() => { sync() }))
     return store
   }
   async function currentConstraints(id: SessionId) {
     const binding = ctx.sessions.binding(id), project = projectOf(id)
     if (!binding || !project) return
     const review = reviewFor(binding.ctx, id)
-    if (!review.getSnapshot().confirmed?.length) return
+    const confirmedFor = (partId?: string) => review.getSnapshot().confirmed?.find(
+      row => row.projectId === project.id && (partId === undefined || row.partId === partId))
     const input = ctx.conversation.input.for(binding.ctx)
     const targetChip = () => input.state.getSnapshot().occurrences.find(item => item.source === CAD_PART_SOURCE)?.ref
     const chip = targetChip()
-    const [bound, parts] = await Promise.all([
-      chip === undefined ? bridge.request('/api/projects/' + encodeURIComponent(project.id) + '/target?selection=1&client=' + encodeURIComponent(id)) : JSON.parse(chip) as unknown,
-      controller.parts(project.id),
-    ])
+    const projected = () => ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.cadPart
+    const active = projected()
+    const draft = chip === undefined ? undefined : draftTarget(chip, id, project.id)
+    if (chip === undefined ? active?.projectId !== project.id || !confirmedFor() : !draft || !confirmedFor(draft.partId)) return
+    const part = draft
+      ? (await controller.parts(project.id)).find(item => item.partId === draft.partId)
+      : await bridge.request(`/api/projects/${encodeURIComponent(project.id)}/target?client=${encodeURIComponent(id)}`)
+        .then(value => value === null ? undefined : parseParts([value])[0])
     if (ctx.sessions.binding(id) !== binding || projectOf(id)?.id !== project.id || targetChip() !== chip) return
-    const chosen = bound as { projectId?: string; partId?: string } | null
-    if (!chosen?.partId || (chip !== undefined && chosen.projectId !== project.id)) return
-    const part = parts.find(item => item.partId === chosen.partId)
-    const confirmed = review.getSnapshot().confirmed?.find(row => row.projectId === project.id && row.partId === chosen.partId)
-    if (part && confirmed) return { ...confirmed, name: part.name, fromDraft: chip !== undefined }
+    const confirmed = part?.partId ? confirmedFor(part.partId) : undefined
+    if (!part || !confirmed) return
+    if (draft) {
+      if (part.slug !== draft.part || (part.currentRevision ?? null) !== draft.revision) return
+    } else {
+      const current = projected()
+      if (current?.projectId !== project.id || current.slug !== active?.slug || part.slug !== current.slug) return
+    }
+    return { ...confirmed, name: part.name, fromDraft: !!draft }
   }
   ctx.effect(() => ctx.inputTriggers.registerSource(constraintSource(currentConstraints)), 'castudio.constraint-source')
   ctx.on('conversation/input-modes', ({ sessionId, ctx: scope }) => {
@@ -401,34 +501,42 @@ export function apply(ctx: Context): void {
     }
   })
   // The first turn is an analysis request. Only the explicit confirmation submits reviewed dimensions.
-  let confirming: Context | undefined
+  const sheets = createSheetSubmission()
   ctx.on('conversation/review-prompt', (binding, attempt) => {
     const { sessionId, ctx: scope } = binding
-    if (!projectOf(sessionId)) return
+    const project = projectOf(sessionId)
+    if (!project) return
     if (!attempt.draftSnapshot.trim() && !attempt.attachmentIds.length) return
-    const state = reviewFor(scope, sessionId).getSnapshot()
-    if (!state.enabled) return
-    if (confirming === scope && state.sheet) return state.sheet.clear ? clearReviewedRows : reviewedPrompt('', state.sheet.rows)
-    const drawings = ctx.conversation.draftImageUrls(attempt.attachmentIds)
-    reviewFor(scope, sessionId).set({ ...state, drawings })
-    const targeted = ctx.conversation.input.for(scope).state.getSnapshot().occurrences.some(item => item.source === CAD_PART_SOURCE)
-      || !!ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.cadPart
-    return attempt.draftSnapshot + '\n' + (targeted ? analysisRequest : newPartAnalysisRequest)
+    // Capture the mode and reviewed text in this turn, before an async
+    // editor confirmation can outlive the originating click.
+    const shell = ctx.conversation.input.for(scope)
+    const confirming = sheets.isConfirmation(shell)
+    const chips = shell.state.getSnapshot().occurrences
+    const text = !reviewFor(scope, sessionId).getSnapshot().enabled ? undefined
+      : confirming ? attempt.draftSnapshot
+      : attempt.draftSnapshot + '\n' + (hasEditTarget(
+        sessionId, project.id, controller.snapshot.getSnapshot().editTargets?.[sessionId]?.projectId, chips,
+      ) ? analysisRequest : newPartAnalysisRequest)
+    const checkPick = !confirming && !chips.some(item => item.source === CAD_REFERENCE_SOURCE)
+    const pending = parameterReviews.get(sessionId)?.(attempt.signal, (receipt) => {
+      reviewedPublications.set(attempt.signal, receipt)
+    }, checkPick)
+    if (!pending) return text
+    return {
+      ...(text === undefined ? {} : { text }),
+      pending: pending.then(ok => ok && onScreen(sessionId)
+        && projectOf(sessionId)?.id === project.id && ctx.sessions.binding(sessionId)?.ctx === scope),
+    }
   })
   const reviewFace = (id: SessionId): ReviewFace => {
     const scope = boundSession(id).ctx
     const review = reviewFor(scope, id)
     return {
       hooks: { review },
-
-      change: state => review.set(state),
+      change: (state) => { review.set(state) },
       confirm(state, input) {
-        const shell = ctx.conversation.input.for(scope)
-        if (!state.sheet || review.getSnapshot() !== state || shell.state.getSnapshot() !== input) return
-        if (input.draft || input.attachmentIds.length || ctx.sessions.list.getSnapshot().byId[id]?.running) return
-        shell.setDraft(state.sheet.clear ? clearReviewedRows : state.sheet.rows.join('\n') || continueWithoutRows)
-        confirming = scope
-        try { shell.submit(state.sheet.mode, 'click') } finally { confirming = undefined }
+        if (!state.enabled || !state.sheet || review.getSnapshot() !== state || ctx.sessions.list.getSnapshot().byId[id]?.running) return
+        sheets.submit(ctx.conversation.input.for(scope), input, state.sheet)
       },
     }
   }

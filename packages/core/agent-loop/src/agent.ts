@@ -348,6 +348,11 @@ export class ReactLoopAgent implements Agent {
     }
     phase.turn = turn
     let turnEnds: TurnEndReason | null = null
+    let cutoff: StepEndReason | undefined
+    let recovery: UserMessage | undefined
+    // Re-read the inbox after the asynchronous recovery hook. A user may have steered meanwhile.
+    const canResume = () => !this.inbox.hasPending
+    let resumed = 0
     let target: InboxTarget = 'next-turn'
     try {
       while (true) {
@@ -358,7 +363,15 @@ export class ReactLoopAgent implements Agent {
           turnEnds = { kind: 'blocked' }
           return false
         }
+        let truncated = false
         try {
+          if (recovery && decision.messages.some(message => message.id === recovery?.id)) {
+            // Only this explicit recovery can resolve the cutoff. Ordinary
+            // steering retains the original sticky turn-end reason.
+            cutoff = undefined
+            resumed++
+          }
+          recovery = undefined
           if (turnEnds && decision.messages.length === 0) break
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
@@ -374,12 +387,14 @@ export class ReactLoopAgent implements Agent {
             if (session === this.session) toolRecovery.observe(event)
           })
           try {
-            // max-tokens is sticky: once any step hits the ceiling, later steps
-            // that complete normally must not downgrade the turn outcome.
             const stepEnd = await this.step(decision)
-            // max-tokens stays sticky: a later completed step must not
-            // downgrade the turn outcome.
-            if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
+            if (stepEnd?.kind === 'max-tokens') {
+              truncated = cutoff === undefined
+              cutoff = stepEnd
+            }
+            // A tool result still needs a model step even if an earlier cutoff
+            // must remain visible in the final turn record.
+            turnEnds = stepEnd === null ? null : cutoff ?? stepEnd
           } catch (error: unknown) {
             try {
               for (const event of toolRecovery.results()) {
@@ -404,6 +419,14 @@ export class ReactLoopAgent implements Agent {
         if (turnEnds && this.inbox.nextStep.length === 0) {
           await this.dispatch.serial('agent/turn-stopping', { turn, signal })
           signal.throwIfAborted()
+        }
+        if (truncated && canResume()) {
+          const proposal = await this.dispatch.serial('agent/output-limit', { turn, step, resumed, signal })
+          signal.throwIfAborted()
+          if (proposal && proposal !== 'stop' && proposal.source.kind !== 'user' && canResume()) {
+            recovery = proposal
+            this.inbox.append('next-step', proposal)
+          }
         }
         if (turnEnds && this.inbox.nextStep.length === 0) break
         target = 'next-step'
@@ -458,11 +481,8 @@ export class ReactLoopAgent implements Agent {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
       const sections = renderContextSections(currentContext)
-      if (formatRetries > 0) {
-        // Failed output is absent from history. Supply only a fixed protocol hint for this step.
-        const text = toolRepairHints[formatRetries - 1] ?? toolRepairHints[0]
-        sections.push({ name: 'tool-call-recovery', text })
-      }
+      const hint = formatRetries > 0 ? toolRepairHints[formatRetries - 1] : undefined
+      if (hint !== undefined) sections.push({ name: 'tool-call-recovery', text: hint })
       const context = this.runtimeContext.project(joinContextSections(sections), sections)
       signal.throwIfAborted()
       const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true

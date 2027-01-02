@@ -17,11 +17,11 @@ it('stages only the Studio solid and explicit surface modules beside the server'
   const expected = [
     'experimental-catpart',
     ...['datums', 'datums_design', 'datums_layout', 'datums_part', 'datums_reader'].map(name => 'b33_' + name),
-    ...['brep', 'design', 'extended', 'fillet', 'model', 'outline', 'outline_source', 'placement', 'pockets',
+    ...['brep', 'closed_solid', 'design', 'extended', 'face_solid', 'fillet', 'intersection_solid', 'model', 'native_reference', 'outline', 'outline_source', 'placement', 'pockets',
       'preview', 'rect', 'shaft', 'relations', 'relations_design',
       'relations_writer', 'revision', 'round', 'sheet_geometry', 'sheet_part', 'sheet_source', 'solid_edits',
       'spline_basis', 'spline_carrier', 'spline_design', 'spline_relations', 'spline_revision', 'spline_stream',
-      'step', 'upper', 'writer'].map(name => 'independent_' + name),
+      'step', 'step_solid', 'step_topology', 'upper', 'writer'].map(name => 'independent_' + name),
   ].map(name => name + '.py').sort()
   expect(readdirSync(join(staged, 'scripts')).sort()).toEqual(expected)
   for (const name of expected) {
@@ -76,7 +76,7 @@ it.each([
   { DSH_PACKAGING_PRESET: 'production' },
   { DSH_DESKTOP_UNSIGNED: '0' },
   { DSH_DESKTOP_AUTO_UPDATE_ENV: 'production' },
-])('excludes internal writer inputs from %j releases', (env) => {
+])('excludes internal writer inputs from %j releases', env => {
   expect(internalCatpartSource(source, env)).toBeUndefined()
   expect(() => internalCatpartSource(source, { ...env, COSERVE_INTERNAL_CATPART: '1' })).toThrow(/release preset/)
   expect(() => internalCatpartSource(source, { ...env, COSERVE_INTERNAL_CATPART_DIR: source })).toThrow(/release preset/)
@@ -92,9 +92,15 @@ it('builds the independent writer from project resources for internal Desktop on
   stageCAStudioResources(source, output, frontend, bundle)
   const revision = readFileSync(join(bundle, 'REVISION'), 'utf8').trim()
   const writer = join(output, 'resources', 'catpart', revision)
-  for (const file of ['LICENSE', 'PROVENANCE.txt', 'REVISION', 'catre/__init__.py']) {
+  for (const file of ['LICENSE', 'REVISION', 'catre/__init__.py']) {
     expect(readFileSync(join(writer, file))).toEqual(readFileSync(join(bundle, file)))
   }
+  const notice = readFileSync(join(writer, 'PROVENANCE.txt'), 'utf8')
+  expect(notice).toContain(revision)
+  expect(notice).toContain('only the dimension reader')
+  const reader = readFileSync(join(writer, 'catre/r21_trial.py'), 'utf8')
+  expect([...reader.matchAll(/^def (\w+)\(/gm)].map(match => match[1])).toEqual(['require', 'node', 'dimensions'])
+  expect(reader).not.toMatch(/catpart\.rewrite|template_required|plan_rewrite/)
   expect(existsSync(join(output, 'scripts', 'experimental-catpart.py'))).toBe(true)
   expect(existsSync(join(output, 'scripts', 'CATPART-SOURCES.txt'))).toBe(true)
   expect(existsSync(join(output, 'bundled-plugins'))).toBe(false)

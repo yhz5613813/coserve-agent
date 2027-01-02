@@ -27,9 +27,14 @@ import type {} from '@deepseek-ai/dsh-settings'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   caStudioFetch,
+  cadReferenceDenial,
+  canChoosePart,
+  partInventory,
+  readProjectParts,
   isPreparedCadWorkspace,
   readTarget,
   cadScopes,
+  describeBody,
   describeCadFace,
   describeRegion,
   parseCAStudioViewportState,
@@ -42,9 +47,13 @@ import type {
   CAStudioViewportState,
 } from '@deepseek-ai/dsh-castudio-context'
 
-import { confirmedCheck, measurableRow, unverifiedRows } from './confirmed.ts'
+import { confirmedCheck, measurableRow, requirementReferences, unverifiedRows } from './confirmed.ts'
 import { candidateViews, detailCamera, xyz } from './candidate-views.ts'
-import { referenceImage } from './reference-image.ts'
+import { candidateChecks, candidateStep, changeEvidence, connectionNotice, regionCandidates, repeatedChange } from './change-evidence.ts'
+import { inspectionPage, parameterChecks, readAcceptedJob } from './job-feedback.ts'
+import { registerCatiaTool } from './catia.ts'
+import { buildLog, differences, locateTarget, measurableReadings, mergeReadings, photoConflicts, readFirst, saidByUser, structureChecks, targetFirst, unanswered, unseenChanges, usableReadings, userNotes, type PartNotes, type ReadingRow, type StructureReport } from './readings.ts'
+import { pixelRegion, referenceImage } from './reference-image.ts'
 import { inspectReferenceFile, referenceDenied, referenceImageSchema, renderReferenceImage, replayReference, usesReferenceHandle } from './reference-file.ts'
 import { correction, deliveryHandoff, endStages, observeCadResult, progressHandoff, writeKey, writeRecovery, type Recovery } from './continuation.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -56,10 +65,7 @@ export const name = 'tool-castudio'
 export const inject = ['tools']
 
 function inspectionBaseline(args: {
-  baselineStepPath?: string
-  baselineRun?: string
-  baselineRevision?: string
-  baselineHash?: string
+  baselineStepPath?: string; baselineRun?: string; baselineRevision?: string; baselineHash?: string
 }) {
   const { baselineStepPath: path, baselineRun: build, baselineRevision: revision, baselineHash: hash } = args
   if ([path, build, revision, hash].every(value => value === undefined)) return
@@ -74,28 +80,18 @@ function inspectionBaseline(args: {
 
 type InspectionInput = { sha256: string; input_units: string[] }
 type InspectionMaterial = { material_valid: boolean; solid_count: number }
-type InspectionCheck = { request: { role?: string; target?: number; depths?: number[]; annotation?: string }; status: string }
+type InspectionCheck = { request: { role?: string; target?: number; depths?: number[]; annotation?: string; confirmed?: boolean }; status: string; reviewOnly?: boolean }
 
-function inspectionFeedback(text: string, expected?: string) {
+function inspectionFeedback(text: string, expected?: string, confirmed?: string[]) {
   const job: {
-    state: string
-    stale?: boolean
-    staleInputs?: string[]
-    source?: { sha256: string }
-    baseline?: { sha256: string }
+    id: string; state: string; stale?: boolean; staleInputs?: string[]; source?: { sha256: string; build?: string; path?: string }; baseline?: { sha256: string }
+    verification?: string
     result?: {
-      source: InspectionInput
-      summary: InspectionMaterial
-      baseline?: InspectionInput & { summary: InspectionMaterial }
+      source: InspectionInput; summary: InspectionMaterial; baseline?: InspectionInput & { summary: InspectionMaterial }
       features?: { checks: InspectionCheck[] }
       comparison?: {
-        status: string
-        boolean_valid: boolean
-        volume_balance_valid: boolean
-        missing_volume_mm3: number
-        excess_volume_mm3: number
-        missing_bbox_mm?: unknown
-        excess_bbox_mm?: unknown
+        status: string; boolean_valid: boolean; volume_balance_valid: boolean
+        missing_volume_mm3: number; excess_volume_mm3: number; missing_bbox_mm?: unknown; excess_bbox_mm?: unknown
       }
     }
   } = JSON.parse(text)
@@ -103,6 +99,12 @@ function inspectionFeedback(text: string, expected?: string) {
     throw new Error('Unverified baseline. The inspection did not snapshot the requested STEP digest.')
   const report = job.result
   const checks = report?.features?.checks ?? []
+  if (job.state === 'succeeded' && !checks.some(({ request, status }) =>
+    status === 'fail' || request.target != null || request.depths != null || request.annotation != null)) {
+    job.verification = checks.length
+      ? '仅量测，未判定是否满足要求。不要将本次 inspectionRun 用作通过依据。'
+      : '没有检查项，验收未验证。不要将本次 inspectionRun 用作通过依据。'
+  }
   const comparing = !!(job.baseline || report?.baseline || report?.comparison)
   if (job.state === 'queued' || job.state === 'running') return text
   const before = report?.baseline
@@ -112,7 +114,17 @@ function inspectionFeedback(text: string, expected?: string) {
     && report?.source && !!job.source?.sha256 && report.source.sha256 === job.source.sha256
     && report.summary.material_valid && report.source.input_units.length === 1 && !!report.source.input_units[0]?.trim()
   const unusableChecks = checks.length && (stale || (report?.source && !fresh))
-  if (!comparing && !unusableChecks && !checks.some(check => check.request.role)) return text
+  let pendingReview
+  if (fresh && !comparing && job.source?.build && confirmed?.length
+    && checks.some(c => c.reviewOnly && c.request.confirmed)
+    && checks.every(c => c.status === 'pass' || c.status === 'unknown' && c.reviewOnly && c.request.confirmed)) {
+    const rows = confirmed.filter(measurableRow)
+    if (rows.length && !unverifiedRows(checks, rows, true).length)
+      pendingReview = { run: job.source.build, inspectionRun: job.id, stepPath: job.source.path,
+        note: '数值在范围内，对象仍待复核。已授权保存时用上述 run 和 inspectionRun 保存待复核版，不能称验收通过。' }
+  }
+  if (!comparing && !unusableChecks && !checks.some(check => check.request.role))
+    return pendingReview || job.verification ? JSON.stringify({ ...job, pendingReview }) : text
   const comparable = fresh && before && !!job.baseline?.sha256 && before.sha256 === job.baseline.sha256
     && before.input_units.length === 1
     && before.input_units[0] === report.source.input_units[0]
@@ -136,10 +148,36 @@ function inspectionFeedback(text: string, expected?: string) {
       excess_mm3: delta.excess_volume_mm3, excess_bbox_mm: delta.excess_bbox_mm,
     } : 'Unverified. Check input digests, freshness, matching units, solid validity and comparison warnings.' }),
   }
-  return JSON.stringify({ localReview, ...job })
+  return JSON.stringify({ localReview, ...job, pendingReview })
 }
 
-type RepairReview = { revision: string; checks: { title: string; status: string; actual: string }[] }
+type RepairReview = { revision: string; checks: { title: string; status: string; actual: string }[]; references: string[] }
+
+// A clearance or interference alone says nothing about intent. Require a measured
+// former face patch and a determinate loss on a corresponding pair.
+function lostFaceContact(report: Record<string, unknown>, canAsk: boolean, expectedBase?: string) {
+  const { baseline, changes, connections, contacts, body_count } = report
+  if (!baseline || typeof baseline !== 'object' || !('sha256' in baseline)
+    || typeof baseline.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(baseline.sha256)
+    || (expectedBase && baseline.sha256 !== expectedBase) || baseline.sha256 === report.sha256
+    || !changes || typeof changes !== 'object' || !('status' in changes) || changes.status !== 'measured'
+    || !('before_count' in changes) || typeof changes.before_count !== 'number' || typeof body_count !== 'number') return
+  const links = connections && typeof connections === 'object' && 'samples' in connections ? connections : undefined
+  if (links && (!('mapping' in links) || links.mapping !== 'inferred' && links.mapping !== 'partial')) return
+  const samples = links?.samples ?? contacts
+  if (!Array.isArray(samples)) return
+  const pair = (ids: unknown, count: number) => Array.isArray(ids) && ids.length === 2 && ids[0] !== ids[1]
+    && ids.every(id => Number.isSafeInteger(id) && id > 0 && id <= count)
+  for (const sample of samples) {
+    if (!pair(sample?.pair, body_count) || !pair(sample.beforePair, changes.before_count)
+      || sample.beforeStatus !== 'touching' || sample.beforeContactPatch?.kind !== 'face'
+      || !Number.isFinite(sample.beforeContactPatch.areaMm2) || sample.beforeContactPatch.areaMm2 <= 0) continue
+    if (sample.kind === 'lostContact' && sample.status === 'separated' && Number.isFinite(sample.distance_mm) && sample.distance_mm > 0
+      || sample.kind === 'weakenedContact' && sample.status === 'touching' && ['edge', 'point'].includes(sample.contactPatch?.kind))
+      return { pair: sample.pair.join(' / '), separated: sample.status === 'separated',
+        advisory: !canAsk || !!links && 'mapping' in links && links.mapping === 'partial' }
+  }
+}
 
 // This object lives only as long as the selected target's current user turn.
 // An accepted build spends one attempt. Notebook edits share one attempt
@@ -167,16 +205,19 @@ class RepairBudget {
       if (this.measured.has(i) && check.status === 'unknown') regression = true
       if (check.status !== 'unknown') this.measured.add(i)
     })
-    this.stop = regression ? '出现新失败或失去测量依据' : !failed.size ? '无可自动修正的失败项'
+    this.stop = regression ? '出现新失败或失去测量依据' : !review.checks.length ? '没有可自动核验的条目，不能称为验收通过'
+      : !failed.size && review.checks.some(check => check.status === 'unknown') ? '仍有未验证项，不能称为验收通过'
+      : !failed.size ? '无可自动修正的失败项'
       : this.failures && failed.size >= this.failures.size ? '失败项未减少'
         : this.used >= this.limit ? '修复预算已用尽' : ''
     this.failures = failed
     this.run = undefined
     this.cells = 0
     this.executed = false
-    const instruction = this.stop ? this.stop + '。停止修改，报告验收结果和遗留项。'
+    const instruction = this.stop ? this.stop + '。停止修改，报告验收结果和遗留项。' +
+      (review.references.length ? '请用户在工作台逐项核对本版参考要求，标记“已解决”或“需修改”。等待用户反馈，全部通过后才可导出。' : '')
       : '继续自动修复，仅修正以下实测不满足项（约束、实测）：' + problems.join('、') +
-        '。读取最新源码，保持已通过项、数据来源和公差不变，按原工作流构建、检查、发布并复核。不得改写清单、改换目标或绕过确认。缺依据先停下询问。'
+        '。读取最新源码，保持已通过项、数据来源和公差不变，按原工作流构建、检查、发布并复核。不得改写清单、改换目标或绕过确认。若判断是清单条目理解错了，不要照错的改，停下说明矛盾并请用户更正该条。缺依据先停下询问。'
     return { limit: this.limit, used: this.used, remaining: this.limit - this.used, next: this.stop ? 'stop' : 'repair', instruction }
   }
 
@@ -238,6 +279,8 @@ const DEFAULT_STATE_TIMEOUT_MS = 3_000
 
 /** Default bound for one viewport command; above the service's own 10-second answer window. */
 const DEFAULT_COMMAND_TIMEOUT_MS = 12_000
+// One status call can cover four bounded Studio waits plus transport overhead.
+const DEFAULT_POLL_TIMEOUT_MS = 36_000
 
 /** Cold marimo startup and full graph runs can exceed a viewport command. */
 const DEFAULT_NOTEBOOK_TIMEOUT_MS = 180_000
@@ -334,8 +377,7 @@ function matchesFormulaPage(native: Record<string, unknown>, start: number, tree
   let end = start
   for (const driver of drivers) {
     if (!driver || !Array.isArray(driver.formulas) || !driver.formulas.length
-      || (driver.targets !== undefined && (!Array.isArray(driver.targets) ||
-        driver.targets.length !== driver.formulas.length))) return false
+      || (driver.targets !== undefined && (!Array.isArray(driver.targets) || driver.targets.length !== driver.formulas.length))) return false
     end += driver.formulas.length
   }
   return end > start && end <= formulaCount && nextFormulaOffset === (end < formulaCount ? end : undefined)
@@ -777,7 +819,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
       typeof mesh.id === 'string' && typeof mesh.name === 'string',
   )
   const hidden = meshes.filter(mesh => mesh.visible === false).length
-  const face = [describeCadFace(state.selection?.cadFace), describeRegion(state.selection?.regionContext)].filter(Boolean).join(' · ')
+  const face = [describeCadFace(state.selection?.cadFace), describeBody(state.selection?.body), describeRegion(state.selection?.regionContext)].filter(Boolean).join(' · ')
   const selection = state.selection
   const options = state.options
   const camera = state.camera
@@ -810,7 +852,7 @@ function projectState(state: CAStudioViewportState): ProjectedState {
       ortho: options.ortho === true,
       section: typeof options.section === 'number' ? options.section : 100,
       explode: typeof options.explode === 'number' ? options.explode : 0,
-      mode: options.mode === 'face' ? 'face' : 'component',
+      mode: ['face', 'region', 'body'].includes(options.mode) ? options.mode : 'component',
     },
     camera: camera === null || typeof camera !== 'object'
       ? null
@@ -878,7 +920,7 @@ interface OptionsInput {
   ortho?: boolean
   section?: number
   explode?: number
-  mode?: 'component' | 'face'
+  mode?: 'component' | 'face' | 'region' | 'body'
 }
 
 /** Build the whitelist command body for one validated action. */
@@ -911,8 +953,43 @@ function buildCommand(
   }
 }
 
+const fileEditors = ['edit', 'write', 'apply_patch', 'patch', 'multi_edit', 'str_replace_editor']
+
+function cadToolDenial(name: string, scope: NonNullable<ReturnType<typeof cadScopes.get>>) {
+  const denied = `${name} did not run. Do not retry it or use another tool to bypass CAD protections. `
+  if (name === 'run_code') return denied + 'CAD blocks arbitrary execution. If PTC exposes only run_code, ask the user to switch to the standard native tools preset so cad_part is directly available. Leave the model unchanged.'
+  if (name === 'working_directory') return denied + 'Changing directory is blocked. Omit cd to read the working directory.'
+  if (!fileEditors.includes(name) && !['shell', 'bash', 'pwsh', 'powershell', 'terminal'].includes(name))
+    return denied + 'This tool is unavailable in a CAD workspace. Use allowed reads or report the unavailable operation.'
+  const { target } = scope
+  const referenceDenial = cadReferenceDenial(scope)
+  if (referenceDenial) return denied + referenceDenial
+  if (scope.intent === 'read_only') return denied + 'This task is read-only. Answer using reads only.'
+  if (scope.intent === 'blocked' || scope.paused) return denied + 'Work is paused. Report the blocker and leave the model unchanged.'
+  if (scope.creation === 'conflict') return denied + 'For an independent part, ask the user to clear the selected write target first.'
+  if (!target) {
+    if (!scope.project) return denied + 'CAD workspace is offline or unavailable. Reconnect before editing.'
+    return denied + 'No write target. References are read-only. To edit an existing part, use cad_part action=parts and request confirmation with choose if listed. Otherwise ask the user to select it as the write target.'
+      + (scope.canCreate && (!scope.reviewing || scope.creationAnalysisId)
+        ? ' Only for a requested independent part, use cad_part action=create with name to request confirmation.' : '')
+  }
+  if (target.dirty) return denied + 'Unsaved draft. Ask the user to resolve the draft before editing.'
+  if (scope.reviewing) return denied + 'Read and inspect only until the user confirms the constraints.'
+  if (scope.pending?.poll) return denied + scope.pending.next
+  const uncertain = scope.unknownWrites?.get('model')
+  if (uncertain) return denied + uncertain.next
+  if (target.revision && !target.primarySource) return denied + 'Published entry unavailable. Review the selected part before editing.'
+  if (target.primarySource?.startsWith('parametric/'))
+    return denied + 'For this notebook use cad_part action=parametric, start if needed, then action=cells. Use action=edit_cell with the exact cell id in cell and full updated cell code in candidate, then action=run_cells. Check errors before publish_parametric.'
+  const source = target.primarySource ? 'source=' + JSON.stringify(target.primarySource) : 'source set to the chosen filename'
+  return denied + 'Use read, glob or grep for file queries. Only edit the selected part with cad_part. References are read-only. '
+    + (target.primarySource ? '' : 'Use action=files first. Ask which root Python entry to use if ambiguous. If none exists, use action=build with source="design.py" and complete candidate only. ')
+    + `For existing code call cad_part action=source with ${source}, then cad_part action=build with the same source, the returned expectedSourceHash and complete updated Python in candidate. `
+    + 'Do not send a diff or expectedSource. Preserve manual edits. For a saved rebuild omit candidate.'
+}
+
 /**
- * Register the `cad_workbench` tool for the lifetime of `ctx`.
+ * Register the CAD tools and restrict direct workspace operations for the lifetime of `ctx`.
  * @param ctx - plugin context; the registration is disposed with it.
  * @param config - service origin and the two request timeout bounds.
  * @returns when the tool is registered.
@@ -922,22 +999,71 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const limit = config.repairBudget ?? Number(process.env.COSERVE_CAD_REPAIR_BUDGET ?? 2)
   if (!Number.isInteger(limit) || limit < 0 || limit > 5) throw new TypeError('repairBudget must be an integer from 0 to 5')
   const repairs = new WeakMap<object, RepairBudget>()
+  // Re-reading the same bytes must not reset the retry budget for rejected dimensions.
+  const manualConflicts = new WeakMap<object, { hash: string; rejected: string; stopped: boolean }>()
+  const adjusted = new WeakMap<object, { hash?: string; source?: string }>()
+  const reread = { stage: '核对手调参数', next: '用 cad_part source 重读最新源码和 revision，保留手调值和参数引用。优先用 parameterEdit 单独改尺寸。仅当用户明确指定参数变更且 parameterEdit 不适用时，才可在完整 candidate 中用 parameterChanges 声明这些变更。冲突本身不代表用户授权。添加特征时在最新源码上修改并传新 expectedSourceHash。不要复用旧 run 或检查结果。' }
   const buildConflicts = new WeakMap<object, number>()
-  // Only a prior source read can authorize restoring a missing final newline.
-  const sourceReads = new WeakMap<object, { source: string; hash: string; withoutEol: string }>()
+  const rejectedCheck = new WeakMap<object, string>()
+  const rejectedInput = new WeakMap<object, string>()
+  const requirementRefs = requirementReferences()
+  // Legacy echoes can recover line endings only from this target’s prior source read.
+  type Evidence = {
+    run: string
+    target: string
+    revision: string | null
+    stepPath: string
+    focusBounds: number[] | undefined
+    readings: ReturnType<typeof measurableReadings> | undefined
+    report: Record<string, unknown> & StructureReport
+  }
+  const comparisons = new WeakMap<object, Evidence>()
+  type ContactLoss = NonNullable<ReturnType<typeof lostFaceContact>> & { hash: string }
+  const contactLosses = new WeakMap<object, Map<string, Map<string, ContactLoss>>>()
+  const previewed = new WeakMap<object, Set<string>>()
+  const declined = new WeakMap<object, string>()
+  // Records follow the live session and part. The tool arguments that created them stay in the session log.
+  const partNotes = new WeakMap<object, Map<string, PartNotes>>()
+  // The revision this user turn started from. A draft published within the turn is not yet a user edit.
+  const turnBase = new WeakMap<object, string | null>()
+  const explained = new WeakMap<object, Set<string>>()
+  const targetAsked = new WeakSet<object>()
+  // A wrong quotation is returned once per turn. After that the row loses its attribution instead of blocking the work.
+  const misquoted = new WeakSet<object>()
+  // Rows recorded with task wait here until the turn has a write target.
+  const recorded = new WeakMap<object, ReadingRow[]>()
+  // Photos opened since records were last submitted.
+  const looked = new WeakMap<object, Set<number>>()
+  const newEntries = new WeakMap<object, { target: object; run: string; source: string; text: string }>()
+  const sourceReads = new WeakMap<object, { source: string; hash: string; echoes: Set<string> }>()
   type Notebook = { editorId: string; revision: string | null; cells: Map<string, string> }
   const notebookEditors = new WeakMap<object, Notebook>()
   const writing = new WeakSet<object>()
   const recoveries = new WeakMap<object, Recovery>()
   const origin = resolveCAStudioOrigin(config.url)
   const { stateTimeoutMs, commandTimeoutMs } = validateConfig(config)
+  registerCatiaTool(ctx, origin, stateTimeoutMs, writing)
+
+  // Step tool schemas are assembled before agent/pre-step. Hide direct editors
+  // on the CAD agent before its first request, keeping the execution guard for
+  // stale calls and workspaces that are bound after the agent was created.
+  ctx.on('agent/created', async ({ agent }) => {
+    const cwd = agent.session.header.cwd
+    if (cwd && await isPreparedCadWorkspace(cwd)) {
+      const deny = [...fileEditors, 'present'].filter(name => ctx.tools.get(name) !== undefined)
+      if (deny.length) agent.ctx.tools.restrict({ deny })
+    }
+    return undefined
+  })
 
   ctx.on('tools/result', (exec, result) => {
     const scope = exec.agent && cadScopes.get(exec.agent.session)
-    if (scope) observeCadResult(scope, exec, result, recoveries.get(exec))
+    if (!scope) return
+    if (exec.name === 'cad_part' && !result.isError) rejectedInput.delete(scope)
+    observeCadResult(scope, exec, result, recoveries.get(exec))
   })
 
-  ctx.tools.guard((exec) => {
+  ctx.tools.guard(exec => {
     const session = exec.agent?.session
     const scope = session && cadScopes.get(session)
     const args = exec.arguments
@@ -957,29 +1083,80 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const route = session.requestHeader()?.config ?? exec.agent?.options
       if (!ctx.get('llm') || !route?.provider || !route.model) return { kind: 'deny', reason: 'No active CAD vision route.' }
     }
-    if (session && cadScopes.has(session) && !['cad_part', 'cad_workbench', 'read', 'read_image', 'grep', 'glob', 'ask_user_question', 'skill', 'todo_write'].includes(exec.name))
-      return { kind: 'deny', reason: 'CAD writes and commands require cad_part and the session’s selected part. Do not retry edit. For a replacement, call cad_part action=source, then action=build with its expectedSourceHash and complete candidate. Do not echo expectedSource.' }
+    const scope = session && cadScopes.get(session)
+    if (scope && !['cad_part', 'cad_workbench', 'catpart_export', 'catia_tools', 'read', 'read_image', 'grep', 'glob', 'ask_user_question',
+      'skill', 'todo_write', 'get_goal', 'job_list', 'job_output', 'exit_plan_mode'].includes(exec.name)) {
+      const args = exec.arguments
+      if (exec.name === 'working_directory' && args && typeof args === 'object' && !('cd' in args)) return next()
+      if (exec.name === 'str_replace_editor' && args && typeof args === 'object' && 'command' in args && args.command === 'view')
+        return { kind: 'deny', reason: 'Use read for file queries or cad_part action=source for the selected model.' }
+      const reason = cadToolDenial(exec.name, scope)
+      if (fileEditors.includes(exec.name) && scope.target?.primarySource &&
+          !scope.target.dirty && !scope.reviewing && !scope.paused && !scope.pending && !scope.repairPrompt &&
+          !scope.unknownWrites?.size && !scope.reminders && scope.creation !== 'conflict' &&
+          scope.intent !== 'blocked' && scope.intent !== 'read_only') {
+        scope.pending = { stage: '核对建模编辑', advisory: true,
+          next: scope.target.primarySource.startsWith('parametric/')
+            ? '普通文件编辑没有执行。若已获授权且修改尚未完成，用 cad_part 查看 parametric 和 cells，按单元 id 用 edit_cell 修改后 run_cells 检查。'
+            : '普通文件编辑没有执行。若用户要求修改当前零件且尚未完成，请用 cad_part action=source 读取当前入口，再用 action=build 提交 expectedSourceHash 和修改后的完整 candidate。保留手调值。未获授权时只说明情况，不执行写入。' }
+      }
+      return { kind: 'deny', reason }
+    }
     return next()
   })
   ctx.tools.register(defineTool({
     name: 'cad_part',
-    description: 'Without a target use create with name to ask the user to create and bind a new independent part. Never use create to edit an existing part. Otherwise operate only on the selected CAD target. Check files. Optionally use design to read the target’s published features, drivers and dependencies without running an export. To rebuild saved code use build with source alone. For one driving input use build with parameterEdit. Use design by parameter for dependencies and features for affectedLines. For a replacement read action=source first, then build with expectedSourceHash and complete candidate. New root entries need source and candidate only. Ask before choosing among multiple entries. Use task to update scope. Check job status by run. Inspect or publish only as requested. For publication supply run, inspectionRun for local checks and primaryModel for multiple STEPs. Never confirm overwrites. Reuse sourceHash for checks. Face numbers belong only to that STEP digest. See castudio skill for editor, simulation and assembly actions.',
+    description: 'Work on the selected CAD part. parts lists without selecting. Without a target, choose a listed partId for confirmation or create a distinctly named new part only. Use task for scope. Check files and ask if the entry is ambiguous. To rebuild, use build with source alone. For one input use parameterEdit. Query design for published drivers and dependencies, features for affectedLines. For replacements read source then build with expectedSourceHash and complete candidate. New entries need only source and candidate. Poll status or inspection by run only while preparing, queued or running. Reuse successful results, including candidateReview geometry and views. Inspect or publish only as requested. Face numbers require the same STEP digest. Publish with run, inspectionRun for judged checks and primaryModel for multiple STEPs. Never confirm overwrites. See castudio skill for editor, simulation and assembly.',
     parameters: {
       action: { type: 'string', required: true, enum: [
-        'task', 'create', 'files', 'source', 'build', 'builds', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
-        'publish_parametric', 'inspect', 'inspection', 'candidate_views', 'features', 'design', 'reference', 'reference_file', 'reference_image', 'assembly', 'assembly_history', 'save_assembly', 'restore_assembly', 'relations',
+        'propose_constraints',
+        'task', 'parts', 'choose', 'create', 'files', 'source', 'build', 'builds', 'status', 'publish', 'parametric', 'template', 'start', 'cells', 'edit_cell', 'insert_cell', 'run_cells',
+        'publish_parametric', 'inspect', 'inspection', 'candidate_views', 'change_evidence', 'features', 'design', 'reference', 'reference_file', 'reference_image', 'assembly', 'assembly_history', 'save_assembly', 'restore_assembly', 'relations',
         'thermal_schema', 'thermal_inspect', 'thermal_inspection', 'thermal_surface', 'thermal_resolve', 'thermal_validate',
         'thermal', 'thermal_start', 'thermal_status', 'thermal_cancel', 'thermal_publish',
         'structural', 'structural_inspect', 'structural_start', 'structural_status', 'structural_cancel',
         'optimization_driver', 'optimization_list', 'optimization_start', 'optimization_status', 'optimization_cancel',
         'optimization_resume', 'optimization_delivery', 'optimization_deliveries',
       ] },
+      constraints: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        kind: { type: 'string', required: true, enum: ['numeric', 'requirement', 'reference', 'keep'] },
+        subject: { type: 'string' }, attribute: { type: 'string' }, index: { type: 'integer' },
+        value: { type: 'number' }, unit: { type: 'string', enum: ['mm', 'cm', 'm', 'in', '°', 'count'] },
+        tolerance: { type: 'number' }, comparison: { type: 'string', enum: ['≥', '≤', '>', '<'] },
+        imageIndex: { type: 'integer' }, region: { type: 'array', items: { type: 'number' } },
+        quote: { type: 'string', description: 'Required for requirement. The exact user words behind the row. Put your interpretation in attribute.' },
+      } } },
+      readings: { type: 'array', description: 'For task before writing code, for build, or for status to correct records on the same run. build and status replace all earlier records of this part, task adds to them. With photos, count on the photos first and record 5–8 layout facts (at most 12 rows) with task: counts per side, long and short members separately, flush tops, which part lies outside or above another. Use wording when the user’s words are broad, use a term loosely or seem to disagree with a photo. Trust the user on what a photo shows and which way it faces. Results compare the model with these records. They can be wrong, so never change a correct model to fit a wrong record.', items: { type: 'object', additionalProperties: false, properties: {
+        kind: { type: 'string', required: true, enum: ['wording', 'count', 'flush', 'beyond'], description: 'wording: quote and meaning. count: part and count, the number you see. flush: part and other end at the same plane toward a direction. beyond: part lies entirely past other toward a direction.' },
+        part: { type: 'string', required: true, description: 'Component name used in the model, such as the shared name of numbered instances.' },
+        count: { type: 'integer', description: 'Required with kind count. The number of instances seen.' }, image: { type: 'integer', description: 'Photo number where this is visible.' },
+        side: { type: 'string', enum: ['+x', '-x', '+y', '-y', '+z', '-z'], description: 'Count only instances on this side of the model.' },
+        along: { type: 'string', enum: ['x', 'y', 'z', 'xy', 'xz', 'yz'], description: 'Long direction, or the plane of a slanted member. In a model without names it can only rule a count out.' },
+        size: { type: 'array', items: { type: 'number' }, description: 'Three envelope sizes in mm in any order. Finds unnamed instances.' },
+        facing: { type: 'string', description: 'With count and at: name of the component the camera faces in this photo, such as the fan. Use both instead of side for parts that are not the same left and right, so a mirrored model is found.' },
+        at: { type: 'string', enum: ['top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right'], description: 'With facing: where these instances appear in the photo.' },
+        other: { type: 'string' }, toward: { type: 'string', enum: ['+x', '-x', '+y', '-y', '+z', '-z'] },
+        quote: { type: 'string', description: 'Exact user words.' }, meaning: { type: 'string', description: 'How you will build it, in the user’s language.' },
+      } } },
+      editTarget: { type: 'object', additionalProperties: false, description: 'For build when the user asks to change a published part, or status to add it without rebuilding. Finds the component on the published model. For a check of the whole part use part="整体".', properties: {
+        quote: { type: 'string', required: true, description: 'Exact user words naming what to change.' },
+        part: { type: 'string', required: true, description: 'Component name in the published model.' },
+        view: { type: 'string', enum: ['front', 'back', 'left', 'right', 'top', 'bottom'], description: 'Model view that faces the side the user looks from. front looks from −Y, back from +Y, right from +X, left from −X. On screen, back puts +X on the left. Use facing instead when the user names that side by a component.' },
+        facing: { type: 'string', description: 'Shared name of the component on the side the user looks from, such as the fan in “seen from the fan side”. The view is worked out from where it sits in the published model, so do not guess front or back.' },
+        at: { type: 'string', enum: ['top-left', 'top', 'top-right', 'left', 'right', 'bottom-left', 'bottom', 'bottom-right'], description: 'Position on that screen, in the user’s words. Needs facing or view.' },
+        all: { type: 'boolean', description: 'True when the user means every matching instance, such as 所有, 每根 or 两块.' },
+        near: { type: 'string', description: 'Component that marks the intended end, such as the nozzle in “the end with the nozzle”.' },
+      } },
+      responses: { type: 'array', description: 'For publish. Reply to each bracketed difference you did not fix, by its id.', items: { type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true }, note: { type: 'string', required: true, description: 'One sentence the user will read.' },
+        cause: { type: 'string', required: true, enum: ['intended', 'reading', 'wording', 'measure', 'open'], description: 'intended design, wrong photo reading, misread wording, counting method, or still unresolved.' },
+      } } },
       intent: { type: 'string', enum: ['work', 'read_only', 'blocked'], description: 'For task only. Record the current request as work, read_only for queries or blocked with a reason to pause. Update when the user changes scope. Does not grant write permission.' },
       endStage: { type: 'string', enum: endStages, description: 'Omit for normal modeling, creating or editing a part, including after confirmation. This is a stop limit, not the next action. Set only for task intent=work when the user explicitly limits delivery to build only, inspection only, thermal analysis, thermal inspection or no publication.' },
       reason: { type: 'string', description: 'For task with blocked intent, identify the missing external decision or blocker and how to resume.' },
       publishedRevision: { type: 'string', description: 'For task intent=work only. If the user explicitly abandons edits and requests analysis of the current publication, pass its exact revision. Use only the returned model paths.' },
       source: { type: 'string', description: 'Python entry for source or build, or target-relative STEP/STL for simulation.' },
-      feature: { type: 'string', description: 'Optional for reference_image and candidate_views. Reuse a short description (up to 256 characters) of the intended instance, shared landmark and neighbors to preserve. This is an unverified comparison cue. Optional for design. Use the published operation id or exact source title. Studio may resolve a unique verified heading over its own nested inputs. Only directHeading=true confirms a heading on that operation. Use the returned id to trace bindings, never choose a duplicate yourself. Use treeName for an exported CATIA name. Omit all selectors for an overview.' },
+      feature: { type: 'string', description: 'For reference_image and candidate_views, reuse an unverified cue (≤256 characters) naming the instance, landmark and neighbors to preserve. For design, use the published operation id or exact source title. Only directHeading=true confirms a heading on that operation. Trace the returned id, never guess among duplicates. Use treeName for CATIA names. Omit selectors for an overview.' },
       receiptPath: { type: 'string', description: 'Design: exact user-selected relative .CATPart.json from files with one of feature, parameter, parameterLabel, controlPoint or treeName. Always relay the warning. Report both native.samplingTolerance limits (boundaryMm and interiorMm) exactly as recorded. If absent, say unreported, never assume defaults. With native.boundaryVerification report native intersections separately: raw STEP failed. For stock-prism relay editScope. A stock row locates a fixed imported body. Never assign it tool drivers or imply its dimensions are editable. Only the saved project copy is checked. External Save As copies and unsaved CATIA edits are unknown. Changed or missing copies allow historical pointers only. For feature, treeName and parameter queries, pair formulas[i] with non-null targets[i] (owner, dimension) at export. Never guess from relation names. Construction points are distinct from sketch dimensions. Step targets need not belong to the selected sketch or be independently editable. Feature drivenBy gives direct step and root. drivenStepCount counts steps sharing the input. Use consumer for a primitive inside a built-in operation. For history parameters, consumerMapping=recorded lists direct export-time steps in occurrences. Missing or not_recorded means unknown scope. Unbound inputs can still shape the source. If cutConsumer is present, report its cut name and any tool ordinal separately from the driven step. Never count holes from steps, assign merged frames or infer editability from names. Use feature or origin parameter, never plane ID. Origin roots only locate frames. Never infer solid drivers or manual bore links. For feature and parameter queries, these top-level counts cover the whole export before filtering or paging. Missing counts are unknown. manualDiameterCount (legacy manualBores) counts bore diameters without a recorded driver. manualRecessDepthCount counts recess depths without one. Neither proves manual editability. pairedSitesWithPositionInputs counts confirmed pairs with recorded position inputs out of pairedSiteCount. For reverse lookup, match native.parameter separately to holes[].positionInputs[].name, diameterDriver.parameter and depthDriver.parameter. A position-only match says nothing about diameter or depth. Never sum site counts across rows or pages.' },
       bindingOffset: { type: 'integer', description: 'For design with feature only. To read more bindings, pass the feature row’s nextBindingOffset with the same feature on the same revision. Start at zero or omit.' },
       featureOffset: { type: 'integer', description: 'For design with parameter or parameterLabel only, without a receipt. Only nextFeatureOffset means more rows. Pass it unchanged with the same selector and revision. Without it stop paging even if truncated: report omitted details in the requested page. In parameter results, features[].usage.local lists direct, derived, dependency or untraced uses. Otherwise usage.source and via identify one upstream source and immediate input in the full published graph. inputIndex is zero-based before trimming. Report usage.path when present. For missing intermediate steps query viaOffset as featureOffset on the same pin and selector, separately from nextFeatureOffset. A cut prefers an affected tool over stock. Never infer other paths, changed dimensions or hole counts. Without usage, do not reconstruct a complete trace from partial rows.' },
@@ -991,29 +1168,53 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       controlOffset: { type: 'integer', description: 'Surface receipts only. With receiptPath and one selector except treeName, pass native.nextControlOffset unchanged on the same revision and query. Omit other offsets.' },
       receiptOffset: { type: 'integer', description: 'Design solid/reference pages only. Follow native.nextReceiptOffset unchanged without formulaOffset, keeping part, revision, receiptPath and feature, parameter or parameterLabel. One page cannot establish independence.' },
       formulaOffset: { type: 'integer', description: 'Design only. Follow native.nextFormulaOffset first on the same publication, receiptPath and selector. Keep native.receiptOffset for feature/parameter/parameterLabel, omit for treeName. No surfaces or other offsets. Append paired formulas and targets in order, counting the row once.' },
-      reference: { type: 'string', description: 'For action reference only. Exact @ partId from this turn. Returns published paths and features at its recorded revision. Add stepPath to measure that STEP.' },
+      reference: { type: 'string', description: 'For action reference, use the bare partId mentioned in this turn, without @ or revision. Returns published paths and features at the pinned revision. For dimensions send the exact STEP path from formats as stepPath.' },
       attachmentIndex: { type: 'integer', description: 'Only for reference_file. Inspect one read-only attachment from this message, counting only STEP/STP/CATPart from 1. Returns geometry and available views without selecting or modifying a part.' },
       referenceCallId: { type: 'string', description: 'For reference_file alone, reread one successful original inspection from this CAD session by its exact call ID. Omit attachmentIndex.' },
-      imageSource: { type: 'string', enum: ['current', 'confirmed', 'previous'], description: 'reference_image only. Choose current user images, confirmed images for this part, or explicitly available previous images for an ordinary follow-up on the same part without current images or active constraints. No fallback. Photos, renders and closeups provide visual evidence only.' },
-      imageIndex: { type: 'integer', description: 'reference_image only. Start at 1 within imageSource, counting user images only, excluding CAD files.' },
-      region: { type: 'array', items: { type: 'number' }, description: 'reference_image only. Optional [x,y,width,height] percentages from top left inside one image. Omit for the full normalized image.' },
-      viewSet: { type: 'string', enum: ['primary', 'opposite', 'detail'], description: 'candidate_views only. Compare photos, product renders, drawings or closeups with primary (default iso/top/front/right), opposite (reverse iso/bottom/back/left) or detail (one camera). Establish orientation from corresponding features. Do not infer symmetry, hidden sides or dimensions from a lone view.' },
-      camera: { type: 'string', description: 'Required only for candidate_views detail. JSON string with absolute model XYZ position and target in mm, image-up direction up (each [x,y,z]), plus either orthographic vertical height in mm or perspective vertical viewAngle in degrees (1–150). Stay outside the subject. Aim at local details, preserving foreground occlusion. No photo calibration.' },
-      primaryModel: { type: 'string', description: 'Exact relative STEP artifact path from build status.' },
-      inspectionRun: { type: 'string', description: 'For publish use a current inspection of this exact build STEP with at least one judged check (target, depths or annotation), all judged checks passed and no failures. Omit for measurement-only runs. Check every confirmed length and angle row before publication. Never bypass a failed check.' },
-      template: { type: 'string', enum: ['blank', 'plate', 'cylinder'] },
+      imageSource: { type: 'string', enum: ['current', 'confirmed', 'previous'], description: 'With imageIndex, pair a reference in candidate_views or read it alone via reference_image. Use current or this part’s confirmed images. Use previous only when offered for a same-part follow-up without current images or active constraints.' },
+      imageIndex: { type: 'integer', description: '1-based user image within imageSource, excluding CAD files.' },
+      compareIndex: { type: 'integer', description: 'reference_image only. Pair the detail with a different whole view from the same source. Compare shared landmarks before using it.' },
+      region: { type: 'array', items: { type: 'number' }, description: 'Optional reference crop [x,y,width,height] in percentages from top left. Omit for full image.' },
+      includeBodies: { type: 'array', items: { type: 'integer' }, description: 'candidate_views: isolate 1–64 unique STEP solid IDs (1-based, never mesh indices).' },
+      excludeBodies: { type: 'array', items: { type: 'integer' }, description: 'candidate_views: hide 1–64 unique STEP solids instead of includeBodies.' },
+      labelBodies: { type: 'array', items: { type: 'integer' }, description: 'candidate_views: label 1–12 unique displayed STEP solids.' },
+      pairs: { type: 'array', items: { type: 'array', items: { type: 'integer' } }, description: 'change_evidence: omit for bounded interference coverage and changes. For contact or gaps specify up to 8 pairs of 1-based solids, e.g. [[1,2]].' },
+      projection: { type: 'string', description: 'change_evidence instead of pairs. JSON string {sha256,first:[1,2],second:[3],direction:[0,0,1]} using disjoint STEP solid IDs from that candidate. Returns spans and second.min − first.max in mm, not contact.' },
+      viewSet: { type: 'string', enum: ['primary', 'opposite', 'detail'], description: 'candidate_views only. Default primary (iso/top/front/right), opposite (reverse iso/bottom/back/left) or detail (camera). Hidden features remain unknown.' },
+      camera: { type: 'string', description: 'Only for detail, required JSON string with position and target in absolute mm and up direction (each [x,y,z]). Add orthographic height in mm or perspective viewAngle in degrees (1–150), both vertical. Stay outside. No photo calibration.' },
+      primaryModel: { type: 'string', description: 'Exact main STEP path for multi-file publish. Supply on status to review that file first.' },
+      inspectionRun: { type: 'string', description: 'Publish: inspection id for this build STEP covering all confirmed dimensions. All judged checks must pass, except pendingReview allows saving for review only. Never bypass failures. Omit for measurement only.' },
+      template: { type: 'string', enum: ['blank', 'plate', 'cylinder'], description: 'Notebook action=template only. Never pass to build.' },
+      partId: { type: 'string', description: 'For choose use the exact stable project partId offered for editing. For reference, an alias of reference for a mentioned read-only partId.' },
+      catalog: { type: 'string', enum: ['faces', 'bodies', 'baselineBodies'], description: 'Optional page on inspect or inspection. Use inspection with the returned run to read further rows without resubmitting.' },
+      cylinder: { type: 'object', additionalProperties: false, properties: {
+        diameterMm: { type: 'number' }, axis: { type: 'string', enum: ['x', 'y', 'z'] },
+      }, description: 'With catalog=faces filter cylinders by positive diameterMm and/or parallel axis (either sign). Matches only locate candidates.' },
+      offset: { type: 'integer', description: 'Parts or inspection catalog. Use a zero-based row index or nextOffset.' },
       after: { type: 'string', description: 'Insert at start, end (default), or after an exact cell id read with cells in this editor.' }, name: { type: 'string' }, etag: { type: 'string' },
       restoreRevision: { type: 'string', description: 'For restore_assembly only. Target snapshot ID from assembly_history. Read assembly for the current etag. Restores only assembly.json.' },
       payload: { type: 'string', description: 'JSON for simulation, optimization_start, save_assembly or relations. Use relations without payload to read, register only confirmed independent offsets with explicit tolerance, retaining existing entries: {version,anchors,offsets}. Each anchor is {name,point:[x,y,z],direction:[dx,dy,dz]} for first STEP ray hit, or {name,component,partId,revision,path,point:[x,y,z]} for an assembly instance id and local point. Each offset is {a,b,axis,mm,tolerance,evidence,toleranceSource}: B minus A on x/y/z, in mm. Use only user-confirmed measurements and datums. Never derive offsets from visual references. Merge evidence for the same offset across views. Never invent tolerance.' },
-      stepPath: { type: 'string', description: 'For a build candidate provide run plus its exact relative STEP artifact path. For candidate_views without run, use only the selected part’s current published STEP path from features, including notebook publications. Never publish just to inspect. For inspect without run use a workspace STEP.' }, sourceHash: { type: 'string' },
+      stepPath: { type: 'string', description: 'For a build candidate provide run plus its exact relative STEP artifact path. For candidate_views without run, use only the selected part’s current published STEP path from features, including notebook publications. Never publish just to inspect. For inspect without run use a workspace STEP.' }, sourceHash: { type: 'string', description: 'For inspect checks use source.sha256 from the face catalog of this STEP. run is the build id, never the inspection id.' },
       baselineStepPath: { type: 'string', description: 'Optional for inspect. Before a local edit use design by parameter and features to identify affected objects. Compare against this earlier STEP of the selected part only for the same units, frame and instance. Supply baselineHash. Tag dimensional checks with role "target" or "protected" using current STEP faces. Whole-model differences cannot verify alignment or unchanged regions.' },
       baselineHash: { type: 'string', description: 'Exact SHA-256 of the earlier STEP from its inspection or features. Required with baselineStepPath.' },
       baselineRun: { type: 'string', description: 'Earlier build UUID for baselineStepPath. Omit both baseline selectors for a workspace file.' },
       baselineRevision: { type: 'string', description: 'Publication UUID for baselineStepPath instead of baselineRun.' },
-      checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Measurement only: {kind:"side",a:datumFace,b:featureFace,direction:[x,y,z]}. Use a screen-right vector established from drawing evidence. actual is B minus A projected extent centers along direction. side negative=left, positive=right, unknown=unresolved. For screen up use negative=below, positive=above. Optional evidence is nonblank text up to 512 characters. No target, tolerance or annotation. This cannot confirm intent or visibility. Unknown or pending never passes. Measurement only: {kind:"surface_sample",origin:[x,y,z],direction:[x,y,z],evidence?:string}. Cast from outside in model XYZ. Compare available first visible regular hits (distance mm, face, point_mm, surface, normal and principal_curvatures_per_mm or curvature_reason) across curved transitions or small features and their host. The normal points outward. Signed principal curvatures are negative for convex and positive for concave surfaces. Status stays unknown. No hidden geometry, continuity or intent verdict. Other ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and requirement (exact numeric row), omit annotation, tolerance and toleranceSource; a row without ± must equal its nominal value. Checks without target only measure. Check bore_candidate, sweep_deg, location and axis before choosing a hole. For confirmed rows use axis_distance for pitch or alignment for an explicit X/Y/Z projection. Free rays only measure. If known from the user or drawing, preserve exact XYZ mm locators in the confirmed row, e.g. 【轴过点 15,20,0】 or 【面内点 10,5,8】 per measured face in order. Never derive them from the candidate or a photo. Uniform values do not identify an instance. If ambiguous, report unverified instead of retrying the same check. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
-      expectedSourceHash: { type: 'string', description: 'Saved Python digest returned by action=source. Reuse it for build after reading. Never use a STEP hash.' },
+      checks: { type: 'string', description: 'JSON array (max 128) of {kind,a,b,target,tolerance,evidence,toleranceSource}. Use exact STEP face numbers. radius(a), diameter(a) for cylinders/spheres, plane_distance for parallel planes, axis_distance, axis_angle (deg), gap (minimum), alignment (signed bbox centre b-a on axis x/y/z). Measurement only: {kind:"side",a:datumFace,b:featureFace,direction:[x,y,z]}. Use a screen-right vector established from drawing evidence. actual is B minus A projected extent centers along direction. side negative=left, positive=right, unknown=unresolved. For screen up use negative=below, positive=above. Optional evidence is nonblank text up to 512 characters. No target, tolerance or annotation. This cannot confirm intent or visibility. Unknown or pending never passes. Measurement only: {kind:"surface_sample",origin:[x,y,z],direction:[x,y,z],evidence?:string}. Cast from outside in model XYZ. Compare available first visible regular hits (distance mm, face, point_mm, surface, normal and principal_curvatures_per_mm or curvature_reason) across curved transitions or small features and their host. The normal points outward. Signed principal curvatures are negative for convex and positive for concave surfaces. Status stays unknown. No hidden geometry, continuity or intent verdict. Other ray checks add origin,direction (xyz): profile(a) measures distance, normal_angle(a) measures outward angle to supplied normal xyz (deg), tangent(a,b) compares normals at shared hit. section omits a,b,target; supply depths (all ordered entry/exit distances in mm from exterior origin) and one shared tolerance. With an active confirmed list, supply target and either requirementRef from requirementRefs (rowNumber is one-based display only) or requirement (exact numeric row), omit annotation, tolerance and toleranceSource; a row without ± must equal its nominal value. Checks without target only measure. Check bore_candidate, sweep_deg, location and axis before choosing a hole. For confirmed rows use axis_distance for pitch or alignment for an explicit X/Y/Z projection. Free rays only measure. If known from the user or drawing, preserve exact XYZ mm locators in the confirmed row, e.g. 【轴过点 15,20,0】 or 【面内点 10,5,8】 per measured face in order. Never derive them from the candidate or a photo. Uniform values do not identify an instance. If ambiguous, report unverified instead of retrying the same check. Outside list mode only, for user-confirmed dimensions include annotation verbatim instead of target (Ø/R/linear mm or °, optional ± or signed upper/lower); unsupported labels stay unknown. Include feature, drawing region, view, station and datum in evidence. Never read values from position references or invent tolerances.' },
+      expectedSourceHash: { type: 'string', description: 'Copy expectedSourceHash from source. Keep it until publish. Never use candidateHash or a STEP hash.' },
       expectedSource: { type: 'string', description: 'Legacy exact saved text. Prefer expectedSourceHash. Never send both.' },
-      candidate: { type: 'string', description: 'Complete replacement only. Omit to rebuild saved code. For new parametric Python models expose independently adjustable driving dimensions as named numeric literals in a # ---- params: Dimensions ---- block, used directly by geometry. With reliable bounds add inline # ui: slider(min, max, step=..., unit="mm", label="...") with actual units. Otherwise use # ui: number(unit="mm", label="...") with actual units. Preserve controls and labels, named inputs and original expressions including parameterized divisors. Never guess fractions from rounded user values. Name inputs, features and workplanes by known purpose in the language of the request, avoiding internal IDs. Where supported, label intended datums with Workplane(label="..."). Put # ---- feature: purpose ---- immediately before each meaningful operation. For repeated or mirrored cuts, name the group once at its defining operation and preserve actual tool reuse or transforms. Do not tag every instance. Keep equal independent inputs separate. Reuse source variables in justified formulas, including loops and patterns. Never expose derived dimensions or invent constraints.' },
+      candidate: { type: 'string', description: 'Complete replacement only. Omit to rebuild saved code. Preserve manually adjusted values and uses unless the user explicitly requested a dimension change. Prefer parameterEdit. For new parametric Python models expose independently adjustable driving dimensions as named numeric literals in a # ---- params: Dimensions ---- block, used directly by geometry. With reliable bounds add inline # ui: slider(min, max, step=..., unit="mm", label="...") with actual units. Otherwise use # ui: number(unit="mm", label="...") with actual units. Preserve controls and labels, named inputs and original expressions including parameterized divisors. Never guess fractions from rounded user values. Name inputs, features and workplanes by known purpose in the language of the request, avoiding internal IDs. Where supported, label intended datums with Workplane(label="..."). Put # ---- feature: purpose ---- immediately before each meaningful operation. For repeated or mirrored cuts, name the group once at its defining operation and preserve actual tool reuse or transforms. Do not tag every instance. Keep equal independent inputs separate. Reuse source variables in justified formulas, including loops and patterns. Never expose derived dimensions or invent constraints.' },
+      parameterChanges: {
+        type: 'array',
+        description: 'Build only for an existing entry with a complete candidate and expectedSourceHash from source. Only when parameterEdit is inapplicable, declare exactly the changes explicitly requested by the user. Use each exact source name once, from the current saved value to the requested value. Preserve all other inputs and uses. Never infer authorization from a conflict or a candidate diff.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            name: { type: 'string', required: true },
+            from: { type: 'number', required: true },
+            to: { type: 'number', required: true },
+          },
+        },
+      },
       parameterEdit: { type: 'string', description: 'For build omit candidate and send JSON {revision,line,name,from,to}. Use a unique module-level literal in a single Python source. Keep integers integral. Defaults to one direct feature line, which may drive many instances. Prefer design parameterEvidence and related nodes over line counts to assess scope. Only to change all shared uses together, add affectedLines from the matching cad_part features parameterLinks entry. Include every direct feature line exactly once, including line. For one shared use or array instance isolate it in a candidate. On PARAMETER_EDIT_* review source and the actual driver before trying a full candidate. Inspect only when requested, needed to verify geometry, or required for acceptance.' },
       run: { type: 'string', description: 'Run or inspection id. For optimization_start use the baseline thermal run id. For optimization status, cancellation, resume and deliveries use the task id. On status or publish, designFeedback.parameterGaps is advisory. It counts distinct parameters and gives up to six examples. One parameter can have both dependencyOnly (known path without a dimension mapping) and untraced (no reliable path). For gaps affecting the requested edit, check source by parameter, featureId and available path. Preserve intended nonlinear geometry. Never merge matching values or infer independence or CATIA links from this feedback or its absence.' },
       cell: { type: 'string', description: 'Read cells before editing. Use the exact cell id, never a name or index. Edits and inserts save without executing. Call run_cells once after all edits.' },
@@ -1022,59 +1223,212 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
         result: { type: 'string', required: true }, handoff: { type: 'string' },
-        image: referenceImageSchema,
+        image: referenceImageSchema, referenceView: referenceImageSchema,
       } },
       render: (_args, value) => value.image
-        ? [{ type: 'text', text: value.result }, renderReferenceImage(value.image)]
+        ? [{ type: 'text', text: value.result }, ...(value.handoff ? [{ type: 'text' as const, text: value.handoff }] : []),
+            ...(value.referenceView ? [renderReferenceImage(value.referenceView)] : []), renderReferenceImage(value.image)]
         : value.handoff
-          ? [{ type: 'text', text: value.result }, { type: 'text', text: value.handoff }]
-          : [{ type: 'text', text: value.result }],
+        ? [{ type: 'text', text: value.result }, { type: 'text', text: value.handoff }]
+        : [{ type: 'text', text: value.result }],
     },
     execute: async (args, exec) => {
       const session = exec.agent?.session
       const scope = session && cadScopes.get(session)
-      if (args.action === 'reference_image') {
+      const rejectInput = (issue: string, message: string, rejected = rejectedInput): never => {
+        if (!scope) throw new Error(message)
+        const key = JSON.stringify([scope.target?.id, scope.target?.revision, args.action, issue])
+        if (scope.pending?.poll) {
+          recoveries.set(exec, 'read')
+          throw new Error(scope.pending.next)
+        }
+        if (rejected.get(scope) !== key) {
+          rejected.set(scope, key)
+          if (rejected === rejectedInput) recoveries.set(exec, 'read')
+          throw new Error(message)
+        }
         recoveries.set(exec, 'read')
-        const { imageIndex, imageSource, region } = args
+        scope.paused = true
+        const agent = exec.agent
+        if (agent) {
+          const restore = agent.ctx.tools.restrict({ deny: ['cad_part'] })
+          const off = agent.ctx.on('session/event', (owner, event) => {
+            if (owner !== session || event.type !== 'turn/end' && event.type !== 'step/start') return
+            restore()
+            off()
+          })
+        }
+        throw new Error(message + ' 重复核对失败，已暂停。说明未完成或未验证项，缺少依据时请用户澄清，不要猜测或重试。')
+      }
+      if (args.action === 'build') {
+        if (scope?.reviewing)
+          rejectInput('review', '约束分析阶段只读，未构建。需要更新清单时用 propose_constraints 提交后等待确认。仅比对时直接报告。')
+        if (scope?.intent === 'read_only' || scope?.intent === 'blocked')
+          rejectInput(scope.intent, '当前任务已暂停或仅供查询。未构建。只报告已有结果或阻塞原因，勿自行更改任务范围。')
+        if (args.template !== undefined || args.sourceHash !== undefined) {
+          const input = scope?.simulationInput
+          const current = input && 'build' in input && !input.published
+            ? ' Check the existing run with ' + JSON.stringify({ action: 'status', run: input.build }) + '.'
+            : ''
+          const next = scope?.target?.primarySource
+            ? ' Read source. Use its expectedSourceHash for a replacement with complete candidate. For an unchanged rebuild use source alone.'
+            : ' Use files to check for a saved entry. A new entry needs source and complete Python in candidate.'
+          rejectInput('build-fields', 'No build submitted. Omit template (notebook) and sourceHash (STEP inspection). Never reuse a STEP hash for code.' + current + next)
+        }
+      }
+      const { includeBodies, excludeBodies, labelBodies } = args
+      for (const key of ['includeBodies', 'excludeBodies', 'labelBodies'] as const) {
+        const ids = args[key]
+        const limit = key === 'labelBodies' ? 12 : 64
+        if (ids !== undefined && (args.action !== 'candidate_views' || !Array.isArray(ids) || !ids.length || ids.length > limit
+          || new Set(ids).size !== ids.length || ids.some(i => !Number.isSafeInteger(i) || i < 1))) {
+          recoveries.set(exec, 'read')
+          throw new Error(`Use ${key} only with candidate_views. Specify 1–${limit} unique one-based STEP solid numbers.`)
+        }
+      }
+      if (includeBodies && excludeBodies || labelBodies?.some(id => includeBodies ? !includeBodies.includes(id) : excludeBodies?.includes(id))) {
+        recoveries.set(exec, 'read')
+        throw new Error('Choose either includeBodies or excludeBodies. Use labelBodies only for displayed solids.')
+      }
+      if (args.constraints !== undefined && args.action !== 'propose_constraints')
+        throw new Error('Use constraints only with propose_constraints.')
+      if (args.readings !== undefined && args.action !== 'task' && args.action !== 'build' && args.action !== 'status'
+        || args.editTarget !== undefined && args.action !== 'build' && args.action !== 'status' || args.responses !== undefined && args.action !== 'publish') {
+        recoveries.set(exec, 'read')
+        throw new Error('Use readings with task, build or status, editTarget with build or status, and responses with publish.')
+      }
+      if (args.action === 'parts') {
+        recoveries.set(exec, 'read')
+        const offset = args.offset ?? 0
+        if (!session || !scope?.project || !Number.isSafeInteger(offset) || offset < 0
+          || Object.keys(args).some(key => key !== 'action' && key !== 'offset'))
+          throw new Error('Use parts in a CAD project with only an optional non-negative offset.')
+        const parts = await readProjectParts(origin, scope.project, exec.signal, stateTimeoutMs)
+        if (!parts || cadScopes.get(session) !== scope) throw new Error('Project parts unavailable. Do not infer an empty project.')
+        scope.parts = parts
+        return { result: partInventory(scope, offset) }
+      }
+      if ((args.partId !== undefined && args.action !== 'choose' && args.action !== 'reference')
+        || (args.catalog !== undefined && args.action !== 'inspection' && args.action !== 'inspect')
+        || (args.offset !== undefined && (!args.catalog || !Number.isSafeInteger(args.offset) || args.offset < 0))) {
+        recoveries.set(exec, 'read')
+        throw new Error(args.partId !== undefined && args.action !== 'choose' && args.action !== 'reference'
+          ? 'Remove partId. Only choose and reference accept it. Other actions use the current target.'
+          : 'Use catalog only with inspect or inspection. Use a non-negative offset only with parts or a catalog.')
+      }
+      if (args.cylinder !== undefined) {
+        const { diameterMm, axis } = args.cylinder
+        if (args.catalog !== 'faces' || (diameterMm === undefined && axis === undefined)
+          || (diameterMm !== undefined && (!Number.isFinite(diameterMm) || diameterMm <= 0))
+          || (axis !== undefined && !['x', 'y', 'z'].includes(axis)))
+          throw new Error('Use cylinder with catalog=faces and a positive diameterMm or axis x/y/z.')
+      }
+      const { parameterChanges } = args
+      if (parameterChanges !== undefined) {
+        recoveries.set(exec, correction)
+        if (args.action !== 'build' || !args.candidate?.trim() || !args.expectedSourceHash
+          || args.expectedSource !== undefined || args.parameterEdit !== undefined)
+          throw new Error('parameterChanges requires build on an existing entry with a complete candidate and expectedSourceHash only. Omit expectedSource and parameterEdit.')
+        const names = new Set<string>()
+        if (!parameterChanges.length) throw new Error('Omit parameterChanges when no input change was explicitly requested.')
+        for (const { name, from, to } of parameterChanges) {
+          if (!/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name) || names.has(name) || !Number.isFinite(from) || !Number.isFinite(to) || from === to)
+            throw new Error('parameterChanges needs unique source names and distinct finite from and to values for each explicitly requested change.')
+          names.add(name)
+        }
+      }
+      if (args.compareIndex !== undefined && args.action !== 'reference_image')
+        throw new Error('Use compareIndex only for reference_image.')
+      const readPhoto = async () => {
+        recoveries.set(exec, 'read')
+        const { imageIndex, imageSource, region, compareIndex } = args
         if (!session || !scope?.project || !imageSource || !imageIndex || !Number.isSafeInteger(imageIndex) || imageIndex < 1
-          || Object.keys(args).some(key => !['action', 'imageSource', 'imageIndex', 'region', 'feature'].includes(key)))
-          throw new Error('Use reference_image in a CAD project with imageSource, 1-based imageIndex and optional region and feature.')
+          || args.action === 'reference_image' && Object.keys(args).some(key => !['action', 'imageSource', 'imageIndex', 'region', 'feature', 'compareIndex'].includes(key)))
+          throw new Error('Use reference_image with imageSource, 1-based imageIndex and optional region, compareIndex and feature.')
         const { project, target } = scope
         const selectImages = () => {
           if (imageSource === 'current') return scope.referenceImages
-          if (!target || scope.reviewing) return
+          if (!target || target.dirty) return
+          if (scope.reviewing) {
+            const review = scope.reviewImages
+            if (args.action === 'reference_image' && imageSource === 'confirmed' && scope.confirmed?.length
+              && scope.reviewProposal && review?.project === project && review.partId === target.partId && review.revision === target.revision)
+              return review.images
+            return
+          }
           if (imageSource === 'confirmed') return scope.confirmed?.length ? scope.confirmedImages : undefined
-          if (imageSource === 'previous' && !target.dirty && !scope.confirmed?.length && !scope.referenceImages?.length && !scope.confirmedImages?.length)
+          if (imageSource === 'previous' && !scope.confirmed?.length && !scope.referenceImages?.length && !scope.confirmedImages?.length)
             return scope.previousImages
         }
         const images = selectImages()
         const source = images?.[imageIndex - 1]
-        if (!source) throw new Error('No such image in the selected source. Use only the image sources and indices available for this message and part.')
+        if (!source) throw new Error('No such image in the selected source. Use only the image sources and indices available for this message and part.'
+          + (scope.reviewing ? ' Use current for new uploads and confirmed for listed original numbers, never proposal numbers.' : ''))
+        const other = compareIndex === undefined ? undefined : images?.[compareIndex - 1]
+        if (compareIndex !== undefined && (!other || other.attachmentId === source.attachmentId))
+          throw new Error('Choose a different available image in this source for compareIndex.')
         const revision = target?.revision
         const result = await referenceImage(ctx, exec, source, imageSource, imageIndex, region, args.feature)
+        const context = other && compareIndex !== undefined
+          ? await referenceImage(ctx, exec, other, imageSource, compareIndex) : undefined
         if (imageSource !== 'current' && target) {
           const live = await readTarget(origin, project, String(session.id), exec.signal, stateTimeoutMs)
           if (!live || live.id !== target.id || live.partId !== target.partId || live.revision !== revision
-            || scope.target !== target || target.revision !== revision || (imageSource === 'previous' && live.dirty))
+            || scope.target !== target || target.revision !== revision || live.dirty)
             throw new Error('Selected part changed. Discard the reference.')
         }
-        if (cadScopes.get(session) !== scope || scope.project !== project ||
-          selectImages() !== images || images?.[imageIndex - 1] !== source)
+        if (cadScopes.get(session) !== scope || scope.project !== project || selectImages() !== images || images?.[imageIndex - 1] !== source
+          || compareIndex !== undefined && images?.[compareIndex - 1] !== other)
           throw new Error('CAD context changed. Discard the reference.')
+        if (context) {
+          const limits = ctx.get('attachments')!.imageLimits
+          if (limits.maxImagesPerMessage < 2 || result.image.bytes + context.image.bytes > limits.maxMessageImageBytes)
+            throw new Error('Image pair exceeds message limits. Omit compareIndex or crop the detail.')
+          return { ...result, referenceView: context.image, result: JSON.stringify({
+            imageSource, order: [compareIndex, imageIndex], detail: JSON.parse(result.result),
+            compare: '全景定位，局部核实分件、数量和连接两端。地标或邻件不符时只用相符部分，勿用异构图替换主体。遮挡处留待核实。',
+          }) }
+        }
         return result
       }
-      if (args.imageSource !== undefined || args.imageIndex !== undefined || args.region !== undefined)
-        throw new Error('Use imageSource, imageIndex and region only with reference_image.')
+      const lookAtPhoto = async () => {
+        const view = await readPhoto()
+        if (scope && args.imageIndex && args.imageSource !== 'previous')
+          looked.set(scope, (looked.get(scope) ?? new Set()).add(args.imageIndex).add(args.compareIndex ?? args.imageIndex))
+        return view
+      }
+      if (args.action === 'reference_image') return lookAtPhoto()
+      const paired = args.imageSource !== undefined || args.imageIndex !== undefined || args.region !== undefined
+      if (args.action !== 'candidate_views' && paired)
+        rejectInput('image-fields', args.action === 'propose_constraints'
+          ? 'Submit only action and constraints. Put imageIndex and region inside the corresponding reference row. Omit imageSource.'
+          : 'Remove imageSource, imageIndex and region from ' + args.action + '. Use reference_image or paired candidate_views for a crop.')
+      if (args.action === 'change_evidence' || args.pairs !== undefined || args.projection !== undefined) {
+        recoveries.set(exec, 'read')
+        if (args.action !== 'change_evidence' || !args.run || !/^[a-zA-Z0-9_-]+$/.test(args.run)
+          || !args.stepPath || !/\.ste?p$/i.test(args.stepPath) || /[\\:\x00-\x1f]|(^|\/)\.{0,2}(\/|$)/.test(args.stepPath)
+          || Object.keys(args).some(k => !['action','run','stepPath','pairs','projection'].includes(k))
+          || (args.projection !== undefined && args.pairs !== undefined)
+          || (args.pairs && (args.pairs.length > 8 || args.pairs.some(p => p.length !== 2 || p[0] === p[1]
+            || p.some(i => !Number.isSafeInteger(i) || i < 1)))))
+          throw new Error('Use change_evidence with run, relative stepPath and up to 8 pairs of distinct one-based STEP solids per call. Split longer lists.')
+      }
       let camera
       if (args.action === 'candidate_views') {
         recoveries.set(exec, 'read')
         if ((args.run !== undefined && !/^[a-zA-Z0-9_-]+$/.test(args.run)) || !args.stepPath || !/\.(step|stp)$/i.test(args.stepPath)
           || /[\\:\x00-\x1f]|(^|\/)\.{0,2}(\/|$)/.test(args.stepPath)
-          || Object.keys(args).some(key => !['action', 'run', 'stepPath', 'viewSet', 'camera', 'feature'].includes(key)))
+          || Object.keys(args).some(key => !['action', 'run', 'stepPath', 'viewSet', 'camera', 'feature', 'includeBodies', 'excludeBodies', 'labelBodies', 'imageSource', 'imageIndex', 'region'].includes(key)))
           throw new Error('Use candidate_views with an exact relative STEP stepPath and optional viewSet and feature. Supply run for a successful build or omit for the current publication. Only detail takes a camera.')
         if (args.viewSet === 'detail') camera = detailCamera(args.camera)
         else if (args.camera !== undefined) throw new Error('Use camera only for detail.')
-      } else if (args.viewSet !== undefined || args.camera !== undefined) throw new Error('Use viewSet and camera only with candidate_views.')
+      } else if (args.viewSet !== undefined || args.camera !== undefined) {
+        recoveries.set(exec, 'read')
+        const hint = args.action === 'publish' ? 'Publish with run and primaryModel for multiple STEPs. Omit stepPath.'
+          : args.action === 'inspection' ? 'Poll with the inspection id as run. For views use the build id and stepPath.'
+            : 'For views use the STEP path with candidate_views.'
+        throw new Error('Nothing sent. Remove viewSet and camera from ' + args.action + '. ' + hint)
+      }
       if (args.action === 'reference_file') {
         recoveries.set(exec, 'read')
         if (args.referenceCallId !== undefined) {
@@ -1114,7 +1468,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         if (args.action !== 'design') recoveries.set(exec, correction)
         throw new Error('Use treeName only for design with currentExport=true or an exact CATPart receiptPath and optional formulaOffset.')
       }
-      if (args.action === 'design' && selectors.some(key => !(args[key] as string).trim() || (args[key] as string).length > 256))
+      if (args.action === 'design' && selectors.some(key => !args[key]!.trim() || args[key]!.length > 256))
         throw new Error('Use a non-empty design selector of up to 256 characters.')
       if (args.controlPoint !== undefined && (args.action !== 'design' || !receiptQuery)) {
         if (args.action !== 'design') recoveries.set(exec, correction)
@@ -1157,79 +1511,170 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         if (args.action !== 'design') recoveries.set(exec, correction)
         throw new Error('Use bindingOffset only for design with a feature and a non-negative safe integer.')
       }
+      const referenceDenial = scope && cadReferenceDenial(scope)
+      if (referenceDenial && args.action !== 'reference' && !(args.action === 'task' && (args.intent === 'read_only' || args.intent === 'blocked'))) {
+        recoveries.set(exec, 'read')
+        throw new Error(referenceDenial)
+      }
       if (args.action === 'task') {
         recoveries.set(exec, 'read')
-        if (!scope?.project || !args.intent || (args.intent === 'blocked' && !args.reason?.trim()))
+        if (!scope?.project || !args.intent && !args.readings || (args.intent === 'blocked' && !args.reason?.trim()))
           throw new Error('A CAD task needs a project, intent and, when blocked, a recovery reason.')
-        if (args.publishedRevision === undefined)
-          return { result: JSON.stringify({ intent: args.intent, endStage: args.endStage, reason: args.reason }) }
+        if (args.readings) {
+          const { rows, rejected } = usableReadings(args.readings, scope.userWords && [...scope.userWords, ...scope.confirmed ?? []])
+          // A second call usually completes the rows left out of the first.
+          const all = mergeReadings(recorded.get(scope) ?? [], rows), conflicts = photoConflicts(all)
+          recorded.set(scope, all)
+          if (args.publishedRevision === undefined) return { result: JSON.stringify({
+            intent: args.intent, endStage: args.endStage, recorded: all.length, ...(rejected.length && { rejected: [...rejected, '只补这几条即可'] }),
+            ...(conflicts.length && { conflicts, check: '几张照片数得不一样。重看这几张，分清有没有把远侧的件算进来、有没有被挡住，再定做几件。不要挑和设计一致的那张。' }),
+            next: '只记照片上看到的，和你打算做的件数不同也照实写。看清了不同的数，用 status 的 readings 更正。' }) }
+        }
+        if (args.publishedRevision === undefined) {
+          const images = scope.referenceImages ?? scope.confirmedImages
+          const views = images?.flatMap((image, i) => images.findIndex(item => item?.attachmentId === image.attachmentId) === i ? [i + 1] : [])
+          return { result: JSON.stringify({ intent: args.intent, endStage: args.endStage, reason: args.reason,
+            ...(args.intent === 'work' && views?.length && !scope.reviewing && !scope.target?.revision && { readings: readFirst }),
+            ...(args.intent === 'work' && views && views.length > 1 && {
+              imageSource: scope.referenceImages ? 'current' : 'confirmed', distinctViews: views,
+              check: '选能看清接头的局部，用 reference_image 的 imageIndex 与全景 compareIndex 对照。先分清每个独立主体自身的边界和跨主体连接件，再按同一视向核实各端高低。不同构型只取共识，主体冲突先问。',
+            }) }) }
+        }
         if (args.intent !== 'work' || !args.publishedRevision.trim() || args.publishedRevision !== scope.target?.revision)
           throw new Error('Use the current published revision of the selected part with task intent=work.')
       }
       if (args.action === 'reference') {
         recoveries.set(exec, 'read')
-        const matches = scope?.references?.filter(r => r.partId === args.reference) ?? []
+        if (args.reference !== undefined && args.partId !== undefined) throw new Error('Use only reference with the mentioned partId.')
+        const key = args.reference ?? args.partId
+        const pins = scope?.references ?? []
+        const matches = pins.filter(r => key === r.partId || key === '@' + r.partId
+          || (r.revision && key === '@' + r.partId + '@' + r.revision))
         const pin = matches[0]
         if (pin && !pin.revision) throw new Error('Unpublished reference: no geometry to read. Do not retry.' + (scope?.canCreate ? ' Use create with name for independent modeling.' : ''))
         if (!scope || !pin?.revision || matches.some(r => r.revision !== pin.revision || r.part !== pin.part))
-          throw new Error('Mention one published revision of this part in the current message.')
+          throw new Error('Mention one published revision of this part in the current message.' + (pins.length === 1 && pins[0]?.revision
+            ? ' To inspect its pinned revision use ' + JSON.stringify({ action: 'reference', reference: pins[0].partId }) : ''))
         const query = new URLSearchParams({ partId: pin.partId, revision: pin.revision })
         if (args.stepPath) query.set('path', args.stepPath)
         const route = '/api/projects/' + encodeURIComponent(scope.project) + '/parts/' + encodeURIComponent(pin.part) + '/reference?' + query
         const response = await caStudioFetch(origin, route, { signal: exec.signal, timeoutMs: args.stepPath ? 125_000 : stateTimeoutMs })
         const result = await response.text()
         if (!response.ok) throw new Error(result)
+        if (!args.stepPath) {
+          const info = JSON.parse(result)
+          const steps = info.formats?.filter((path: string) => /\.ste?p$/i.test(path))
+          if (steps?.length === 1) return { result: JSON.stringify({ ...info,
+            measure: { action: 'reference', reference: pin.partId, stepPath: steps[0] },
+            next: '尺寸问题请用 measure 中的参数读取这版 STEP。总体尺寸以实测外包范围为准，不能用局部名义参数代替。',
+          }) }
+        }
         return { result }
       }
-      if (args.reference !== undefined) throw new Error('References are read only. Use action reference.')
+      if (args.reference !== undefined && args.action !== 'create') throw new Error('References are read only. Use action reference.')
       const restricted = scope?.intent === 'read_only' || scope?.intent === 'blocked'
-      if (args.action === 'create') {
-        if (restricted || !session || !exec.agent || !scope?.project || !scope.canCreate || scope.target
+      if (args.action === 'create' || args.action === 'choose') {
+        const choosing = args.action === 'choose'
+        recoveries.set(exec, 'read')
+        if (scope?.target) {
+          if (choosing) throw new Error('Keep the existing write target. Only the user can switch it in the composer.')
+          if (scope.creation === 'created') throw new Error('Already created. Continue on the new target without another create.')
+          scope.creation = 'conflict'
+          throw new Error('An edit target is already selected. Leave it unchanged. Ask the user to clear the selection before requesting independent creation.')
+        }
+        if (args.reference !== undefined) {
+          recoveries.set(exec, 'read')
+          throw new Error('Read the reference separately. For an independent part use create with name only to request confirmation.')
+        }
+        if (restricted || !session || !exec.agent || !scope?.project || !scope.canCreate || scope.paused
           || (scope.reviewing && !scope.creationAnalysisId))
-          throw new Error('Cannot create here. Keep the current target and respect read-only mode.')
-        const label = args.name?.trim()
-        if (!label || label.length > 60 || /[\p{Cc}\p{Cf}<>]/u.test(label)) throw new Error('Provide a short plain part name.')
+          throw new Error('Cannot bind a target here. Keep the current target and respect read-only mode.')
+        const known = choosing ? scope.parts?.find(row => row.partId === args.partId) : undefined
+        if (choosing && (!known || !canChoosePart(scope, known) || Object.keys(args).some(key => key !== 'action' && key !== 'partId')))
+          throw new Error('Use parts, then choose only a listed eligible partId. For a protected part use the composer.')
+        const label = known?.name ?? args.name?.trim()
+        if (!label || (!known && (label.length > 60 || /[\p{Cc}\p{Cf}<>]/u.test(label)))) throw new Error('Provide a short plain part name.')
         const questions = ctx.get('userQuestions')
-        if (!questions) throw new Error('No confirmation UI. Ask the user to create a part in the CAD workbench.')
-        // Reserve the prompt synchronously. Parallel calls and retries must not prompt twice.
+        if (!questions) throw new Error('Target confirmation is unavailable. Leave all parts unchanged and report the missing confirmation channel.')
+        const parts = await readProjectParts(origin, scope.project, exec.signal, stateTimeoutMs)
+        if (!parts || cadScopes.get(session) !== scope) throw new Error('Project parts unavailable or changed. Refresh with parts before continuing.')
+        if (known) {
+          const matches = parts.filter(row => row.partId === known.partId)
+          const live = matches[0]
+          if (matches.length !== 1 || !live || live.id !== known.id || live.slug !== known.slug || live.name !== label
+            || live.currentRevision !== known.currentRevision || !canChoosePart(scope, live))
+            throw new Error('Part or revision changed. Refresh with parts before choosing again.')
+        } else {
+          const duplicate = parts.find(row => row.name.toLowerCase() === label.toLowerCase())
+          if (duplicate) {
+            scope.parts = parts
+            const next = canChoosePart(scope, duplicate)
+              ? 'Only for an existing edit request, use choose with this partId to ask for confirmation.'
+              : 'For edits, ask the user to select the existing part in the composer.'
+            throw new Error('Name already exists. Nothing created. ' + JSON.stringify(duplicate) + ' ' + next
+              + ' For a separate new part use create with a distinct name. Clarify ambiguous intent first.')
+          }
+        }
+        const stillEligible = () => cadScopes.get(session) === scope && !scope.target && !scope.paused
+          && scope.intent !== 'read_only' && scope.intent !== 'blocked'
+        if (!scope.canCreate || !stillEligible()) throw new Error('CAD target confirmation unavailable or already requested.')
+        // Reserve both actions together before yielding to the confirmation card.
         scope.canCreate = false
+        recoveries.delete(exec)
         // The card follows the interface language the user picked (Settings > General); the result stays Chinese for the model.
         const locale = ctx.get('settings')?.describe().find(item => item.ns === 'locale')?.value
         const preference = typeof locale === 'object' && locale !== null && 'preference' in locale ? locale.preference : undefined
         const english = typeof preference === 'string' && !/^zh/i.test(preference)
-        const approve = english ? 'Create and continue' : '创建并继续'
+        const approve = choosing ? (english ? 'Select for editing' : '确认选为修改目标') : (english ? 'Create and continue' : '创建并继续')
+        const questionId = choosing ? 'cad-choose' : 'cad-create'
+        const identity = known && JSON.stringify(label) + ' (' + scope.project + ' / ' + known.slug + ', '
+          + (known.currentRevision ?? (english ? 'no revision' : '暂无修订')) + ')'
         const result = await questions.ask({
           agent: exec.agent, signal: exec.signal,
-          questions: [{ id: 'cad-create', header: english ? 'New part' : '新建零件',
-            question: english
+          questions: [{ id: questionId, header: choosing ? (english ? 'Edit existing part' : '修改已有零件') : (english ? 'New part' : '新建零件'),
+            question: choosing ? (english
+              ? 'Select ' + identity + ' as the edit target for this chat?'
+              : '将已有零件 ' + identity + ' 选为当前对话的修改目标？') : english
               ? 'Create "' + label + '" as the modeling target? Existing parts stay unchanged.'
               : '新建「' + label + '」作为本次建模目标？已有零件保持不变。',
             options: [{ label: approve }, { label: english ? 'Keep read-only' : '保持只读' }],
           }],
         })
-        const answer = result.answers.find(item => item.id === 'cad-create')
-        if (!answer || answer.custom || answer.selected.length !== 1 || answer.selected[0] !== approve)
-          return { result: '未获创建许可。保持只读，本轮不再询问。' }
+        const [answer] = result.answers
+        if (result.answers.length !== 1 || answer?.id !== questionId || answer.custom !== undefined
+          || answer.selected.length !== 1 || answer.selected[0] !== approve)
+          return { result: choosing ? '未获选择许可。保持只读，本轮不再询问。' : '未获创建许可。保持只读，本轮不再询问。' }
         exec.signal.throwIfAborted()
-        if (cadScopes.get(session) !== scope || scope.target) throw new Error('CAD context changed during confirmation.')
+        if (!stillEligible()) throw new Error('CAD context changed during confirmation.')
         const sessionId = String(session.id)
-        const path = '/api/projects/' + encodeURIComponent(scope.project) + '/target/new'
+        const path = '/api/projects/' + encodeURIComponent(scope.project) + (known ? '/target' : '/target/new')
+        const body = known
+          ? { sessionId, partId: known.partId, part: known.slug, revision: known.currentRevision ?? null, expectedVersion: null, confirmedName: known.name }
+          : { sessionId, name: label }
         const response = await caStudioFetch(origin, path, {
-          method: 'POST', body: { sessionId, name: label }, signal: exec.signal, timeoutMs: commandTimeoutMs,
+          method: 'POST', body, signal: exec.signal, timeoutMs: commandTimeoutMs,
         })
         if (!response.ok) throw new Error(await response.text())
-        const created = await response.json() as { partId?: string }
+        const bound = known ?? await response.json() as { partId?: string }
         const target = await readTarget(origin, scope.project, sessionId, exec.signal, stateTimeoutMs)
-        if (!target || target.partId !== created.partId || target.name !== label || target.revision !== null || target.dirty
-          || cadScopes.get(session) !== scope) throw new Error('CAD target changed. Check the workbench before continuing.')
+        if (!target || target.partId !== bound.partId || scope.references?.some(pin => pin.partId === target.partId)
+          || (known && (target.slug !== known.slug || target.id !== known.id))
+          || target.name !== label || target.revision !== (known?.currentRevision ?? null) || target.dirty
+          || !stillEligible()) throw new Error('CAD target changed or has unsaved edits. Check the workbench before continuing.')
+        if (!known) scope.creation = 'created'
         scope.target = target
         const review = scope.creationAnalysisId ? { sessionId, analysisId: scope.creationAnalysisId } : undefined
+        if (review) scope.reviewProposal = { analysisId: review.analysisId, rows: [], images: scope.referenceImages ?? [] }
         session.append('cad/created-target', { projectId: scope.project, partId: target.partId, slug: target.slug, name: target.name, ...(review && { review }) })
-        return { result: JSON.stringify({ created: true, target, ...(review && { next: '仅分析，等待用户确认约束' }) }) }
+        return { result: JSON.stringify({ created: !known, target,
+          ...(review ? { next: '仅分析，等待用户确认约束' } : !known && scope.referenceImages?.length && !recorded.has(scope) && { next: readFirst }) }) }
       }
-      if (!session || !scope?.target) throw new Error(scope?.canCreate
-        ? 'No write target. For new modeling use cad_part create with name to request confirmation.'
-        : 'Select a CAD write target first.')
+      if (!session || !scope?.target) {
+        recoveries.set(exec, 'read')
+        throw new Error(scope?.canCreate
+          ? 'No write target. Use parts and choose with a listed partId for an existing edit, or create with a distinct name for new modeling. Both require confirmation.'
+          : 'Select a CAD write target first.')
+      }
       const target = scope.target
       // Capture before the first await. A concurrent read must not retarget this write.
       const observedSource = sourceReads.get(target)
@@ -1247,22 +1692,273 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (pending?.poll === 'parametric') recoveries.set(exec, 'read')
       if (!live || typeof live !== 'object' || !('id' in live) || live.id !== target.id
         || !('partId' in live) || live.partId !== target.partId || !('revision' in live)
-        || (!notebookPoll && !publicationPoll && live.revision !== target.revision)
         || !('dirty' in live) || typeof live.dirty !== 'boolean')
         throw new Error('CAD target changed. Review before continuing.')
       if (live.dirty) {
         const windows = 'draftWindows' in live && Array.isArray(live.draftWindows) ? live.draftWindows.join(', ') : ''
         throw new Error('Unsaved CAD draft. Review before continuing.' + (windows ? ' Windows: ' + windows : ''))
       }
+      if ((args.action === 'source' || args.action === 'build') && live.revision === target.revision
+        && (('primarySource' in live ? live.primarySource : undefined) !== target.primarySource
+          || !('slug' in live) || live.slug !== target.slug))
+        throw new Error('CAD target changed. Review before continuing.')
+      const changed = !notebookPoll && !publicationPoll && live.revision !== target.revision
+      const invalidate = () => {
+        adjusted.set(scope, {})
+        sourceReads.delete(target)
+        if (scope.simulationInput && 'build' in scope.simulationInput) delete scope.simulationInput
+        recoveries.set(exec, reread)
+      }
+      if (changed) {
+        if (!['source', 'build', 'publish', 'status'].includes(args.action) || uncertainModel || writing.has(scope)
+          || scope.target !== target || cadScopes.get(session) !== scope || !target.revision
+          || typeof live.revision !== 'string' || !live.revision || !target.primarySource
+          || !('primarySource' in live) || live.primarySource !== target.primarySource
+          || !('slug' in live) || live.slug !== target.slug || (pending?.poll && pending.poll !== 'status'))
+          throw new Error('CAD target changed. Review before continuing.')
+        if (pending?.poll === 'status' || pending?.build) scope.pending = reread
+        invalidate()
+        if (args.action !== 'source') throw new Error('当前修订已变化。' + reread.next)
+      }
+      if (args.action === 'propose_constraints') {
+        const review = scope.reviewProposal
+        if (!scope.reviewing || !review || cadScopes.get(session) !== scope || scope.target !== target)
+          throw new Error('Start constraint analysis for the current part and revision first.')
+        if (!args.constraints || Object.keys(args).some(key => key !== 'action' && key !== 'constraints'))
+          throw new Error('Submit only the complete constraints array. Use [] for no additions.')
+        const proposedConstraints = args.constraints.map((item, i, all) => {
+          const { kind, index, value, unit, tolerance, comparison, imageIndex, region, quote } = item
+          const label = 'constraints[' + i + ']: '
+          if (kind === 'keep') {
+            const previous = index && review.rows[index - 1]
+            if (!previous || Object.keys(item).some(key => key !== 'kind' && key !== 'index')) {
+              const hint = review.rows.length
+                ? 'Reuse each unchanged row with kind="keep" and only its original 1-based index (1–' + review.rows.length + '). Do not retype its values or renumber after edits.'
+                : 'No prior rows to keep. Use numeric, requirement or reference for new rows.'
+              rejectInput('keep', label + hint + ' Use [] only for no additions.')
+            }
+            return previous
+          }
+          const subject = item.subject?.trim(), attribute = item.attribute?.trim()
+          if (!subject || !attribute || index !== undefined
+            || /[\r\n?？【】]|是否|待定|不确定|未知|无法(?:辨认|判断|确认)|看不清|请(?:先)?(?:补充|确认|说明|提供|明确)|\b(?:TBD|unknown|uncertain|please (?:confirm|clarify|provide))\b/i.test(subject + ' ' + attribute))
+            throw new Error(label + 'give a subject and definite attribute without markup. Ask unresolved questions first.')
+          const row = subject + ' · '
+          if (kind !== 'reference' && (imageIndex !== undefined || region !== undefined))
+            rejectInput('row-image', label + 'Only reference takes imageIndex and region. Keep explicit requirements and visual evidence in separate rows.')
+          if (kind === 'numeric') {
+            if (value === undefined || !Number.isFinite(value) || !unit
+              || (unit === 'count' && (!Number.isSafeInteger(value) || value < 0 || tolerance !== undefined))
+              || (tolerance !== undefined && (!Number.isFinite(tolerance) || tolerance < 0 || comparison !== undefined)))
+              throw new Error(label + 'numeric requires a finite value and unit, with optional ± tolerance or comparison. Use count for whole quantities.')
+            const suffix = unit === 'count' ? '' : ' ' + unit
+            const echo = attribute.match(/^([^\d±<>≥≤]*?)(-?\d+(?:\.\d+)?)\s*(mm|cm|m|in|°)$/)
+            const title = echo && Number(echo[2]) === value && echo[3] === unit ? echo[1]!.trimEnd() : attribute
+            return row + title + ' ' + (comparison ? comparison + ' ' : '') + value + suffix
+              + (tolerance === undefined ? '' : ' ±' + tolerance + suffix)
+          }
+          if (value !== undefined || unit !== undefined || tolerance !== undefined || comparison !== undefined)
+            throw new Error(label + 'only numeric accepts a value, unit, tolerance or comparison.')
+          if (kind === 'requirement') {
+            if (/^(?:模型建议|模型推测|模型估计|据图推测|从图推断|看图估算|model (?:suggests|proposes|estimates)\b|inferred from (?:the )?(?:image|photo)\b)/i.test(attribute))
+              rejectInput('proposal', label + 'Use reference for a model proposal or image inference. Reserve requirement for explicit user instructions.')
+            if (/\d\s*(?:mm\b|cm\b|m\b|in\b|°|毫米|厘米)|(?:数量|\bcount)\s*[:：]?\s*\d/i.test(attribute))
+              throw new Error(label + 'submit dimensions and counts as numeric with value and unit.')
+            // Name every misquoted row at once. A second correction must not pause the task.
+            const words = scope.userWords, unsaid = words ? all.flatMap((other, at) =>
+              other.kind === 'requirement' && !(other.quote && saidByUser(words, other.quote)) ? [at] : []) : []
+            if (unsaid.includes(i) && misquoted.has(scope)) return '【参考】' + row + attribute
+            if (unsaid.length && !misquoted.has(scope)) {
+              misquoted.add(scope)
+              recoveries.set(exec, 'read')
+              throw new Error(`constraints[${unsaid.join(', ')}]: requirement needs quote with the exact user words. `
+                + 'The user did not say this. Use reference for anything seen in a photo or inferred.')
+            }
+            const meaning = attribute.replace(/^用户(?:明确)?要求\s*/, '')
+            return row + '用户要求' + meaning + (quote && !saidByUser([quote], meaning) && !saidByUser([subject + meaning], quote) ? `（原话“${quote.trim()}”）` : '')
+          }
+          let mark = ''
+          if (imageIndex !== undefined || region !== undefined) {
+            const image = imageIndex && review.images[imageIndex - 1]
+            if (!image) return rejectInput('row-index', label + (review.images.length
+              ? 'Use a valid 1-based imageIndex for this review (1–' + review.images.length + '). A region requires its image.'
+              : 'No image is available for this review. Do not guess imageIndex or region.'))
+            const box = region ?? [0, 0, 100, 100]
+            pixelRegion(box, image)
+            mark = `【附图${imageIndex} 左上起 X${box[0]}% Y${box[1]}% W${box[2]}% H${box[3]}%】`
+          }
+          return '【参考】' + row + attribute + mark
+        })
+        exec.concludeTurn()
+        return { result: JSON.stringify({ analysisId: review.analysisId, projectId: scope.project, partId: target.partId,
+          revision: target.revision, proposedConstraints }) }
+      }
+      if (!turnBase.has(scope)) {
+        turnBase.set(scope, target.revision)
+        const prior = partNotes.get(session)?.get(target.partId)
+        if (prior) {
+          delete prior.target
+          delete prior.built
+          delete prior.unseen
+          prior.replies.delete('target')
+        }
+      }
+      const words = scope.userWords && [...scope.userWords, ...scope.confirmed ?? []]
+      const records = partNotes.get(session) ?? new Map<string, PartNotes>()
+      const notes: PartNotes = records.get(target.partId) ?? { rows: [], replies: new Map() }
+      partNotes.set(session, records.set(target.partId, notes))
+      const situation = { editing: !!turnBase.get(scope), picked: !!scope.editRegion,
+        photos: !!(scope.referenceImages?.length || scope.confirmedImages?.length) }
+      const submitted = args.readings ?? recorded.get(scope)
+      if (submitted) {
+        if (notes.built && !notes.rows.length) notes.late = true
+        const last = comparisons.get(scope), { rows, rejected } = usableReadings(submitted, words)
+        const measured = last?.target === target.id && isDeepStrictEqual(last.readings, measurableReadings(notes.rows)) ? last.report : undefined
+        Object.assign(notes, { rows, rejected, unseen: unseenChanges(measured, notes, rows, looked.get(scope) ?? new Set()) })
+        recorded.delete(scope)
+        looked.delete(scope)
+      }
+      if (args.action === 'build') notes.built = true
+      if (args.editTarget && target.revision) {
+        // Words the user never said are not shown as theirs. The component name stands in.
+        const quote = words && !saidByUser(words, args.editTarget.quote) ? args.editTarget.part : args.editTarget.quote
+        const located = await locateTarget(origin, { id: target.id, revision: target.revision }, args.editTarget, exec.signal)
+        if (args.action === 'build' && (located.status === 'ambiguous' || located.status === 'missing' || located.status === 'unique' && located.note) && !targetAsked.has(scope)) {
+          targetAsked.add(scope)
+          recoveries.set(exec, 'read')
+          throw new Error(`没有构建。“${quote}”在已发布模型里${located.status === 'ambiguous' ? '对应不止一处' : '找不到对应位置的零件'}`
+            + (located.ids.length ? `，相关实体 ${located.ids.join('、')}` : '') + (located.note ? `（${located.note}）` : '')
+            + '。先核对视向、左右和零件名，可用 candidate_views 的 labelBodies 看编号。用户说的就是全部时加 all: true。模型本身左右做反或两处都符合时，用 ask_user_question 说明看到的情况并问清改哪一处，再提交 editTarget。')
+        }
+        notes.target = { ...args.editTarget, quote, ...located }
+      }
+      if (args.action === 'build' && args.expectedSource !== undefined && buildConflicts.has(target)) {
+        recoveries.set(exec, 'read')
+        throw new Error('源码校验已失败。不要猜换行或重传 expectedSource。用 cad_part source 核对已保存的版本，确认后传 expectedSourceHash。')
+      }
+      const adjustment = adjusted.get(scope)
+      if (adjustment && (args.action === 'build' && !adjustment.hash || args.action === 'publish'
+        && (!scope.simulationInput || !('build' in scope.simulationInput) || scope.simulationInput.build !== args.run))) {
+        recoveries.set(exec, manualConflicts.get(target)?.stopped ? 'conflict' : scope.pending ?? reread)
+        throw new Error(reread.next)
+      }
       target.dirty = false
-      if (args.action === 'candidate_views') {
-        const result = await candidateViews(ctx, exec, origin, target.id, target.revision, stateTimeoutMs,
-          { ...(args.run && { run: args.run }), stepPath: args.stepPath as string, viewSet: args.viewSet ?? 'primary',
-            ...(camera && { camera }), ...(args.feature !== undefined && { feature: args.feature }) })
+      const verifyCurrent = async (measured?: Evidence) => {
         const current = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
-        if (cadScopes.get(session) !== scope || scope.target !== target || !current || current.id !== target.id
+        if (cadScopes.get(session) !== scope || scope.target !== target || current?.id !== target.id
           || current.partId !== target.partId || current.revision !== target.revision || current.dirty)
-          throw new Error('CAD target changed. Discard these views and review the current target.')
+          throw new Error('CAD target changed. Discard this comparison and review the current target.')
+        if (measured) comparisons.set(scope, measured)
+      }
+      const pick = scope.editRegion?.partId === target.partId && scope.editRegion.revision === target.revision
+        ? scope.editRegion : undefined
+      const retainLoss = (measured: Evidence) => {
+        if (!target.revision || typeof measured.report.sha256 !== 'string') return
+        const loss = lostFaceContact(measured.report, !!exec.agent && !!ctx.get('userQuestions'), pick?.sourceHash)
+        if (!loss) return
+        const losses = contactLosses.get(target) ?? new Map<string, Map<string, ContactLoss>>()
+        const byPath = losses.get(measured.run) ?? new Map<string, ContactLoss>()
+        byPath.set(measured.stepPath, { ...loss, hash: measured.report.sha256 })
+        losses.set(measured.run, byPath)
+        contactLosses.set(target, losses)
+        return loss
+      }
+      const measure = async (run: string, stepPath: string, pairs: number[][] = []) => {
+        const focusBounds = args.action === 'change_evidence' ? undefined : pick?.bounds
+        const rows = pairs.length ? [] : measurableReadings(notes.rows)
+        const readings = rows.length ? rows : undefined
+        const seen = comparisons.get(scope)
+        if (!pairs.length && seen?.run === run && seen.target === target.id && seen.revision === target.revision
+          && seen.stepPath === stepPath && isDeepStrictEqual(seen.focusBounds, focusBounds)
+          && isDeepStrictEqual(seen.readings, readings)) return seen
+        const report = await changeEvidence(origin, target, run, stepPath, pairs, exec.signal, undefined, focusBounds, readings)
+        return { run, target: target.id, revision: target.revision, stepPath, report, focusBounds, readings }
+      }
+      const compareViews = !!(scope.referenceImages?.length || scope.confirmedImages?.length || (!scope.confirmed?.length && scope.previousImages?.length))
+        && !scope.reviewing && !scope.endStage
+      const reviewCandidate = pick || compareViews || scope.confirmed?.length || scope.previousImages?.length
+      // Text-only drafts are counted too. Read-only, paused and simulation work changes no model.
+      const counted = !!reviewCandidate || !!args.primaryModel || !(restricted || scope.reviewing || scope.paused
+        || scope.endStage === 'thermal' || scope.endStage === 'thermal_inspect'
+        || scope.simulationInput && !('build' in scope.simulationInput))
+      const feedback = async (result: string, job: Record<string, unknown> = JSON.parse(result)) => {
+        if (!counted) return { result }
+        const step = candidateStep(job, target.revision, args.action === 'status' ? args.primaryModel : undefined)
+        if (!step || (args.action === 'status' && step.run !== args.run)
+          || scope.simulationInput && 'build' in scope.simulationInput && scope.simulationInput.build !== step.run)
+          return { result }
+        const hashes = previewed.get(scope) ?? new Set<string>()
+        const gallery = compareViews && hashes.size < 2 && !hashes.has(step.hash)
+        if (gallery) previewed.set(scope, hashes.add(step.hash))
+        const measurement = measure(step.run, step.stepPath)
+        // Only a selected region needs the current solid IDs before rendering.
+        const renderGallery = async () => {
+          const geometry = pick?.bounds ? (await measurement).report : undefined
+          const local = geometry?.sha256 === step.hash ? regionCandidates(geometry, pick) : []
+          return candidateViews(ctx, exec, origin, target.id, target.revision, stateTimeoutMs,
+            { run: step.run, stepPath: step.stepPath, viewSet: 'primary', build: job,
+              ...(local.length && { includeBodies: local, feature: '原选区相交样本，仅供定位，未显示其他构件' }) })
+        }
+        const [facts, render] = await Promise.allSettled([measurement, gallery ? renderGallery() : undefined])
+        exec.signal.throwIfAborted()
+        const measured = facts.status === 'fulfilled' && facts.value.report.sha256 === step.hash ? facts.value : undefined
+        await verifyCurrent(measured)
+        const views = render.status === 'fulfilled' ? render.value : undefined
+        const evidence = measured?.report ?? { unavailable: facts.status === 'rejected' ? String(facts.reason).slice(0, 260) : 'STEP digest mismatch.' }
+        const drift = pick && repeatedChange(evidence, pick)
+        const loss = measured && retainLoss(measured)
+        const changes = measured?.report.changes
+        const { structure, readings, names: _names, ...geometry } = evidence
+        const review = {
+          ...(loss && { lostFaceContact: loss }),
+          check: [
+            ...structureChecks(evidence, notes, unanswered(differences(evidence, notes, situation), notes)),
+            ...(changes && typeof changes === 'object' && 'changedFacesAllPlanar' in changes && changes.changedFacesAllPlanar
+              ? ['变更后的实体全是平面。若要求弯曲或圆滑，核对实际轮廓。只转安装角或拼直块不能形成连续曲面。'] : []),
+            ...(measured ? candidateChecks(evidence, pick, scope.confirmed) : ['本版量测不可用，目标与保护接口尚未核实。']),
+            ...parameterChecks(job, evidence),
+            ...(views?.image ? ['按原图同向对照轮廓与端点，遮挡时用 candidate_views excludeBodies。'] : []),
+            ...(drift ? ['发现选区外同类几何同时变化。若只要求局部，先拆出单个实例并修正候选，再发布。'] : []),
+          ],
+          ...(structure !== undefined && { structure }), ...(readings !== undefined && { readings }),
+          geometry, repeatedChangesOutsidePick: drift,
+          ...(gallery && { comparison: views ? JSON.parse(views.result) : { views: null, viewWarning: '未取得候选视图，不能声称已看图核对。' } }),
+        }
+        // Measured facts come first. Shortened results keep their head.
+        return { result: JSON.stringify({ candidateReview: review, ...job, ...(typeof job.log === 'string' && { log: buildLog(job.log) }) }),
+          ...(views?.image && { image: views.image }) }
+      }
+      if (args.action === 'change_evidence') {
+        if (args.projection !== undefined) {
+          const projection: unknown = JSON.parse(args.projection)
+          const report = await changeEvidence(origin, target, args.run!, args.stepPath!, [], exec.signal, projection)
+          await verifyCurrent()
+          return { result: JSON.stringify(report) }
+        }
+        const measured = await measure(args.run!, args.stepPath!, args.pairs)
+        await verifyCurrent(args.pairs?.length ? undefined : measured)
+        const loss = retainLoss(measured)
+        return { result: JSON.stringify(loss ? { ...measured.report, lostFaceContact: loss } : measured.report) }
+      }
+      if (args.action === 'candidate_views') {
+        const slots = paired ? ctx.get('attachments')?.imageLimits.maxImagesPerMessage : undefined
+        if (slots !== undefined && slots < 2)
+          throw new Error('The pair exceeds image limits. Inspect the reference and candidate separately.')
+        const reference = paired ? await lookAtPhoto() : undefined
+        const result = await candidateViews(ctx, exec, origin, target.id, target.revision, stateTimeoutMs,
+          { ...(args.run && { run: args.run }), stepPath: args.stepPath!, viewSet: args.viewSet ?? 'primary',
+            ...(includeBodies && { includeBodies }), ...(excludeBodies && { excludeBodies }), ...(labelBodies && { labelBodies }),
+            ...(camera && { camera }), ...(args.feature !== undefined && { feature: args.feature }) })
+        await verifyCurrent()
+        if (reference && result.image) {
+          const limits = ctx.get('attachments')?.imageLimits
+          if (!limits || limits.maxImagesPerMessage < 2 || reference.image.bytes + result.image.bytes > limits.maxMessageImageBytes)
+            throw new Error('The pair exceeds image limits. Request a smaller reference crop or inspect the two views separately.')
+          return { ...result, referenceView: reference.image, result: JSON.stringify({
+            reference: JSON.parse(reference.result), candidate: JSON.parse(result.result),
+            order: 'First image is the reference, second is the current CAD rendering. Match signed landmarks and orientation before comparing missing or extra members, visible counts, relative sizes, spaces and attachment points.',
+          }) }
+        }
         return result
       }
       if (args.action === 'task') {
@@ -1291,6 +1987,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         throw new Error('旧偏移已撤销。请先通过 relations 同步最新确认清单，再发布。')
       const relationPin = version === undefined ? undefined : { sessionId: String(session.id), version }
       let base = '/api/projects/' + encodeURIComponent(target.id) + '/'
+      let newEntry: { source: string; text: string } | undefined
+      let replacement: { hash: string; digest: string } | undefined
       let route: string
       let body: object | undefined
       const runId = () => {
@@ -1337,7 +2035,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           if (!target.revision) throw new Error('No published revision. Read the current source.')
           if (selectors.length > 1) throw new Error('Select at most one of feature, parameter, parameterLabel, controlPoint or treeName.')
           const query = new URLSearchParams({ client: String(session.id), partId: target.partId, revision: target.revision })
-          for (const key of selectors) query.set(key, (args[key] as string))
+          for (const key of selectors) query.set(key, args[key]!)
           if (args.bindingOffset !== undefined) query.set('bindingOffset', String(args.bindingOffset))
           if (args.featureOffset !== undefined) query.set('featureOffset', String(args.featureOffset))
           if (args.receiptPath !== undefined) query.set('receiptPath', args.receiptPath)
@@ -1356,8 +2054,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         case 'inspect':
           if (!args.stepPath || /^parts[\\/]/i.test(args.stepPath)) throw new Error('Choose a STEP inside the selected part.')
           route = 'cad-inspections'
-          const checks = JSON.parse(args.checks ?? '[]')
-          if (!Array.isArray(checks)) throw new Error('Supply checks as a JSON array.')
+          const inputs = JSON.parse(args.checks ?? '[]')
+          if (!Array.isArray(inputs)) throw new Error('Supply checks as a JSON array.')
+          const rows = scope.reviewing ? [] : scope.confirmed
+          if (cadScopes.get(session) !== scope || scope.target !== target)
+            throw new Error('CAD target changed. Review before continuing.')
+          const checks = inputs.map(requirementRefs(scope, target, rows ?? []).resolve)
           for (const check of checks) {
             if (check?.role !== undefined && check.role !== 'target' && check.role !== 'protected')
               throw new Error('Check role must be target or protected.')
@@ -1370,14 +2072,27 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
                 throw new Error('surface_sample only measures. Supply exterior origin [x,y,z], direction and optional evidence only.')
               continue
             }
-            if (!Number.isSafeInteger(check.a) || check.a < 0 || !Number.isSafeInteger(check.b) || check.b < 0
+            if (typeof check.a !== 'number' || !Number.isSafeInteger(check.a) || check.a < 0
+              || typeof check.b !== 'number' || !Number.isSafeInteger(check.b) || check.b < 0
               || Object.keys(check).some(key => !['kind', 'a', 'b', 'direction', 'evidence'].includes(key)))
               throw new Error('side only measures. Supply datum face a, feature face b, nonzero direction [x,y,z] and optionally nonblank evidence up to 512 characters.')
           }
-          const rows = scope.reviewing ? [] : scope.confirmed
-          body = { source: { path: args.stepPath, build: args.run }, expected_source_hash: args.sourceHash,
+          const current = scope.simulationInput
+          const catalog = current && 'build' in current && current.build === args.run && !current.published
+            ? current.faceCatalog : undefined
+          const digest = checks.length && catalog?.path === args.stepPath ? catalog.hash : undefined
+          body = { source: { path: args.stepPath, build: args.run }, expected_source_hash: args.sourceHash ?? digest,
             ...inspectionBaseline(args),
-            checks: rows ? checks.map((c: Record<string, unknown>) => confirmedCheck(c, rows)) : checks }
+            checks: rows ? checks.map((c: Record<string, unknown>) => {
+              try {
+                return confirmedCheck(c, rows)
+              } catch (error) {
+                if (!(error instanceof Error) || typeof c?.requirement !== 'string' || !rows.includes(c.requirement)) throw error
+                const key = JSON.stringify([args.run, args.stepPath, args.sourceHash ?? digest, c.requirement, error.message])
+                rejectInput(key, error.message, rejectedCheck)
+              }
+            }) : checks }
+          if (checks.some(c => c?.requirement)) rejectedCheck.delete(scope)
           break
         case 'inspection':
           if (!args.run || !/^[a-f0-9-]{36}$/i.test(args.run)) throw new Error('Invalid inspection id')
@@ -1387,13 +2102,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         case 'build': {
           if (args.source && /[\r\n]/.test(args.source))
             throw new Error('source must be a Python filename such as design.py. Put complete Python code in candidate. For a saved rebuild pass only the filename.')
-          if (args.action === 'build' && args.expectedSource !== undefined && buildConflicts.has(target)) {
-            recoveries.set(exec, 'read')
-            throw new Error('源码校验已失败。不要猜换行或重传 expectedSource。用 cad_part source 核对已保存的版本，确认后传 expectedSourceHash。')
-          }
           const parameterEdit = args.parameterEdit === undefined ? undefined : JSON.parse(args.parameterEdit)
           if (args.parameterEdit !== undefined) {
-            if (!target.revision || !target.primarySource || parameterEdit?.revision !== target.revision || args.candidate !== undefined)
+            if (target.revision && parameterEdit?.revision !== target.revision) {
+              invalidate()
+              throw new Error('参数版本已变化。' + reread.next)
+            }
+            if (!target.revision || !target.primarySource || args.candidate !== undefined)
               throw new Error('Use a current published feature and omit candidate for a parameter edit.')
           } else if (args.candidate !== undefined && !args.candidate.trim()) throw new Error('Omit candidate to rebuild saved code. A replacement cannot be empty.')
           let source = target.primarySource
@@ -1408,6 +2123,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
               throw new Error('Ask the user which entry to use: ' + paths.join(', '))
             }
             creating = !paths.length
+            if (creating && args.action === 'source') {
+              const entry = newEntries.get(scope)
+              const input = scope.simulationInput
+              if (entry?.target === target && input && 'build' in input && !input.published && input.build === entry.run
+                && (!args.source || args.source === entry.source) && cadScopes.get(session) === scope && scope.target === target) {
+                return { result: JSON.stringify({ source: entry.source, text: entry.text, run: entry.run, unpublished: true,
+                  next: 'Unpublished candidate only. To revise, use build with source and a complete candidate. Omit expectedSourceHash and expectedSource.' }) }
+              }
+              throw new Error('No saved entry. Use build with the original source filename and complete candidate. Omit expectedSourceHash and expectedSource.')
+            }
             source = args.source ?? paths[0]
             if (!source || (creating && (/^[.]|[\\/:]|[ _-]v\d+\.py$/i.test(source) || !/\.py$/i.test(source))))
               throw new Error('Provide a simple new root Python filename in source.')
@@ -1417,17 +2142,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           let expectedSourceHash = args.expectedSourceHash
           let hash = null
           if (creating) {
+            if (parameterChanges) throw new Error('parameterChanges requires an existing source entry.')
             if (args.action === 'source' || !args.candidate || args.expectedSource !== undefined || expectedSourceHash !== undefined)
               throw new Error('No saved entry. Create with build, source and a complete candidate only.')
+            if (Buffer.byteLength(JSON.stringify(args.candidate)) <= MAX_SOURCE_RESULT_BYTES)
+              newEntry = { source, text: args.candidate }
           } else {
             if (expectedSourceHash !== undefined && (args.expectedSource !== undefined || !/^[a-f0-9]{64}$/.test(expectedSourceHash)))
               throw new Error('Use only expectedSourceHash from cad_part source, without expectedSource.')
             if (args.expectedSource !== undefined) {
               const echoed = createHash('sha256').update(args.expectedSource).digest('hex')
-              expectedSourceHash = args.action === 'build' && observedSource?.source === source && observedSource.withoutEol === echoed
+              expectedSourceHash = args.action === 'build' && observedSource?.source === source && observedSource.echoes.has(echoed)
                 ? observedSource.hash : echoed
             }
-            if (args.action === 'source' || expectedSourceHash === undefined || (protectedFiles?.length && !args.candidate)) {
+            const priorInput = scope.simulationInput
+            const verifySaved = scope.reminders && priorInput && 'build' in priorInput && priorInput.succeeded
+              && priorInput.savedRequest && args.candidate === undefined && args.parameterEdit === undefined
+            if (args.action === 'source' || expectedSourceHash === undefined || verifySaved || (protectedFiles?.length && !args.candidate)) {
               if (args.candidate !== undefined) throw new Error('Read cad_part source first. Pass its expectedSourceHash with the replacement candidate. For saved code omit candidate.')
               const file = await caStudioFetch(origin, base + 'file?path=' + encodeURIComponent(source), {
                 signal: exec.signal, timeoutMs: stateTimeoutMs,
@@ -1444,29 +2175,71 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
                 throw new Error(referenceDenied)
               }
               const savedHash = createHash('sha256').update(bytes).digest('hex')
+              if (verifySaved && args.action === 'build' && expectedSourceHash && savedHash !== expectedSourceHash) {
+                invalidate()
+                throw new Error('源码已变化。' + reread.next)
+              }
               expectedSourceHash ??= savedHash
               if (args.action === 'source') {
-                sourceReads.delete(target)
+                const revision = live.revision
+                const pin = revision ? { revision } : {}
+                let selected = target
+                if (revision || adjustment) {
+                  const current = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
+                  if (!current || current.dirty || current.id !== target.id || current.partId !== target.partId
+                    || current.revision !== revision || current.primarySource !== target.primarySource
+                    || cadScopes.get(session) !== scope || scope.target !== target || writing.has(scope)
+                    || adjusted.get(scope) !== adjustment)
+                    throw new Error('CAD target changed. Read cad_part source again.')
+                  if (changed) {
+                    selected = current
+                    scope.target = current
+                    // A manual publication has no verified link to an earlier review's attachments.
+                    delete scope.previousImages
+                    delete scope.confirmedImages
+                    delete scope.reviewImages
+                    delete scope.imageLinks
+                    delete scope.rowSources
+                    delete scope.rowOrigins
+                    delete scope.reviewProposal
+                    delete scope.editRegion
+                    if (!scope.referenceImages?.length) {
+                      delete scope.photoWording
+                      delete scope.photoMessageId
+                    }
+                  }
+                  if (adjustment) adjusted.set(scope, { hash: savedHash, source })
+                }
+                sourceReads.delete(selected)
                 expectedSourceHash = savedHash
                 if (!isUtf8(bytes)) return { result: JSON.stringify({
-                  source, expectedSourceHash, bytes: bytes.length, encoding: 'non-UTF-8',
+                  source, ...pin, expectedSourceHash, bytes: bytes.length, encoding: 'non-UTF-8',
                   next: 'Only rebuild the saved bytes with build and expectedSourceHash. Do not submit candidate or parameterEdit.',
                 }) }
                 const text = bytes.toString('utf8')
-                if (text.endsWith('\n')) {
-                  const withoutEol = createHash('sha256').update(text.replace(/\r?\n$/, '')).digest('hex')
-                  sourceReads.set(target, { source, hash: savedHash, withoutEol })
+                // Accept only echoes derived from the observed bytes. Never normalize the write.
+                const echoes = new Set<string>()
+                for (const variant of new Set([text, text.replaceAll('\r\n', '\n')])) {
+                  if (variant !== text) echoes.add(createHash('sha256').update(variant).digest('hex'))
+                  if (variant.endsWith('\n'))
+                    echoes.add(createHash('sha256').update(variant.replace(/\r?\n$/, '')).digest('hex'))
                 }
-                const result = JSON.stringify({ source, expectedSourceHash, text })
+                if (echoes.size) sourceReads.set(selected, { source, hash: savedHash, echoes })
+                const ask = selected.revision && scope.userWords?.length && !scope.editRegion && !notes.target && { beforeEdit: targetFirst }
+                const result = JSON.stringify({ source, ...pin, expectedSourceHash, ...ask, text })
                 if (Buffer.byteLength(result) <= MAX_SOURCE_RESULT_BYTES) return { result }
                 const crlf = text.includes('\r\n')
                 const lf = /(?<!\r)\n/.test(text)
                 return { result: JSON.stringify({
-                  source, expectedSourceHash, bytes: bytes.length, bom: text.startsWith('\uFEFF'),
+                  source, ...pin, expectedSourceHash, bytes: bytes.length, bom: text.startsWith('\uFEFF'),
                   lineEnding: crlf ? lf ? 'mixed' : 'CRLF' : lf ? 'LF' : 'none', finalNewline: text.endsWith('\n'),
                   next: 'Source too large to inline. Use read in ranges on the selected entry. Keep this expectedSourceHash. For a saved rebuild omit candidate.',
                 }) }
               }
+            }
+            if (adjustment?.hash && (adjustment.hash !== expectedSourceHash || adjustment.source !== source)) {
+              invalidate()
+              throw new Error(reread.next)
             }
             const parameters = await caStudioFetch(origin, base + 'parameters?source=' + encodeURIComponent(source), {
               signal: exec.signal, timeoutMs: stateTimeoutMs,
@@ -1477,7 +2250,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           route = 'builds'
           body = {
             ...baseline, expectedParameters: hash, source,
-            expectedSource: creating ? null : undefined, expectedSourceHash, candidate: args.candidate, parameterEdit, engine: args.engine,
+            expectedSource: creating ? null : undefined, expectedSourceHash, candidate: args.candidate, parameterEdit, parameterChanges, engine: args.engine,
+          }
+          if (args.candidate && expectedSourceHash) {
+            const changes = parameterChanges?.map(({ name, from, to }) => [name, from, to]).sort()
+            const digest = createHash('sha256').update(args.candidate).update(JSON.stringify(changes ?? [])).digest('hex')
+            replacement = { hash: expectedSourceHash, digest }
+            const conflict = manualConflicts.get(target)
+            if (conflict?.hash === expectedSourceHash && (conflict.stopped || conflict.rejected === digest)) {
+              recoveries.set(exec, 'conflict')
+              if (conflict.stopped) throw new Error('当前修订重复发生手调尺寸冲突，停止重试，说明未完成的修改。')
+              throw new Error('当前修订已拒绝相同的手调尺寸变更。停止重复提交，仅在核对最新源码并纠正冲突后继续。')
+            }
           }
           const prior = scope.simulationInput
           if (scope.reminders && prior && 'build' in prior && prior.succeeded && isDeepStrictEqual(body, prior.savedRequest)) {
@@ -1546,6 +2330,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         case 'structural_start': {
           const { source } = args
           const input = scope.simulationInput
+          if (adjustment && !input) {
+            recoveries.set(exec, 'read')
+            throw new Error(reread.next)
+          }
           if (input && 'publishedRevision' in input && (input.publishedRevision !== live.revision
             || !('formats' in live) || !Array.isArray(live.formats) || !live.formats.includes(source))) {
             recoveries.set(exec, 'read')
@@ -1615,6 +2403,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const cancelling = args.action.endsWith('_cancel') && pending?.poll === args.action.replace(/_cancel$/, '_status')
         && args.run === pending.run
+      if (scope.creation === 'conflict' && body && !calculation && args.action !== 'inspect' && !cancelling)
+        throw new Error('Independent creation requires clearing the selected target. Do not modify it.')
       if (restricted && body && !calculation && args.action !== 'inspect'
         && !(scope.intent === 'blocked' && cancelling)) {
         recoveries.set(exec, 'read')
@@ -1630,10 +2420,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const polling = pending?.poll === args.action && (args.action === 'parametric' || args.run === pending.run)
       const notebook = route === 'parametric/start' || route.startsWith('parametric/agent/cells')
       const reviewRows = publishMode === 'step' && scope.confirmed?.length ? [...scope.confirmed] : undefined
+      if (reviewRows && body) body = { ...body, reviewRows }
       const timeoutMs = config.commandTimeoutMs ?? (notebook || reviewRows ? DEFAULT_NOTEBOOK_TIMEOUT_MS
+        : polling && (args.action === 'status' || args.action === 'inspection') ? DEFAULT_POLL_TIMEOUT_MS
         : args.action === 'optimization_delivery' || args.action === 'optimization_start'
           ? DEFAULT_OPTIMIZATION_TIMEOUT_MS : commandTimeoutMs)
-      const deadline = Date.now() + timeoutMs
+      let deadline = Date.now() + timeoutMs
       let ambiguousExport = false
       const request = async (path: string, payload?: unknown) => {
         if (payload && !calculation && path === route) recoveries.set(exec, writeRecovery(args.action, args.run,
@@ -1643,37 +2435,63 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           method: path === 'assembly' && payload ? 'PUT' : payload ? 'POST' : 'GET',
           body: payload, signal: exec.signal, timeoutMs: Math.max(1, deadline - Date.now()),
         })
-        const text = await response.text()
+        let text = await response.text()
         if (args.currentExport && response.status === 409) {
-          const choices = exportChoices(text, target.id, baseline.partId, baseline.baseRevision as string)
+          const choices = exportChoices(text, target.id, baseline.partId, baseline.baseRevision!)
           const current = await readTarget(origin, scope.project, String(session.id), exec.signal, stateTimeoutMs)
           if (!current || current.id !== target.id || current.partId !== baseline.partId || current.dirty
             || current.revision !== baseline.baseRevision) throw new Error('CAD target changed. Review before continuing.')
           ambiguousExport = true
           return choices
         }
-        if (response.status === 404 && polling && path === route) {
+        if (response.status === 404 && polling && path.split('?')[0] === route) {
           recoveries.set(exec, 'missing')
           throw new Error(`找不到任务 ${pending.run}。已停止跟踪，请核对工作台记录，不要自动重新提交。`)
         }
         if (payload && response.status >= 400 && response.status < 500 && response.status !== 408)
           recoveries.delete(exec)
         if (response.status === 409 && payload) recoveries.set(exec, 'conflict')
+        // Studio currently sends these conflicts as localized error text without a code.
+        const manualConflict = response.status === 409 && /保留已调尺寸|Keep adjusted dimensions|MANUAL_DIMENSION_CONFLICT/i.test(text)
+        if (response.status === 409 && payload && (path === 'builds' || args.action === 'publish')
+          && (manualConflict || /参数已变化|Parameters have changed|当前修订已变化|The current revision has changed/i.test(text)
+            || /源码或版本已变化|source or version behind the selection has changed|参数原值已变化|original parameter value has changed/i.test(text)
+            || /source or parameters changed after the build|构建基线与修改目标不符|build baseline does not match/i.test(text))) {
+          invalidate()
+          if (manualConflict && replacement) {
+            const stopped = manualConflicts.get(target)?.hash === replacement.hash
+            manualConflicts.set(target, { hash: replacement.hash, rejected: replacement.digest, stopped })
+            if (stopped) {
+              recoveries.set(exec, 'conflict')
+              throw new Error(text.slice(0, 500) + ' 当前修订再次发生手调尺寸冲突，停止自动重试，说明未完成的修改。')
+            }
+          }
+          throw new Error(text.slice(0, 500) + ' ' + reread.next)
+        }
         if (path === 'builds' && response.status === 409)
           throw new Error(text.slice(0, 500) + ' 若项目正在构建，用 status 查询已有 run，完成前不要重复提交。')
         if (path === 'builds' && response.status === 412) {
+          if (args.expectedSourceHash !== undefined || args.expectedSource !== undefined
+            || adjustment || (scope.simulationInput && 'build' in scope.simulationInput)) {
+            invalidate()
+            recoveries.delete(exec)
+          }
           const count = (buildConflicts.get(target) ?? 0) + 1
           buildConflicts.set(target, count)
           const retry = args.candidate === undefined && args.parameterEdit === undefined
             ? '核对冲突原因。用 cad_part source 重读已保存入口，确认仍是所需版本后仅用原 source 和新的 expectedSourceHash 重建，不提交 candidate 或 parameterEdit。'
-            : '核对冲突原因。用 cad_part source 重读一次，核对修改后带新 expectedSourceHash 构建。'
+            : '核对冲突原因。用 cad_part source 重读一次，保留手调值，仅修改用户明确指定的参数，带新 expectedSourceHash 构建。'
           const next = retry + '仅可重试一次，不要猜换行、换工具或要求用户改源码。'
           if (count === 1) recoveries.set(exec, { stage: '核对构建冲突', next })
           throw new Error(text.slice(0, 500) + (count === 1 ? ' ' + next
             : ' 仍有冲突，停止重试。用用户的语言说明未完成的修改。'))
         }
         if (args.action !== 'design' && (response.status === 400 || response.status === 422)) recoveries.set(exec, correction)
+        if (path === 'builds' && response.status === 422 && args.parameterEdit !== undefined && /PARAMETER_EDIT_/.test(text))
+          throw new Error(text + ' ' + reread.next)
         if (!response.ok) throw new Error(text)
+        if (response.status === 202 && payload && (path === 'builds' || path === 'cad-inspections'))
+          text = await readAcceptedJob(origin, base + path, text, args, exec.signal, deadline)
         if (path === 'parametric') {
           const status = JSON.parse(text)
           const job = status.job
@@ -1703,9 +2521,48 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           }
           notebookEditors.set(target, { editorId: id, revision: baseline.baseRevision, cells })
         }
-        if (args.action === 'inspect' || args.action === 'inspection')
-          return inspectionFeedback(text, args.action === 'inspect' ? args.baselineHash : undefined)
+        if (args.action === 'inspect' || args.action === 'inspection') {
+          const { refs } = requirementRefs(scope, target, scope.reviewing ? [] : scope.confirmed ?? [])
+          return inspectionPage(inspectionFeedback(text, args.action === 'inspect' ? args.baselineHash : undefined, scope.confirmed),
+            args.catalog, args.offset, args.cylinder, refs)
+        }
         return text
+      }
+      // A publication without a prior status read is measured here, so its differences are not skipped.
+      const checked = args.action === 'publish' && !!args.run && counted
+      let report: Evidence['report'] | undefined
+      if (checked && args.run) {
+        const seen = comparisons.get(scope)
+        const known = seen?.run === args.run && seen.target === target.id && (!args.primaryModel || seen.stepPath === args.primaryModel) ? seen : undefined
+        try {
+          const step = known ?? candidateStep(JSON.parse(await request('builds/' + runId())), target.revision, args.primaryModel)
+          const measured = step && await measure(args.run, step.stepPath)
+          if (measured && measured !== seen) await verifyCurrent(measured)
+          report = measured?.report
+        } catch {
+          exec.signal.throwIfAborted()
+          // Verdicts of earlier records no longer match the rows. The counts of the same STEP still hold.
+          report = known && { ...known.report, readings: [] }
+        }
+        deadline = Date.now() + timeoutMs
+      }
+      const found = report ? differences(report, notes, situation) : []
+      if (args.action === 'publish' && args.run) {
+        const unknown: string[] = []
+        for (const reply of args.responses ?? []) {
+          const item = found.find(({ id }) => id === reply.id.replace(/[[\]\s]/g, ''))
+          if (item && reply.note.trim()) notes.replies.set(item.id, { ...item, reply })
+          else unknown.push(reply.id)
+        }
+        // Ask once per candidate and twice per turn. After that the user reads the open items instead.
+        const open = unanswered(found, notes), asked = explained.get(scope) ?? new Set<string>()
+        if (open.length && asked.size < 2 && !asked.has(args.run)) {
+          explained.set(scope, asked.add(args.run))
+          recoveries.set(exec, 'read')
+          throw new Error('尚未发布。' + (unknown.length ? `responses 里的 ${unknown.join('、')} 没有对应的编号或缺少理由。` : '')
+            + '以下不同之处还没有回应：' + open.map(item => `[${item.id}] ${item.text}`).join('；')
+            + '。先判断是原话理解、读图记录、计数还是模型错了。模型错就修正后重新构建，其余在 publish 的 responses 里按编号写 cause 和一句理由，再发布同一构建。')
+        }
       }
       // Every confirmed length or angle gets a verdict at publication: the gated inspection must quote each such row.
       const measurable = args.action === 'publish' && reviewRows ? reviewRows.filter(measurableRow) : []
@@ -1715,8 +2572,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           : undefined
         const missing = unverifiedRows(job?.result?.features?.checks ?? [], measurable, true)
         recoveries.set(exec, correction)
-        if (missing.length) throw new Error('发布前每条确认的尺寸行都要检查。以下行还没有检查：' + JSON.stringify(missing)
-          + '。用 cad_part inspect 核对原行 requirement 和 target，确认实际被测面。多义时只用已确认的几何定位点，无法确定则说明未验证，勿重复同一检查。')
+        if (missing.length) throw new Error((args.inspectionRun ? '以下行还没有检查或判定未通过：' : '未传 inspectionRun。优先复用同一候选覆盖以下要求的检查编号：') + JSON.stringify(missing)
+          + '。pendingReview 仅可保存待复核版。缺项用 inspect 核对原行 requirement 和 target，不要重复相同检查。')
       }
       const notebookWrite = ['template','edit_cell','insert_cell','run_cells','publish_parametric'].includes(args.action)
       const guarded = args.action === 'build' || args.action === 'publish' || notebookWrite
@@ -1724,6 +2581,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (guarded) {
         if (cadScopes.get(session) !== scope || scope.target !== target || writing.has(scope))
           throw new Error('目标已变化或正在修改，请读取最新状态。')
+        if ((args.action === 'build' || args.action === 'publish') && adjusted.get(scope) !== adjustment)
+          throw new Error(reread.next)
         if (args.action === 'build' && (buildConflicts.get(target) ?? 0) >= 2) {
           recoveries.delete(exec)
           throw new Error('本轮重建仍有冲突，停止重试。用用户的语言说明未完成的修改，不要求用户手工构建或改源码。')
@@ -1752,7 +2611,68 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           }
           body = { ...body, ...baseline, editorId: notebookState.editorId }
         }
+        let geometryCheck
+        const losses = args.run ? contactLosses.get(target)?.get(args.run) : undefined
+        if (args.action === 'publish' && (pick?.bounds || args.primaryModel || losses) && args.run) {
+          // A status read is optional. Enforce the same scope check on direct publish.
+          const manifest = await request('builds/' + runId())
+          const step = candidateStep(JSON.parse(manifest), target.revision, args.primaryModel)
+          if (losses && step?.run !== args.run)
+            throw new Error('Cannot verify the reviewed STEP. Check status and specify primaryModel for multiple STEPs.')
+          if (step && step.run === args.run) {
+            const retained = losses?.get(step.stepPath)
+            if (losses && !args.primaryModel && !retained || retained && retained.hash !== step.hash)
+              throw new Error('STEP changed. Check this build again.')
+            const measured = pick?.bounds || args.primaryModel ? await measure(step.run, step.stepPath) : undefined
+            const evidence = measured?.report ?? { sha256: step.hash, stepPath: step.stepPath }
+            if (evidence.sha256 !== step.hash) throw new Error('STEP changed. Check this build again.')
+            const drift = pick && repeatedChange(evidence, pick)
+            const { stepPath, sha256, coverage, interfaceSamples, connections, warning } = evidence
+            const loss = retained ?? (measured && retainLoss(measured))
+            if (measured || loss) geometryCheck = { stepPath, sha256, coverage, interfaceSamples, connections, warning, lostFaceContact: loss }
+            const questions = ctx.get('userQuestions')
+            if (drift || (loss && !loss.advisory && questions && exec.agent)) {
+              if (!measured || measured !== comparisons.get(scope)) await verifyCurrent(measured)
+              const notice = loss ? '按几何匹配推测，实体 ' + loss.pair + (loss.separated ? ' 从面接触变为分离。' : ' 从面接触变为线或点接触。') : ''
+              const pendingReview = '已保留上一版。' + notice + (drift ? '选区外同类几何也发生变化。把共享控制拆到选中实例再构建，' : '核对原贴合面和修改意图，') + '不要重发该版本。'
+              if (!questions || !exec.agent || declined.get(scope) === step.run) throw new Error(pendingReview)
+              const locale = ctx.get('settings')?.describe().find(s => s.ns === 'locale')?.value
+              const en = typeof locale === 'object' && locale !== null && 'preference' in locale
+                && typeof locale.preference === 'string' && !/^zh/i.test(locale.preference)
+              const approve = en ? 'Apply all these changes' : '这些一起改'
+              const kind = drift?.kind === 'solids' ? (en ? 'similar bodies' : '个相似实体') : (en ? 'cylindrical faces' : '处相同规格的圆柱面')
+              const warningText = loss ? en ? 'Inferred match for solids ' + loss.pair + (loss.separated
+                ? ' shows a gap where faces touched. ' : ' shows only edge or point contact where faces touched. ') : notice : connectionNotice(connections, en)
+              const reply = await questions.ask({ agent: exec.agent, signal: exec.signal, questions: [{
+                id: 'cad-scope', header: en ? 'Edit scope' : '修改范围',
+                question: warningText + (drift ? en ? 'This change also affects at least ' + drift.outside + ' ' + kind + ' outside the pick. Keep it local?'
+                  : '选中范围外至少还有 ' + drift.outside + ' ' + kind + '跟着变了。只改你选的地方，还是一起改？'
+                  : en ? 'Publish with this change?' : '是否允许这处变化并发布？'),
+                options: [{ label: loss ? (en ? 'Keep previous version' : '保留上一版') : (en ? 'Only my selection' : '只改我选的地方') }, { label: approve }],
+              }] })
+              exec.signal.throwIfAborted()
+              const answer = reply.answers[0]
+              if (reply.answers.length !== 1 || answer?.id !== 'cad-scope' || answer.custom !== undefined
+                || answer.selected.length !== 1 || answer.selected[0] !== approve) {
+                declined.set(scope, step.run)
+                if (!answer || answer.custom !== undefined || answer.selected.length !== 1) {
+                  recoveries.set(exec, 'read')
+                  scope.paused = true
+                  throw new Error('未确认修改，已暂停并保留原版。请核对用户最新要求。')
+                }
+                throw new Error(pendingReview)
+              }
+            }
+            await verifyCurrent(measured)
+            if (scope.paused || scope.intent === 'read_only' || scope.intent === 'blocked') throw new Error('CAD task paused before publish.')
+            deadline = Date.now() + timeoutMs
+          }
+        }
         let result = await request(route, body)
+        if (geometryCheck) result = JSON.stringify({ ...JSON.parse(result), geometryCheck })
+        const lines = checked ? userNotes(report, notes, found) : []
+        if (lines.length) result = JSON.stringify({ userNotes: lines, ...JSON.parse(result) })
+        if (checked) notes.told = notes.rows
         if ((args.action === 'edit_cell' || args.action === 'insert_cell') && notebookState && notebookEditors.get(target) === notebookState) {
           // A write report also contains unrelated cells the user may have edited.
           // Advance only the cell this command saved, never those other bases.
@@ -1835,31 +2755,44 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         }
         if (polling) {
           let handoff = progressHandoff(pending, result)
-          // Short builds and inspections commonly settle just after the first GET.
+          // Wait inside the tool while Studio owns the writer. The backoff also
+          // bounds request frequency against servers that ignore waitMs.
           if (args.action === 'status' || args.action === 'inspection') {
             for (const wait of [250, 500, 750, 1000]) {
               if (!handoff || deadline - Date.now() <= 2 * wait) break
               await delay(wait, undefined, { signal: exec.signal })
-              if (Date.now() >= deadline) break
-              result = await request(route)
+              const available = deadline - Date.now() - 2000
+              if (available <= 0) break
+              result = await request(route + '?waitMs=' + Math.min(8000, available))
               handoff = progressHandoff(pending, result)
             }
           }
-          handoff ??= deliveryHandoff(scope, pending, result)
-          if (handoff) return { result, handoff }
+          const reviewed = !handoff && args.action === 'status' ? await feedback(result) : undefined
+          // Keep delivery guidance without requesting the primary view already attached here.
+          handoff ??= deliveryHandoff(reviewed?.image ? { ...scope, referenceImages: [] } : scope, pending, reviewed?.result ?? result)
+          if (reviewed || handoff) return { ...(reviewed ?? { result }), ...(handoff && { handoff }) }
         }
+        if (!polling && args.action === 'status' && (args.primaryModel || !restricted && !scope.reviewing)) return await feedback(result)
         if (args.action === 'build') {
+          manualConflicts.delete(target)
           buildConflicts.delete(target)
           sourceReads.delete(target)
-          const build = JSON.parse(result).id
+          if (adjustment) adjusted.set(scope, { ...adjustment })
+          const job = JSON.parse(result)
+          const build = job.id
           if (build) scope.simulationInput = { build, published: false,
             ...(body && args.candidate === undefined && args.parameterEdit === undefined && { savedRequest: body }) }
+          if (newEntry && build) newEntries.set(scope, { ...newEntry, target, run: build })
+          else newEntries.delete(scope)
           if (budget) budget.built(build)
+          return await feedback(result, job)
         }
         if (notebookWrite) scope.simulationInput = { notebook: true }
         if (args.action === 'publish' && args.run) {
           const publication = JSON.parse(result)
           if (publication.path === `builds/${args.run}` && publication.revision) {
+            adjusted.delete(scope)
+            newEntries.delete(scope)
             scope.simulationInput = { build: args.run, published: true }
             // Pin only our own publication. The next call still checks the live binding.
             if (!reviewRows && scope.target === target)
@@ -1920,12 +2853,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             if (args.action === 'publish_parametric') scope.simulationInput = { notebook: true, source: publication.published?.source }
             const repair = cycle.review(review)
             if (repair.next === 'repair') scope.repairPrompt = repair.instruction
-            return { result: JSON.stringify({ repair, constraintReview: review, ...publication }) }
+            return { result: JSON.stringify({ ...publication, repair, constraintReview: review }) }
           } catch (error) {
             exec.signal.throwIfAborted()
             if (failed) throw error
-            return { result: JSON.stringify({ constraintReview: { accepted: false, conclusion: pending
-              ? '先查发布状态，复核未完成，勿重复发布' : '已发布，复核未完成，勿重复发布', reason: (error as Error).message }, ...publication }) }
+            return { result: JSON.stringify({ ...publication, constraintReview: { accepted: false, conclusion: pending
+              ? '先查发布状态，复核未完成，勿重复发布' : '已发布，复核未完成，勿重复发布', reason: (error as Error).message } }) }
           }
         }
         // HTTP readiness precedes kernel readiness. Poll status only, never replay a write.
@@ -2029,7 +2962,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           ortho: { type: 'boolean', description: 'Orthographic instead of perspective projection.' },
           section: { type: 'number', description: 'Section plane percentage, 0-100 (100 = off).' },
           explode: { type: 'number', description: 'Exploded-view amount, 0-180 (0 = off).' },
-          mode: { type: 'string', enum: ['component', 'face'], description: 'Selection mode: whole component or single CAD face.' },
+          mode: { type: 'string', enum: ['component', 'face', 'region', 'body'], description: 'Selection mode: component, single face, box selection or edge-connected STEP body.' },
         },
       },
       workspace: {
@@ -2182,6 +3115,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       // A project may be open in several sessions at once; this tool only ever
       // drives the CAD instance owned by the session that asked for it.
       const owner = exec.agent === undefined ? undefined : String(exec.agent.session.id)
+      if (exec.agent && cadScopes.get(exec.agent.session)?.project === '')
+        throw new Error('cad_workbench: CAD project connection unavailable. Restore the CAStudio connection and reopen this project in the session before retrying.')
       const listed = await listWorkbenches(origin, stateTimeoutMs, exec.signal)
       const viewports = owner === undefined
         ? listed

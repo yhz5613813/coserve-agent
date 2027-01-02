@@ -84,6 +84,21 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.modes { display: flex; flex-wrap: wrap; gap: 2px; }
+.modes button {
+  flex: 1 0 auto;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 5px 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+.modes button:enabled, .hint summary { cursor: pointer; }
+.modes button[aria-pressed=true] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); font-weight: 600; }
+
 .hint {
   font-size: 12px;
   line-height: 18px;
@@ -129,7 +144,9 @@
 .option label, .reference { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .option label { min-width: 0; flex: 1; min-height: 38px; }
 .option input { margin: 0; accent-color: var(--dsw-alias-label-primary); }
-.reference { flex: none; gap: 4px; padding: 6px; font: inherit; font-size: 12px; border: 0; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-secondary); background: transparent; }
+.reference { flex: 1; min-width: 0; gap: 4px; padding: 6px; font: inherit; font-size: 12px; border: 0; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-secondary); background: transparent; }
+.reference .name { margin-right: auto; }
+.reference svg { flex: none; }
 @media (hover: hover) {
   .reference:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); }
 }

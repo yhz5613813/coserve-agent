@@ -979,6 +979,9 @@ async function main(): Promise<void> {
     assertProductSender(event)
     return channelState
   })
+  const refreshChannelPolicy = (): void => {
+    void mandatoryPolicy?.check('channel-change', true).catch((error: unknown) => { console.error(error) })
+  }
   let channelRequests = 0
   ipcMain.handle(DESKTOP_IPC.updatesChannelSet, async (event, channel: unknown): Promise<DesktopChannelChangeResult> => {
     assertProductSender(event)
@@ -996,7 +999,7 @@ async function main(): Promise<void> {
           throw error
         }
       })
-      if (kind === 'applied') void mandatoryPolicy?.check('channel-change', true).catch((error: unknown) => { console.error(error) })
+      if (kind === 'applied') refreshChannelPolicy()
       return { kind, state: publishChannel({ channel: updates.selectedChannel, packagedChannel, changing: --channelRequests > 0 }) }
     } catch (error) {
       console.error('desktop update: channel change failed', error)
@@ -1053,7 +1056,9 @@ async function main(): Promise<void> {
                   publishChannel({ ...channelState, changing: true, error: configurationFailure(loaded.error) })
                   return false
                 }
-                await updates.switchChannel(loaded.channel, async () => {})
+                const kind = await updates.switchChannel(loaded.channel, async () => {})
+                // The mandatory window runs its own manual policy check after the dialog closes.
+                if (kind === 'applied' && !isMandatory()) refreshChannelPolicy()
                 publishChannel({ channel: updates.selectedChannel, packagedChannel, changing: true })
                 return true
               } catch (error) {
@@ -1474,9 +1479,9 @@ async function main(): Promise<void> {
       }
       await clipboard.writeText(platformLoginUrl(state.attempt.authorizeUrl))
     },
-    saveApiKey: async (apiKey, baseURL) => {
+    saveApiKey: async (apiKey, profile) => {
       if (backend.host === undefined || welcomeBackend === undefined) return { ok: false }
-      const saved = await welcomeBackend.save(apiKey, baseURL)
+      const saved = await welcomeBackend.save(apiKey, profile)
       if (!saved.ok) return saved
       setupWindow?.close()
       return { ok: true }

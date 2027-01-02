@@ -75,7 +75,7 @@ export interface ModelListEditorProps {
   /** Installed provider whose catalog supplies defaults without endpoint I/O. */
   catalogProvider?: string | undefined
   /**
-   * Reasoning levels a hand-declared route's rows may declare in
+   * Reasoning levels a manually configured model may declare in
    * `reasoningEfforts`, in escalation order; absent or empty shows no
    * reasoning control, leaving a catalog model's levels to the catalog.
    */
@@ -110,19 +110,6 @@ export interface ModelListEditorProps {
    * answer, and the picker it opens, is still bound for this list.
    */
   onBusyChange: (busy: boolean) => void
-}
-
-/**
- * What an empty capacity field is worth, shown as its placeholder so a row left
- * blank does not read as a model with no capacity at all.
- *
- * These hints match llm-pi-ai's built-in `defaultContextWindow` and
- * `defaultMaxTokens` in decimal K/M notation. Provider overrides are not
- * available to this component and are not reflected in the hints.
- */
-const CAPACITY_HINT: Readonly<Record<CapacityField, string>> = {
-  contextWindow: '1M',
-  maxTokens: '128K',
 }
 
 /**
@@ -176,7 +163,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     return () => { current = false }
   }, [catalogProvider, operations, probe.settingsNs])
   const catalog = inheritedCatalog?.provider === catalogProvider ? inheritedCatalog?.models : undefined
-  const inputDefaults = useMemo(() => new Map(catalog?.map(model => [model.id, model.inputModalities])), [catalog])
+  const catalogById = useMemo(() => new Map(catalog?.map(model => [model.id, model])), [catalog])
   const [candidates, setCandidates] = useState<readonly LlmDiscoveredModel[] | undefined>(undefined)
   // Candidates whose checkbox the user flipped from its default. The default
   // is read from the list at render, so a row drafted while the fetch was in
@@ -379,20 +366,21 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             model={model}
             position={index + 1}
             inputField="input"
-            inputFallback={inputDefaults.get(textOf(model, 'id')) ?? props.defaultInput}
+            inputFallback={catalogById.get(textOf(model, 'id'))?.inputModalities ?? props.defaultInput}
             inputLoading={catalogProvider !== undefined && catalog === undefined}
-            reasoningLevels={props.reasoningLevels}
+            reasoningLevels={catalogProvider !== undefined && model['reasoningEfforts'] === undefined
+              && (catalog === undefined || catalogById.has(textOf(model, 'id'))) ? undefined : props.reasoningLevels}
             expanded={expanded}
             disabled={disabled}
             t={t}
             contextWindow={{
               value: capacityText(model, index, 'contextWindow'),
-              placeholder: CAPACITY_HINT.contextWindow,
+              placeholder: t('capacityAuto'),
               onChange: (text) => { editCapacity(index, 'contextWindow', text) },
             }}
             maxTokens={{
               value: capacityText(model, index, 'maxTokens'),
-              placeholder: CAPACITY_HINT.maxTokens,
+              placeholder: t('capacityAuto'),
               onChange: (text) => { editCapacity(index, 'maxTokens', text) },
             }}
             onFieldChange={(field, value) => { patch(index, { [field]: value }) }}

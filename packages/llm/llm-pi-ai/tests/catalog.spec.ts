@@ -86,9 +86,181 @@ describe('hand-declared providers', () => {
 
     expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
     expect(result.finish).toEqual({ kind: 'stop' })
+    expect(server.listings).toEqual([])
     expect(server.paths).toEqual(['/v1/chat/completions'])
     // The reference resolved through the environment and reached the wire.
     expect(server.headers[0]?.authorization).toBe('Bearer test-key')
+  })
+
+  it.each([
+    [32_768, undefined, 16_384],
+    [131_072, 128_000, 65_536],
+    [200_000, undefined, 32_768],
+    [204_800, 128_000, 102_400],
+    [200_000, 16_384, 16_384],
+    [204_800, 32_768, 32_768],
+    [32_768, 4_096, 4_096],
+  ])('keeps a %i window and model cap %s consistent across metadata and dispatch', async (contextWindow, cap, expected) => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await harness(gateway(server.url, {
+      models: [{ id: 'short', contextWindow, ...cap === undefined ? {} : { maxTokens: cap } }],
+    }))
+    const route = { provider: 'acme-gateway', model: 'short' }
+    const prepared = await ctx.llm.prepareCall(route)
+    expect(prepared.config.maxTokens).toBe(expected)
+    expect(prepared.adapterDefaults.maxTokens).toBe(true)
+    await assemble(ctx, { ...route, messages: [] })
+    const explicit = cap === undefined ? 20_000 : 813
+    await assemble(ctx, { ...route, maxTokens: explicit, messages: [] })
+    const wire = server.requests.map((request) => {
+      const body = request as Record<string, unknown>
+      return body.max_tokens ?? body.max_completion_tokens
+    })
+    expect(wire).toEqual([expected, explicit])
+  })
+
+  it('fills each missing limit from a shared listing, including saved ID-only rows and model changes', async () => {
+    const server = await mockServer([{ events: textEvents }], (_req, res) => res.end(JSON.stringify({
+      data: [
+        { id: 'untouched', max_model_len: '204800', max_completion_tokens: '32768' },
+        { id: 'smaller', contextLength: 64_000, max_tokens: 8192 },
+        { id: 'manual-context', context_length: 90_000, max_output_tokens: 12_288 },
+        { id: 'manual-output', max_model_len: 204_800, max_output_tokens: 2048 },
+        { id: 'invalid', max_model_len: '-3', max_completion_tokens: '8.5' },
+        { id: 'wrong-id', context_length: 1, max_tokens: 1 },
+      ],
+    })))
+    const provider = 'acme-gateway'
+    const ctx = await harness(gateway(server.url + '/v1', {
+      models: [
+        { id: 'untouched' }, { id: 'smaller' }, { id: 'manual-context', contextWindow: 204_800 },
+        { id: 'manual-output', maxTokens: 16_384 }, { id: 'invalid' }, { id: 'missing' },
+      ],
+    }))
+    await ctx.llm.listModels(provider)
+    expect(server.listings).toEqual([])
+    const calls = await Promise.all(['untouched', 'smaller', 'manual-context', 'manual-output', 'invalid', 'missing']
+      .map(model => ctx.llm.prepareCall({ provider, model })))
+    expect(calls.map(call => [call.context?.contextWindow, call.config.maxTokens])).toEqual([
+      [204_800, 32_768], [64_000, 8192], [204_800, 12_288], [204_800, 16_384], [128_000, 32_768], [128_000, 32_768],
+    ])
+    const result = await assemble(ctx, { provider, model: 'smaller', messages: [] })
+    expect(result.finish).toEqual({ kind: 'stop' })
+    const body = server.requests[0] as Record<string, unknown>
+    expect(body.max_tokens ?? body.max_completion_tokens).toBe(8192)
+    expect(server.listings).toMatchObject([{ path: '/v1/models', headers: { authorization: 'Bearer test-key' } }])
+    expect(server.paths).toEqual(['/v1/chat/completions'])
+  })
+
+  it('keeps serving the configured limits when a listing hangs or is disabled', async () => {
+    const server = await mockServer([{ events: textEvents }], (_req, res) => { res.writeHead(200).write('{') })
+    const route = { provider: 'acme-gateway', model: 'custom' }
+    for (const capacityLookupMs of [150, 0]) {
+      const ctx = await harness(gateway(server.url, {
+        models: [{ id: route.model }], capacityLookupMs, defaultContextWindow: 204_800, defaultMaxTokens: 16_384,
+      }))
+      expect(await ctx.llm.prepareCall(route)).toMatchObject({
+        context: { contextWindow: 204_800 }, config: { maxTokens: 16_384 },
+      })
+      if (capacityLookupMs) expect((await assemble(ctx, { ...route, messages: [] })).finish.kind).toBe('stop')
+    }
+    expect(server.listings).toHaveLength(1)
+    expect(server.paths).toHaveLength(1)
+  })
+
+  it('isolates each waiting caller and freezes the resolved endpoint across configuration changes', async () => {
+    const ready = Promise.withResolvers<() => void>()
+    const first = await mockServer([{ events: textEvents }], (_req, res) => {
+      ready.resolve(() => res.end(JSON.stringify({ data: [{ id: 'm', max_model_len: 204_800, max_output_tokens: 16_384 }] })))
+    })
+    const second = await mockServer([], (_req, res) => res.end(JSON.stringify({
+      data: [{ id: 'm', model_info: { max_input_tokens: 60_000, max_output_tokens: 8192 } }],
+    })))
+    const use = (baseURL: string) => resolveProfiles(gateway(baseURL, { models: [{ id: 'm' }] }).providers)
+    let current = use(first.url)
+    const adapter = new PiAiAdapter({ profiles: () => current, resolveApiKey: async () => 'k', auth: memoryAuth() })
+    const provider = 'acme-gateway'
+    const abort = new AbortController()
+    const one = adapter.resolveModel(provider, 'm', abort.signal)
+    const prepared = adapter.prepareCall(provider, 'm')
+    const reply = await ready.promise
+    abort.abort()
+    await expect(one).rejects.toMatchObject({ code: 'ABORTED' })
+    current = use(second.url)
+    expect(await adapter.resolveModel(provider, 'm')).toMatchObject({
+      context: { contextWindow: 60_000 }, defaultMaxTokens: 8192,
+    })
+    reply()
+    const frozen = await prepared
+    expect(frozen.model).toMatchObject({ context: { contextWindow: 204_800 }, defaultMaxTokens: 16_384 })
+    for await (const _ of frozen.stream({ provider, model: 'm', messages: [] })) { /* drain */ }
+    expect(first.listings).toHaveLength(1)
+    expect(second.listings).toHaveLength(1)
+    expect(first.paths).toEqual(['/chat/completions'])
+    const body = first.requests[0] as Record<string, unknown>
+    expect(body.max_tokens ?? body.max_completion_tokens).toBe(16_384)
+  })
+
+  it('rechecks an unavailable route after expiry and never sends a chat for discovery', async () => {
+    let requests = 0
+    const server = await mockServer([], (_req, res) => {
+      if (requests++ === 0) res.writeHead(403).end()
+      else res.end(JSON.stringify({ data: [{ id: 'm', max_input_tokens: 200_000, max_tokens: 12_345 }] }))
+    })
+    const ctx = await harness(gateway(server.url, { api: 'anthropic-messages', models: [{ id: 'm' }], capacityCacheMs: 1000 }))
+    const read = () => ctx.llm.resolveModelInfo('acme-gateway', 'm')
+    expect(await read()).toMatchObject({ context: { contextWindow: 128_000 }, defaultMaxTokens: 32_768 })
+    expect(await read()).toMatchObject({ defaultMaxTokens: 32_768 })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      expect(await read()).toMatchObject({ context: { contextWindow: 200_000 }, defaultMaxTokens: 12_345 })
+    } finally {
+      now.mockRestore()
+    }
+    expect(server.listings).toHaveLength(2)
+    expect(server.listings[0]).toMatchObject({ path: '/v1/models?limit=1000', headers: { 'x-api-key': 'test-key' } })
+    expect(server.paths).toEqual([])
+  })
+
+  it.each([200_000, 204_800])('learns a %i window from the gateway before preparing another request', async (limit) => {
+    const server = await mockServer([
+      { status: 400, body: JSON.stringify({ error: {
+        code: 'context_length_exceeded',
+        message: `This model's maximum context length is ${limit} tokens. You requested 250000 tokens.`,
+      } }) },
+      { events: textEvents },
+    ])
+    const ctx = await harness(gateway(server.url, {
+      defaultContextWindow: 1_000_000, defaultMaxTokens: 128_000, models: [{ id: 'bare' }],
+    }))
+    const route = { provider: 'acme-gateway', model: 'bare' }
+    const failed = await assemble(ctx, { ...route, messages: [] })
+    expect(failed.finish).toMatchObject({ kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } })
+    expect(await ctx.llm.prepareCall(route)).toMatchObject({
+      context: { contextWindow: limit }, config: { maxTokens: limit / 2 }, adapterDefaults: { maxTokens: true },
+    })
+    expect((await assemble(ctx, { ...route, messages: [] })).finish.kind).toBe('stop')
+    expect(server.requests.map((request) => {
+      const body = request as Record<string, unknown>
+      return body.max_tokens ?? body.max_completion_tokens
+    })).toEqual([128_000, limit / 2])
+  })
+
+  it('drops a learned limit when the same provider id moves to a new endpoint', async () => {
+    const first = await mockServer([{ status: 400, body: JSON.stringify({ error: {
+      code: 'context_length_exceeded', message: "This model's maximum context length is 64000 tokens. You requested 160000 tokens.",
+    } }) }])
+    const second = await mockServer([], (_req, res) => res.end(JSON.stringify({
+      data: [{ id: 'm', max_model_len: 204_800, max_output_tokens: 32_768 }],
+    })))
+    const ctx = await bootWithSettings(gateway(first.url, { models: [{ id: 'm' }] }))
+    const route = { provider: 'acme-gateway', model: 'm' }
+    await assemble(ctx, { ...route, messages: [] })
+    expect((await ctx.llm.prepareCall(route)).context?.contextWindow).toBe(64_000)
+    await configurations.get(ctx)!.update({ providers: { 'acme-gateway': { baseURL: second.url } } })
+    expect(await ctx.llm.prepareCall(route)).toMatchObject({
+      context: { contextWindow: 204_800 }, config: { maxTokens: 32_768 },
+    })
   })
 
   it('lists and resolves the declared models rather than a catalog', async () => {
@@ -170,14 +342,14 @@ describe('hand-declared providers', () => {
       resolved.get(route)?.piProvider?.getModels() ?? []
 
     expect(modelsOf('acme-gateway')).toMatchObject([
-      { id: 'bare', contextWindow: 1_000_000, maxTokens: 128_000 },
+      { id: 'bare', contextWindow: 128_000, maxTokens: 32_768 },
       { id: 'sized', contextWindow: 8192, maxTokens: 512 },
     ])
     // The fallback is a guess, so a deployment whose gateway serves smaller
     // models corrects it once for the whole route.
     expect(modelsOf('tuned-gateway')).toMatchObject([{ id: 'bare', contextWindow: 4096, maxTokens: 256 }])
-    // Only an explicitly configured cap is a request default; a fallback is
-    // the model's capability and stops there.
+    // The profile remembers which caps were explicit even when the adapter
+    // also budgets the SDK's implicit fallback.
     expect(resolved.get('acme-gateway')?.configuredMaxTokens.get('bare')).toBeUndefined()
     expect(resolved.get('acme-gateway')?.configuredMaxTokens.get('sized')).toBe(512)
   })
@@ -506,17 +678,15 @@ describe('catalog routes with per-model configuration', () => {
     })
 
     const info = await ctx.llm.resolveModelInfo('deepseek', catalogModel.id)
-    // The configured field wins and the name still comes from the catalog. The
-    // catalog's own output cap is the model's capability, not a cap anyone
-    // chose, so it must not arrive as the request default.
+    // The reduced window also bounds the request's default output reservation.
     expect(info.context).toEqual({ contextWindow: 4096 })
     expect(info.name).toBe(catalogModel.name)
-    expect(info.defaultMaxTokens).toBeUndefined()
+    expect(info.defaultMaxTokens).toBe(2048)
     // An explicit list replaces the catalog rather than adding to it.
     expect((await ctx.llm.listModels('deepseek')).map(model => model.id)).toEqual([catalogModel.id])
   })
 
-  it('materializes a request default only from a configured output cap', async () => {
+  it('materializes a configured cap in preference to the catalog fallback', async () => {
     const server = await mockServer([])
     const [catalogModel] = getBuiltinModels('deepseek')
     if (catalogModel === undefined) throw new Error('the installed catalog ships no deepseek model')

@@ -133,15 +133,9 @@ function cadCall(name: string, raw: string): Call | null {
 /** Only the matching tool result can identify a crop or a rendered model view. */
 function detailSource(call: Call, text: string): DetailSource | null {
   let data: {
-    imageSource?: string
-    imageIndex?: number
-    region?: number[]
-    viewSet?: string
-    views?: { order?: string; layout?: string[] }
-    camera?: { height?: number; viewAngle?: number }
-    run?: string
-    revision?: string
-    stepPath?: string
+    imageSource?: string; imageIndex?: number; region?: number[]
+    viewSet?: string; views?: { order?: string; layout?: string[] }; camera?: { height?: number; viewAngle?: number }
+    run?: string; revision?: string; stepPath?: string
   }
   try { data = JSON.parse(text) }
   catch { return null }

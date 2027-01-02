@@ -27,10 +27,11 @@ const CATPART_SUBSET_SHA256 = '64be40c92b270705e27e56378b87dc2d6d267990a696cfcc1
 const CATPART_SCRIPTS = [
   'experimental-catpart.py',
   'b33_datums.py', 'b33_datums_design.py', 'b33_datums_layout.py', 'b33_datums_part.py', 'b33_datums_reader.py',
-  'independent_brep.py', 'independent_design.py', 'independent_model.py', 'independent_placement.py',
-  'independent_extended.py', 'independent_fillet.py', 'independent_outline.py', 'independent_outline_source.py',
+  'independent_brep.py', 'independent_closed_solid.py', 'independent_design.py', 'independent_model.py', 'independent_placement.py',
+  'independent_extended.py', 'independent_face_solid.py', 'independent_fillet.py', 'independent_intersection_solid.py',
+  'independent_native_reference.py', 'independent_outline.py', 'independent_outline_source.py',
   'independent_rect.py', 'independent_shaft.py',
-  'independent_pockets.py', 'independent_preview.py', 'independent_round.py', 'independent_step.py',
+  'independent_pockets.py', 'independent_preview.py', 'independent_round.py', 'independent_step.py', 'independent_step_solid.py', 'independent_step_topology.py',
   'independent_upper.py', 'independent_writer.py', 'independent_relations.py', 'independent_relations_design.py',
   'independent_relations_writer.py', 'independent_revision.py',
   'independent_solid_edits.py', // The panel uses solid_names when publishing linked dimensions.
@@ -105,6 +106,28 @@ function stageInternalCatpart(source: string, resources: string): void {
   if (digest.digest('hex') !== CATPART_SUBSET_SHA256) {
     throw new Error(`Unapproved internal CATPart source or notices for ${CATPART_REVISION}`)
   }
+  // The pinned upstream file also contains an unrelated template editor.
+  // Six modules import its dimension reader. Ship only that reader and its
+  // helpers, after checking the original source and licence byte for byte.
+  const trial = 'catre/r21_trial.py'
+  const original = contents.get(trial)!.toString('utf8')
+  const start = original.indexOf('def require(')
+  const end = original.indexOf('def anchors(')
+  if (start < 0 || end <= start) throw new Error('Unexpected CATPart dimension reader')
+  contents.set(trial, Buffer.from([
+    '"""Modified by CoServe. Readback only, extracted from MLYengineering/catre r21_trial.py (Apache-2.0)."""',
+    'from .construct import Block',
+    'from .graph import decode',
+    'from .block_check import line_points',
+    '',
+    original.slice(start, end).trimEnd(),
+    '',
+  ].join('\n')))
+  const provenance = contents.get('PROVENANCE.txt')!.toString('utf8')
+  contents.set('PROVENANCE.txt', Buffer.from(provenance.replace(
+    'All Python files are unmodified Git blobs at the matching upstream paths.',
+    'CoServe retained only the dimension reader in catre/r21_trial.py. Other Python files are unmodified upstream blobs.',
+  )))
   const target = join(resources, 'catpart', CATPART_REVISION)
   for (const directory of ['catre', 'tools']) mkdirSync(join(target, directory), { recursive: true })
   for (const [file, bytes] of contents) writeFileSync(join(target, file), bytes, { flag: 'wx' })

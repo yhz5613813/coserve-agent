@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/client/ui-settings-models/README.md
 /:
-  en: d1bc4d9ef67bfb19
-  zh: d095e4dc76f1c5e0
+  en: b12e035ab258f880
+  zh: 1821621d9fee3bb9
 /deepseek-ai-dsh-client-ui-settings-models:
   en: 0db6fa836e1ff511
   zh: 0e2968763e1fb7a5
 /deepseek-ai-dsh-client-ui-settings-models/summary:
-  en: 61309b641e9a1021
-  zh: 9a63fb1010b47ed0
+  en: 3d28f31e3eef5541
+  zh: b04d11175a8a7af7
 /deepseek-ai-dsh-client-ui-settings-models/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,14 +21,14 @@
   en: f4817eb2e3537ed9
   zh: e589c193fa85473f
 /deepseek-ai-dsh-client-ui-settings-models/use-this-package/editing-a-provider:
-  en: ce52da7e6065ccc4
-  zh: c63690cb5de5ea85
+  en: 38a4dd53371b897f
+  zh: 445094381a02ff47
 /deepseek-ai-dsh-client-ui-settings-models/use-this-package/adding-and-deleting-providers:
   en: f6336fc11479dc80
   zh: 0594d429c4854fc8
 /deepseek-ai-dsh-client-ui-settings-models/use-this-package/first-run-dialogs:
-  en: 5731ba1af5b83afe
-  zh: 2d25986279014cbf
+  en: 792eac27429becd9
+  zh: 9cd800090a7c4494
 /deepseek-ai-dsh-client-ui-settings-models/use-this-package/extension-slots:
   en: 7ce100b33dcfaaaf
   zh: 05c080d847c86f6e
@@ -42,8 +42,8 @@
   en: 6e04c00818f014cd
   zh: 2d57f8d8944e67ed
 /deepseek-ai-dsh-client-ui-settings-models/understand-the-implementation/onboarding-coordinator:
-  en: 65309f4378a7fb16
-  zh: f9c8390013df0004
+  en: 25e4c9ad6ff0021b
+  zh: 44a1113e1745418c
 /deepseek-ai-dsh-client-ui-settings-models/further-exploration:
   en: 20abd8b98b6c20e2
   zh: 6dfda7955ce5f33f
@@ -54,8 +54,8 @@
   en: ca75c51c89c2c9b0
   zh: 9779c98fff4c949a
 /deepseek-ai-dsh-client-ui-settings-models/known-limitations-and-deferred-work:
-  en: 91b0c2e42746fb1c
-  zh: dab186bd00a1af9b
+  en: c028f403afb47c4f
+  zh: 209856983b7ca38b
 /deepseek-ai-dsh-client-ui-settings-models/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

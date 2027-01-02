@@ -27,7 +27,8 @@ export function stepScene(result: StepResult, sourceHash: string, quality: StepQ
   const material = (color?: number[] | null) => {
     const rgb = color?.length === 3 && color.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? color : undefined;
     const key = rgb?.join(',') ?? ''; let mat = materials.get(key);
-    if (!mat) { mat = rgb ? new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), metalness: 0.4, roughness: 0.42, side: THREE.DoubleSide }) : studioMetal(); materials.set(key, mat); }
+    // occt-import-js returns linear RGB for both part and face styles.
+    if (!mat) { mat = rgb ? new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.LinearSRGBColorSpace), metalness: 0.4, roughness: 0.42, side: THREE.DoubleSide }) : studioMetal(); materials.set(key, mat); }
     return mat;
   };
   const geometries: THREE.BufferGeometry[] = [];

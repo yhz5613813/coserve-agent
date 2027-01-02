@@ -68,7 +68,8 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function inspectionPin(args: Record<string, unknown>): InspectionPin | undefined {
+/** Recover the submitted STEP identities for both inline and later status reads. */
+export function inspectionPin(args: Record<string, unknown>): InspectionPin | undefined {
   if (typeof args.stepPath !== 'string') return
   const hash = (value: unknown) => typeof value === 'string' ? value.replace(/^sha256:/, '') : undefined
   return {
@@ -82,7 +83,8 @@ function inspectionPin(args: Record<string, unknown>): InspectionPin | undefined
   }
 }
 
-function matchesInspection(job: Record<string, unknown>, pin: InspectionPin) {
+/** Verify the job inputs and any completed report against the submitted identities. */
+export function matchesInspection(job: Record<string, unknown>, pin: InspectionPin) {
   function matches(input: unknown, expected: StepPin) {
     return record(input) && input.path === expected.path && input.build === expected.build
       && input.revision === expected.revision && typeof input.sha256 === 'string'
@@ -141,6 +143,16 @@ function staleJob(job: Record<string, unknown>) {
 
 const unpublished = '若未发布，如实说明未发布及原因即可结束，不得声称已交付。'
 
+function candidateWarning(job: Record<string, unknown>) {
+  const review = job.candidateReview
+  if (!record(review)) return ''
+  if (review.repeatedChangesOutsidePick) return '选区外同类几何也有变化。先核对修改范围，未经确认保留上一版。'
+  if (record(review.lostFaceContact) && review.lostFaceContact.advisory)
+    return '原有面接触可能已改变。核对实体对及用户意图，已获授权且符合要求时继续发布。'
+  if (review.lostFaceContact) return '按几何匹配推测，原有面接触已失去。核对实体对及用户意图，未经确认保留上一版。'
+  return ''
+}
+
 function cellsSettled(value: unknown) {
   if (!record(value) || typeof value.result !== 'string') return false
   let report: unknown
@@ -192,8 +204,9 @@ export function deliveryHandoff(scope: Scope, pending: Pending, text: string) {
       && !/[\\:\x00-\x1f]|(^|\/)\.{0,2}(\/|$)/.test(step.path)) {
       const call = { action: 'candidate_views', run, stepPath: step.path }
       view = '若需比对图中细节，可查看本次模型 ' + JSON.stringify(call) + '。优先核对能区分不同设计的局部，位置与形状分开判断。'
-    } else if (steps.length > 1) view = '有多个 STEP，按设计对象选取相应产物再比图，不能用其中一件代表全部。'
+    } else if (steps.length > 1) view = '多个 STEP 尚未自动核对。用 status 指定 run 和 primaryModel 检查主件，分件不代表总成。'
   }
+  if (poll === 'status') view = candidateWarning(job) + view
   if (scope.intent === 'work') return view || undefined
   const advice = poll === 'inspection' ? inspectionAdvice(job).text : view
   return `本轮构建 ${input.build} 已成功，尚未发布。${advice}仅按用户要求交付。只构建、只检查、禁止发布或等待答复时，到约定阶段即停。需要交付模型时，核对授权及验收条件后继续，不重复构建。`
@@ -209,12 +222,13 @@ function pollResult(poll: string, run: string, job: Record<string, unknown>, sco
     if (intent === 'work' && !endStage) {
       if (poll === 'status') {
         const advisory = !staleJob(job)
+        const warning = candidateWarning(job)
         return { stage: '核对候选模型', build: run, advisory,
-          next: `构建 ${run} 已成功。按最新要求核对候选模型，仅在需要时检查 STEP。已获授权且符合要求时继续发布，不重复构建。${visual}${advisory ? unpublished : ''}` }
+          next: `构建 ${run} 已成功。${warning || '按最新要求核对候选模型，仅在需要时检查 STEP。已获授权且符合要求时继续发布，不重复构建。'}${visual}${advisory ? unpublished : ''}` }
       }
       if (poll === 'inspection' && build) {
         const { advisory, text } = inspectionAdvice(job)
-        return { stage: '核对检查结果', build, advisory,
+        return { stage: '核对检查结果', build, advisory, ...(advisory && { run }),
           next: `检查 ${run} 已结束。核对构建 ${build} 的覆盖范围和逐项结果。${text}${visual}${advisory ? unpublished : ''}` }
       }
     }
@@ -248,7 +262,7 @@ function pollResult(poll: string, run: string, job: Record<string, unknown>, sco
 export function observeCadResult(scope: Scope, exec: ToolExecution, result: ToolExecutionResult, recovery?: Recovery) {
   if (scope.reviewing || scope.target?.dirty) return
   if (exec.signal.aborted || result.concludesTurn
-    || (exec.name === 'cad_part' && result.isError && result.error.info?.code === 'APPROVAL_REJECTED')) {
+    || ((exec.name === 'cad_part' || exec.name === 'catpart_export' || exec.name === 'catia_tools') && result.isError && result.error.info?.code === 'APPROVAL_REJECTED')) {
     scope.pausedByUser = true
     scope.paused = true
     return
@@ -323,8 +337,9 @@ export function observeCadResult(scope: Scope, exec: ToolExecution, result: Tool
     }
     return
   }
-  if (action === 'create') {
+  if (action === 'create' || action === 'choose') {
     if (!scope.target) scope.paused = true
+    else if (action === 'choose') scope.pending = { stage: '核对修改目标', next: '用户已确认选择已有零件。核对入口并仅按用户要求继续。' }
     else scope.pending = { stage: '建模', next: '用户已确认创建，继续在返回的新零件上建模。' }
     return
   }
@@ -365,11 +380,11 @@ export function observeCadResult(scope: Scope, exec: ToolExecution, result: Tool
     const cells = record(value) ? value.cells : value
     const verified = action === 'cells' ? Array.isArray(cells)
       : action === 'parametric' ? record(value) && (unknown.action === 'start' ? record(value.kernel) : value.exists === true)
-        : action === 'assembly' ? record(value) && typeof value.etag === 'string'
-          : action === 'relations' ? record(value) && typeof value.version === 'number'
-            : action === 'optimization_deliveries' ? Array.isArray(value) && value.some(item => record(item)
+      : action === 'assembly' ? record(value) && typeof value.etag === 'string'
+      : action === 'relations' ? record(value) && typeof value.version === 'number'
+      : action === 'optimization_deliveries' ? Array.isArray(value) && value.some(item => record(item)
         && item.taskId === run && typeof item.createdAt === 'string' && Date.parse(item.createdAt) >= unknown.since)
-              : record(value) && value.id === run && typeof value.publishedRevision === 'string' && !!value.publishedRevision
+      : record(value) && value.id === run && typeof value.publishedRevision === 'string' && !!value.publishedRevision
         && (action === 'thermal_status' || value.publishedRevision === scope.target?.revision)
     if (!verified) return
     scope.unknownWrites?.delete(key)
@@ -412,8 +427,15 @@ export function observeCadResult(scope: Scope, exec: ToolExecution, result: Tool
   if (poll === 'status' && input && input.build === job.id)
     input.succeeded = job.state === 'succeeded'
   // An inspect-only task ends with a current report, even if its verdict prevents publication.
-  if (poll === 'inspection' && input && input.build === build)
+  if (poll === 'inspection' && input && input.build === build) {
     input.inspected = job.state === 'succeeded' && !staleJob(job)
+    // Reuse only a face catalog returned to this turn for the exact current build.
+    if (pin && pin.build === build && !input.published && input.inspected && job.stale === false
+      && record(job.source) && typeof job.source.sha256 === 'string'
+      && record(job.result) && record(job.result.features) && Array.isArray(job.result.features.faces) && job.result.features.faces.length)
+      input.faceCatalog = { path: pin.path, hash: job.source.sha256 }
+    else if (!input.inspected) delete input.faceCatalog
+  }
   if (next?.poll && action === poll && result.value.handoff) next.polled = true
   delete scope.preparation
   if (next) scope.pending = next

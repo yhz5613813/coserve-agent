@@ -189,7 +189,7 @@ it.each([
   ['busy', en.zipBusy],
   ['unavailable', en.zipUnavailable], ['failed', en.zipFailed], ['rejected', en.zipFailed],
 ] as const)('reports %s without probing a provider or refreshing the list', async (state, message) => {
-  const host = desktop(async (action) => {
+  const host = desktop(async action => {
     if (action === 'available') return { state: 'available' }
     if (state === 'rejected') throw Error('untrusted host diagnostic')
     return { state }
@@ -310,7 +310,7 @@ it('offers location immediately after enabling and lets the user retry a busy pr
 it('keeps older descriptors usable without location labels', async () => {
   const legacy = structuredClone(provider)
   for (const dict of Object.values(legacy.settings.locales) as Record<string,string>[]) {
-    for (const key of ['locate','locateHint','feature','sketch']) Reflect.deleteProperty(dict, key)
+    for (const key of ['locate','locateHint','feature','sketch']) delete dict[key]
   }
   const request = vi.fn().mockResolvedValueOnce([legacy]).mockResolvedValueOnce({ ...enabled, canLocate:true })
   const { slots, locale, fiber } = await setup(request)
@@ -402,7 +402,7 @@ function show(request: NativePluginFace['request'], view: 'page' | 'summary' = '
 }
 
 it('keeps the list passive and detects versions on entry without enabling',async()=>{
-  const request = vi.fn(async()=>({ ...disabled,canLocate:true }))
+  const request = vi.fn(async()=>({...disabled,canLocate:true}))
   const summary = show(request,'summary')
   expect(summary.getByText('description')).toBeTruthy()
   expect(request).not.toHaveBeenCalled()
@@ -417,12 +417,12 @@ it('keeps the list passive and detects versions on entry without enabling',async
 
 it('opens one read-only locator on click before enablement without sending the typed path',async()=>{
   const showPathsLabel = 'Find signed installations'
-  const request = vi.fn().mockResolvedValueOnce({ ...disabled,showPathsLabel })
-    .mockResolvedValueOnce({ message:'Check PowerShell' }).mockRejectedValueOnce(new Error('removed'))
+  const request = vi.fn().mockResolvedValueOnce({...disabled,showPathsLabel})
+    .mockResolvedValueOnce({message:'Check PowerShell'}).mockRejectedValueOnce(new Error('removed'))
   const page = show(request)
-  const play = await page.findByRole('button',{ name:showPathsLabel })
+  const play = await page.findByRole('button',{name:showPathsLabel})
   const path = 'D:\\Apps & Tools\\cnext.EXE'
-  fireEvent.change(page.getByLabelText('path'),{ target:{ value:path } })
+  fireEvent.change(page.getByLabelText('path'),{target:{value:path}})
   fireEvent.click(play)
   await page.findByText('Check PowerShell')
   expect(request.mock.calls).toEqual([['detect',undefined],['show-paths',undefined]])
@@ -434,9 +434,9 @@ it('opens one read-only locator on click before enablement without sending the t
 })
 
 it('requires a choice for ambiguous discovery and keeps the saved environment when enabled',async()=>{
-  const other={ ...installation,environment:'Alternate' }
-  const request=vi.fn().mockResolvedValueOnce({ ...disabled,candidates:[other,installation] })
-    .mockResolvedValueOnce({ ...disabled,enabled:true,selected:b33,candidates:[other,installation] })
+  const other={...installation,environment:'Alternate'}
+  const request=vi.fn().mockResolvedValueOnce({...disabled,candidates:[other,installation]})
+    .mockResolvedValueOnce({...disabled,enabled:true,selected:b33,candidates:[other,installation]})
     .mockResolvedValueOnce(enabled)
   const page=show(request)
   await page.findByText('Start CATIA')
@@ -449,18 +449,18 @@ it('requires a choice for ambiguous discovery and keeps the saved environment wh
 })
 
 it('keeps discovered versions and the chosen draft across probes until detection returns an empty list',async()=>{
-  const b34 = { path:'E:\\B34\\CNEXT.exe',environment:'CATIA_B34',directory:'E:\\CATEnv' }
+  const b34 = {path:'E:\\B34\\CNEXT.exe',environment:'CATIA_B34',directory:'E:\\CATEnv'}
   const request = vi.fn()
-    .mockResolvedValueOnce({ ...disabled,active:installation,candidates:[installation,{ ...b34,version:'B34' }] })
-    .mockResolvedValueOnce({ enabled:false,state:'wrong-instance',message:'Wrong instance',active:installation,candidates:[] })
-    .mockResolvedValueOnce({ enabled:false,state:'not-installed',message:'No installations',candidates:[] })
+    .mockResolvedValueOnce({...disabled,active:installation,candidates:[installation,{...b34,version:'B34'}]})
+    .mockResolvedValueOnce({enabled:false,state:'wrong-instance',message:'Wrong instance',active:installation,candidates:[]})
+    .mockResolvedValueOnce({enabled:false,state:'not-installed',message:'No installations',candidates:[]})
   const page = show(request)
-  fireEvent.click(await page.findByRole('radio',{ name:/B34/ }))
+  fireEvent.click(await page.findByRole('radio',{name:/B34/}))
   fireEvent.click(page.getByText('test'))
   await page.findByText('Wrong instance')
   expect(request.mock.calls).toEqual([['detect',undefined],['test',b34]])
   expect(page.getAllByRole('radio')).toHaveLength(2)
-  expect((page.getByRole('radio',{ name:/B34/ }) as HTMLInputElement).checked).toBe(true)
+  expect((page.getByRole('radio',{name:/B34/}) as HTMLInputElement).checked).toBe(true)
   expect(page.getByText(/current · B33/)).toBeTruthy()
   expect(page.getByText('inactive')).toBeTruthy()
   expect((page.getByLabelText('path') as HTMLInputElement).value).toBe(b34.path)
@@ -472,8 +472,8 @@ it('keeps discovered versions and the chosen draft across probes until detection
 
 it('retains environment arguments for the chosen version and clears them on manual selection',async()=>{
   const request = vi.fn().mockResolvedValueOnce(disabled).mockResolvedValueOnce(enabled)
-    .mockResolvedValueOnce({ path:'E:\\B34\\CNEXT.exe' }).mockResolvedValueOnce({ ...enabled,state:'wrong-instance',message:'Wrong instance' })
-    .mockResolvedValueOnce({ ...disabled,state:'disabled',message:'Disabled' })
+    .mockResolvedValueOnce({path:'E:\\B34\\CNEXT.exe'}).mockResolvedValueOnce({...enabled,state:'wrong-instance',message:'Wrong instance'})
+    .mockResolvedValueOnce({...disabled,state:'disabled',message:'Disabled'})
   const page = show(request)
   await page.findByText('Start CATIA')
   fireEvent.click(page.getByText('enable'))
@@ -481,10 +481,10 @@ it('retains environment arguments for the chosen version and clears them on manu
   expect(request).toHaveBeenLastCalledWith('enable',b33)
   fireEvent.click(page.getByText('browse'))
   await waitFor(()=>expect((page.getByLabelText('path') as HTMLInputElement).value).toBe('E:\\B34\\CNEXT.exe'))
-  fireEvent.change(page.getByLabelText('path'),{ target:{ value:'C:\\B31\\CNEXT.exe' } })
+  fireEvent.change(page.getByLabelText('path'),{target:{value:'C:\\B31\\CNEXT.exe'}})
   fireEvent.click(page.getByText('test'))
   await page.findByText('Wrong instance')
-  expect(request).toHaveBeenLastCalledWith('test',{ path:'C:\\B31\\CNEXT.exe',environment:'',directory:'' })
+  expect(request).toHaveBeenLastCalledWith('test',{path:'C:\\B31\\CNEXT.exe',environment:'',directory:''})
   expect(page.getByText(/saved · D:/)).toBeTruthy()
   fireEvent.click(page.getByText('disable'))
   await page.findByText('Disabled')
@@ -496,17 +496,17 @@ it('keeps the path editable when the workbench cannot be reached',async()=>{
   const page = show(request)
   await page.findByRole('alert')
   expect((page.getByLabelText('path') as HTMLInputElement).disabled).toBe(false)
-  fireEvent.change(page.getByLabelText('path'),{ target:{ value:'C:\\CNEXT.exe -env foo' } })
+  fireEvent.change(page.getByLabelText('path'),{target:{value:'C:\\CNEXT.exe -env foo'}})
   fireEvent.click(page.getByText('test'))
   expect(page.getByRole('alert').textContent).toBe('invalid')
   expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('prefers the active process with no environment to a COM registration sharing its executable',async()=>{
-  const active = { path:b33.path,version:'B33',environment:'',directory:'' }
-  const request = vi.fn().mockResolvedValue({ ...disabled,state:'connected',active,message:'Connected' })
+  const active = {path:b33.path,version:'B33',environment:'',directory:''}
+  const request = vi.fn().mockResolvedValue({...disabled,state:'connected',active,message:'Connected'})
   const page = show(request)
   await page.findByText('Connected')
   fireEvent.click(page.getByText('enable'))
-  await waitFor(()=>expect(request).toHaveBeenLastCalledWith('enable',{ path:b33.path,environment:'',directory:'' }))
+  await waitFor(()=>expect(request).toHaveBeenLastCalledWith('enable',{path:b33.path,environment:'',directory:''}))
 })

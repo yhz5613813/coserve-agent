@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ConversationLocationDataStore, ConversationTurnDataMap } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatNodeHookContext, ChatNodeOwnerProps, ChatFlowSlotProps, UsePresentation } from '../contract/slots.ts'
 import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
@@ -32,14 +32,9 @@ type RoutedChatNodeOwner = {
   [Kind in ChatNode['kind']]: ChatNodeOwnerProps & { readonly node: ChatNode<Kind> }
 }[ChatNode['kind']]
 
-function turnDataOf(node: ChatNode | undefined): ConversationLocationDataStore<ConversationTurnDataMap> | undefined {
+function turnOf(node: ChatNode | undefined): TurnLocation | undefined {
   const location = node?.location
-  return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.data : undefined
-}
-
-function turnOf(node: ChatNode | undefined): number | undefined {
-  const location = node?.location
-  return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.turn : undefined
+  return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined
 }
 
 /**
@@ -62,7 +57,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     && turnProcessOpen(state, processSpec, bottom === true && deferCollapse))
   const liveProcess = processPresentation !== undefined && !processPresentation.turnClosed
   const interleavedInput = processPresentation?.hasInterleavedInput === true
-  const alwaysOpen = liveProcess || interleavedInput || turnProcessAlwaysOpen(routedNode)
+  const alwaysOpen = liveProcess || interleavedInput || turnProcessAlwaysOpen(turn)
   const processOpen = alwaysOpen || storedOpen
   const setOpen = useCallback((open: boolean) => {
     if (processSpec !== undefined && !alwaysOpen) {
@@ -120,7 +115,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   }, [processMember, setOpen])
   const wrapperRef = useGroupAction(processHidden, revealProcess)
   const [disclosureReset] = useState(() => createSnapshotStore(0))
-  const turnData = turnDataOf(routedNode)
+  const turnData = turn?.data
   const hookContext = useMemo<ChatNodeHookContext>(
     () => ({ turnData, disclosureReset, useGroupAction }), [turnData, disclosureReset, useGroupAction],
   )
@@ -159,7 +154,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-chat-node-key={routedNode.key}
       data-chat-group-part={groupPart}
       data-chat-flow-kind={routedNode.kind}
-      data-chat-turn={turn}
+      data-chat-turn={turn?.turn}
       data-turn-process-member={processMember || undefined}
       data-turn-process-hidden={processHidden || undefined}
     >

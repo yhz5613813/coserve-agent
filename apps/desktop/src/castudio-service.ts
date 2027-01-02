@@ -362,8 +362,8 @@ function hasNativeReader(target: OwnedChild): boolean {
   const pid = target.process.pid
   if (pid === undefined || target.exit !== undefined) return false
   try {
-    return readdirSync(target.pluginDirectory, { withFileTypes: true }).some((entry) => {
-      const marker = new RegExp(String.raw`^\.running-[a-z][a-z0-9-]{0,63}\.([1-9][0-9]{0,9})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).exec(entry.name)
+    return readdirSync(target.pluginDirectory, { withFileTypes: true }).some(entry => {
+      const marker = /^\.running-[a-z][a-z0-9-]{0,63}\.([1-9][0-9]{0,9})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(entry.name)
       return entry.isFile() && marker?.[1] === String(pid)
     })
   } catch (error) {
@@ -504,7 +504,7 @@ export function startCAStudioService(options: CAStudioServiceOptions): CAStudioS
     })
     let finish!: () => void
     const owned: OwnedChild = {
-      process: spawned, pluginDirectory: resolve(launch.serviceDirectory, launch.env.STUDIO_DATA_DIR as string, 'native-plugins'),
+      process: spawned, pluginDirectory: resolve(launch.serviceDirectory, launch.env.STUDIO_DATA_DIR!, 'native-plugins'),
       exited: new Promise((resolve) => { finish = resolve }), exit: undefined, stderrTail: '', stopping: undefined,
     }
     spawned.stdin?.on('error', (_error: Error) => {

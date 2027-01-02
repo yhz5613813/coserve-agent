@@ -193,7 +193,7 @@ describe('retry projection', () => {
     const definition = definitions.find(spec => spec.key === 'llmRetry')!
     const event: SessionEvent = {
       type: 'llm/retry',
-      data: { provider: 'mock', policyKey: 'policy', retry: 1, retryId: 'retry-1' },
+      data: { provider: 'mock', policyKey: 'policy', retry: 1, retryId: 'retry-1', failure: { code: 'TIMEOUT' } },
     } as never
     const state = definition.apply({}, event)
 
@@ -203,6 +203,88 @@ describe('retry projection', () => {
 })
 
 describe('provider-routed retry policy', () => {
+  const normal = resolveRetryPolicy({ mode: 'normal' }, 'test')
+  if (normal.mode !== 'normal') throw new Error('expected normal retry policy')
+  const capped = { ...normal, maxTimeoutRetries: 1 }
+
+  it.each([
+    [undefined, [500, 1000, 2000, 4000, 8000]],
+    [1, [500]],
+  ] as const)('bounds silent attempts with timeout cap %s', async (maxTimeoutRetries, pauses) => {
+    vi.useFakeTimers()
+    async function* silent(): AsyncGenerator<StreamChunk> {
+      await new Promise(resolve => setTimeout(resolve, 300_000))
+      throw new LlmError('silent', 'TIMEOUT')
+    }
+    const adapter = new ScriptedAdapter(Array.from({ length: 6 }, silent))
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(maxTimeoutRetries === undefined ? normal : capped)
+    ;({ ctx: context } = await harness(adapter, undefined, undefined, { random: () => 0.5 }))
+    const agent = await context.agentLoop.create(SessionId('silent'), { provider: 'mock', model: 'mock' })
+    const start = Date.now()
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const log = agent.session.snapshotEvents()
+    const retries = log.filter(event => event.type === 'llm/retry')
+    expect(retries.map(event => event.data.delayMs)).toEqual(pauses)
+    expect(JSON.parse(retries[0]!.data.policyKey)).toEqual([
+      'normal', 5, [...normal.retryableCodes].sort(), 500, 10_000, 0.1, ...maxTimeoutRetries === undefined ? [] : [1],
+    ])
+    expect(adapter.requests).toHaveLength(pauses.length + 1)
+    expect(Date.now() - start).toBe(maxTimeoutRetries === undefined ? 1_815_500 : 600_500)
+    expect(log.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TIMEOUT' } } } })
+  })
+
+  it.each([
+    [['TIMEOUT'], true],
+    [['SERVER', 'TIMEOUT', 'TRANSPORT', 'TIMEOUT'], false],
+    [['TIMEOUT', 'SERVER', 'RATE_LIMIT', 'TRANSPORT', 'SERVER'], true],
+  ] as const)('counts TIMEOUT separately within the shared budget for %j', async (codes, recovers) => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([...codes.map(code => new LlmError('same message', code)), textResponse('done')])
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
+    ;({ ctx: context } = await harness(adapter))
+    const agent = await context.agentLoop.create(SessionId('mixed'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(event => event.type === 'llm/retry').map(event => event.data.failure.code))
+      .toEqual(recovers ? codes : codes.slice(0, -1))
+    expect(log.filter(event => event.type === 'assistant/message')).toHaveLength(recovers ? 1 : 0)
+    expect(log.some(event => event.type === 'tool/call')).toBe(false)
+  })
+
+  it('renews the timeout budget after a committed tool call without repeating the tool', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([
+      new LlmError('silent', 'TIMEOUT'),
+      [
+        { type: 'block-start', index: 0, blockType: 'tool-call' },
+        { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('edit'), name: 'edit', arguments: '{}' } },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      new LlmError('silent', 'TIMEOUT'),
+      textResponse('done'),
+    ])
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
+    ;({ ctx: context } = await harness(adapter))
+    const execute = vi.fn(async () => [{ type: 'text' as const, text: 'edited' }])
+    context.tools.register(defineContentToolFixture({ name: 'edit', description: '', parameters: {}, execute }))
+    const agent = await context.agentLoop.create(SessionId('reconnect'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const retries = agent.session.snapshotEvents().filter(event => event.type === 'llm/retry')
+    expect(retries.map(event => [event.data.step, event.data.retry])).toEqual([[1, 1], [2, 1]])
+    expect(adapter.requests).toHaveLength(4)
+    expect(execute).toHaveBeenCalledOnce()
+    expect(agent.session.deriveMessages().at(-1)).toMatchObject({ content: [{ type: 'text', text: 'done' }] })
+  })
+
   it('records the scheduled delay before retrying the request', async () => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
@@ -288,7 +370,7 @@ describe('provider-routed retry policy', () => {
     })
   })
 
-  it.each([1, 2, 3])('regenerates a failed batch after %i errors without replaying tools', async (failures) => {
+  it.each([1, 2, 3])('regenerates a failed batch after %i errors without replaying tools', async failures => {
     const call = (id: string): StreamChunk[] => [
       { type: 'block-start', index: 0, blockType: 'tool-call' },
       { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId(id), name: 'cad_part', arguments: JSON.stringify({ action: id }) } },
@@ -380,12 +462,12 @@ describe('provider-routed retry policy', () => {
     ])
     ;({ ctx: context } = await harness(adapter, { mock: normalConfig({ backoff: { initialDelayMs: 1 } }) }))
     const effects: string[] = []
-    const waiting = Promise.withResolvers<undefined>()
+    const waiting = Promise.withResolvers<void>()
     const confirmation = Promise.withResolvers<string>()
     context.tools.register(defineContentToolFixture({
       name: 'ask_user_question', description: '', parameters: {},
       async execute() {
-        waiting.resolve(undefined)
+        waiting.resolve()
         return [{ type: 'text', text: await confirmation.promise }]
       },
     }))
@@ -1150,12 +1232,13 @@ describe('provider-routed retry policy', () => {
     expect(adapter.requests).toHaveLength(1)
   })
 
-  it('lets turn cancellation win during backoff without opening another step', async () => {
+  it.each([['always', 'AUTH'], ['capped', 'TIMEOUT']])('lets cancellation win during %s backoff', async (mode, code) => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
-      new LlmError('permanent', 'AUTH'),
+      new LlmError('cancel during retry', code),
       textResponse('must not run'),
     ])
+    if (mode === 'capped') vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
     ;({ ctx: context } = await harness(adapter, { mock: alwaysConfig() }))
     const agent = await context.agentLoop.create(SessionId('retry-cancel'), { provider: 'mock', model: 'mock' })
     const scheduled = waitForRetry(context, agent, 1)

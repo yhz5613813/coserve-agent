@@ -48,7 +48,9 @@ function state(overrides: Partial<ModelsSettingsState> = {}): ModelsSettingsStat
     credentialError: null,
     writable: true,
     rows: [row()],
-    namespaces: new Map(),
+    namespaces: new Map([['llm-pi-ai', {
+      ns: 'llm-pi-ai', revision: 0, schema: {}, base: {}, value: {}, user: {}, secrets: [], autoGenerate: true, applies: 'live',
+    }]]),
     ...overrides,
   }
 }
@@ -69,16 +71,17 @@ describe('providerUsable', () => {
 describe('onboardingReadiness', () => {
   it('waits for the first join and skips onboarding when the adapter directory entry is absent', () => {
     expect(onboardingReadiness(state({ status: 'idle', rows: [] }))).toEqual({ kind: 'loading' })
-    expect(onboardingReadiness(state({ status: 'loading', rows: [] }))).toEqual({ kind: 'loading' })
-    expect(onboardingReadiness(state({ rows: [] }))).toEqual({ kind: 'adapter-absent' })
-    expect(onboardingReadiness(state({
-      rows: [row({
-        entry: {
-          ...row().entry,
-          settingsNs: '',
-        },
-      })],
-    }))).toEqual({ kind: 'adapter-absent' })
+    expect(onboardingReadiness(state({ status: 'loading', rows: [], namespaces: new Map() }))).toEqual({ kind: 'loading' })
+    expect(onboardingReadiness(state({ status: 'loading', rows: [] }))).toEqual({ kind: 'credential-missing' })
+    expect(onboardingReadiness(state({ namespaces: new Map() }))).toEqual({ kind: 'adapter-absent' })
+    expect(onboardingReadiness(state({ rows: [] }))).toEqual({ kind: 'credential-missing' })
+  })
+
+  it('can add a new connection independently of a dormant legacy key', () => {
+    for (const original of [
+      row({ entry: { ...row().entry, active: false } }), row({ credential: undefined }),
+      row({ credential: { configured: false, writable: false } }),
+    ]) expect(onboardingReadiness(state({ rows: [original] }))).toEqual({ kind: 'credential-missing' })
   })
 
   it('reports a missing writable effective credential', () => {
@@ -108,20 +111,11 @@ describe('onboardingReadiness', () => {
       reason: 'load-failed',
     })
     expect(onboardingReadiness(state({
-      rows: [row({ entry: { ...row().entry, active: false } })],
-    }))).toEqual({ kind: 'unavailable', reason: 'provider-inactive' })
-    expect(onboardingReadiness(state({
       credentialError: 'credentials service is absent',
     }))).toEqual({
       kind: 'unavailable',
       reason: 'credentials-unavailable',
     })
-    expect(onboardingReadiness(state({
-      rows: [row({ credential: undefined })],
-    }))).toEqual({ kind: 'unavailable', reason: 'credentials-unavailable' })
-    expect(onboardingReadiness(state({
-      rows: [row({ credential: { configured: false, writable: false } })],
-    }))).toEqual({ kind: 'unavailable', reason: 'credential-read-only' })
     expect(onboardingReadiness(state({ writable: false }))).toEqual({
       kind: 'unavailable',
       reason: 'settings-read-only',

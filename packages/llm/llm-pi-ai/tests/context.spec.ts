@@ -374,6 +374,56 @@ describe('pi-ai request context conversion', () => {
     expect(JSON.stringify(fitted.messages).match(/"type":"image"/g)).toHaveLength(3)
   })
 
+  it.each([
+    { limits: { maxRequestImages: 5, imageOffloadCountQuantum: 4 }, omitted: 96, reads: 0 },
+    { limits: { maxRequestImages: 5, imageOffloadCountQuantum: 4, maxRequestImageBytes: 24 }, omitted: 97, reads: 4 },
+    { limits: { maxRequestImageBytes: 16 }, omitted: 98, reads: 4 },
+    { limits: { maxRequestImageBytes: 40 }, omitted: 95, reads: 8 },
+    { limits: { maxRequestImages: 5, imageOffloadCountQuantum: 4, maxRequestImageBytes: 32 }, omitted: 96, reads: 4 },
+  ])('bounds preparation for long tool histories under $limits', async ({ limits, omitted, reads }) => {
+    const messages = Array.from({ length: 100 }, (_, index) => createToolResultMessage({
+      callId: ToolCallId(String(index)),
+      isError: false,
+      content: [{ type: 'image', attachment: { ...ref, attachmentId: AttachmentId(`sha256:${index.toString(16).padStart(64, '0')}`) } }],
+    }))
+    const read = vi.fn((value: ImageAttachmentRef) => Promise.resolve(requestImage(value, new Uint8Array(4))))
+    await expect(toPiContext(request(messages), imageContext(projectionStore(read), limits)))
+      .rejects.toMatchObject({ code: 'IMAGE_OFFLOAD_REQUIRED', failure: { offloadImages: omitted } })
+    expect(read).toHaveBeenCalledTimes(reads)
+    expect(read.mock.calls.map(([value]) => value.attachmentId).sort()).toEqual(
+      Array.from({ length: reads }, (_, index) => `sha256:${(100 - reads + index).toString(16).padStart(64, '0')}`),
+    )
+  })
+
+  it('counts duplicate occurrences across batches but shares only their request bytes', async () => {
+    const data = Uint8Array.of(0, 1, 2, 3, 0).subarray(1, 4)
+    const read = vi.fn((value: ImageAttachmentRef) => Promise.resolve(requestImage(value, data)))
+    const resolveImageAccess = vi.fn(() => undefined)
+    const options = request(Array.from({ length: 6 }, () => user([{ type: 'image', attachment: ref }])))
+    const images = imageContext(projectionStore(read), { maxRequestImageBytes: 24, resolveImageAccess })
+    const context = await toPiContext(options, images)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(resolveImageAccess).toHaveBeenCalledTimes(6)
+    for (const message of context.messages) {
+      expect(message.content).toContainEqual({ type: 'image', data: 'AQID', mimeType: 'image/png' })
+    }
+    await expect(toPiContext(options, { ...images, maxRequestImageBytes: 23 }))
+      .rejects.toMatchObject({ code: 'IMAGE_OFFLOAD_REQUIRED', failure: { offloadImages: 1 } })
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops before another batch or durable offload when preparation is cancelled', async () => {
+    const controller = new AbortController()
+    const read = vi.fn((value: ImageAttachmentRef) => {
+      controller.abort(new Error('cancel preparation'))
+      return Promise.resolve(requestImage(value, Uint8Array.of(1)))
+    })
+    const options = request(Array.from({ length: 6 }, () => user([{ type: 'image', attachment: ref }])))
+    await expect(toPiContext({ ...options, signal: controller.signal }, imageContext(projectionStore(read), { maxRequestImageBytes: 1 })))
+      .rejects.toThrow('cancel preparation')
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it('renders an offloaded occurrence with independently resolved access', async () => {
     const sized: ImageAttachmentRef = { ...ref, bytes: 3 }
     const access = { readonlyPath: '/tmp/dsh-normalized-image' }

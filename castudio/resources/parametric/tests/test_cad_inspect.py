@@ -208,6 +208,24 @@ class CadInspectionTests(unittest.TestCase):
         self.assertIn("prior geometry unavailable", items[2]["reason"])
         self.assertNotIn("actual", items[2])
 
+    def test_gap_between_located_faces_is_distinct_from_a_projection(self):
+        source = write_step(compound(box(), box(shift=5)), self.root / "separated.step")
+        faces = cad.inspect(source, self.root / "catalog", checks=[])["features"]["faces"]
+        a, b = [next(f["face"] for f in faces if f["bbox_mm"]["size"][0] < 1e-6
+                     and abs(f["bbox_mm"]["min"][0] - x) < 1e-6) for x in (2, 5)]
+        row = "两面 · 净距 3 mm【面内点 2,1,1】【面内点 5,1,1】"
+        spec = dict(kind="gap", a=a, b=b, evidence=row, toleranceSource=row, target=3, tolerance=0.0001)
+        projected = row.replace("净距", "沿 Y 轴净距")
+        checks = [dict(kind="gap", a=a, b=b), spec, dict(spec, target=4), dict(spec, confirmed=True),
+                  dict(spec, confirmed=True, a=b, b=a), dict(spec, confirmed=True, evidence=projected, toleranceSource=projected)]
+        result = cad.inspect(source, self.root / "checked", checks=checks)
+        self.assertEqual(result["summary"]["solid_count"], 2)
+        items = result["features"]["checks"]
+        self.assertEqual([item["status"] for item in items], ["unknown", "pass", "fail", "pass", "unknown", "unknown"])
+        self.assertTrue(all(abs(item["actual"] - 3) < 1e-6 for item in items))
+        self.assertEqual(items[3]["binding"], "located")
+        self.assertNotIn("binding", items[4])
+
     def test_side_signed_measurement_only(self):
         source = write_step(box(), self.root / "side.step")
         faces = cad.inspect(source, self.root / "faces", checks=[])["features"]["faces"]
@@ -394,6 +412,17 @@ class CadInspectionTests(unittest.TestCase):
         self.assertEqual(set(added["exported_files"]), {"excess_material"})
         self.assertEqual(set(removed["exported_files"]), {"missing_material"})
 
+    def test_batch_union_keeps_disjoint_solids_and_resolves_overlaps_among_tools(self):
+        # The first solid is disjoint. The rest overlap or touch one another.
+        source = write_step(compound(*(box(shift=x) for x in (20, 0, 1, 3, 5))), self.root / "group.step")
+        result = cad.inspect(source, self.root / "batch", checks=[])
+        summary = result["summary"]
+        self.assertTrue(summary["material_valid"], summary["warnings"])
+        self.assertEqual(summary["material_solid_count"], 2)
+        self.assertAlmostEqual(summary["material_volume_mm3"], (2 + 7) * 3 * 4)
+        self.assertAlmostEqual(summary["overlap_volume_mm3"], 12)
+        self.assertEqual(len(result["features"]["faces"]), 30)
+
     def test_shell_and_union_failure_never_claim_material(self):
         shell = cad._shapes(box(), TopAbs_SHELL)[0]
         source = write_step(shell, self.root / "shell.step")
@@ -405,7 +434,7 @@ class CadInspectionTests(unittest.TestCase):
         compared = cad.inspect(solid, self.root / "comparison", source)["comparison"]
         self.assertEqual(compared["status"], "unavailable")
         _, model = cad.load_step(solid)
-        with patch.object(model, "_material_union", side_effect=RuntimeError("forced failure")):
+        with patch.object(cad, "_material_union", side_effect=RuntimeError("forced failure")):
             summary = cad.summarize_model(model)
         self.assertFalse(summary["material_valid"])
         self.assertIsNone(summary["material_volume_mm3"])

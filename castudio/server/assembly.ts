@@ -8,8 +8,9 @@ import { namedPartStep, stepName } from './step-names.js';
 import type { Express } from 'express';
 import type { Assembly, AssemblyComponent, AssemblyView } from '../shared/types.js';
 import { partSlugPattern } from '../shared/viewport.js';
-import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
+import { ASSEMBLY_FILE, PART_SEPARATOR, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
 import type { History } from './history.js';
+import { requireAcceptance } from './constraint-acceptance.js';
 import { checkAssembly } from './relations.js';
 import type { Events } from './events.js';
 import { tr } from '../shared/i18n.js';
@@ -80,7 +81,13 @@ function placement({rotation:[x,y,z],position}:Pose) {
 
 function placed(component:AssemblyComponent, transform:Matrix4):AssemblyComponent {
   const position = new Vector3().setFromMatrixPosition(transform).toArray();
-  const {x,y,z}=new Euler().setFromRotationMatrix(transform,'XYZ');
+  // Keep the last rotation near ±90° pitch. Three's display-oriented
+  // singularity threshold otherwise moves a nested instance on export.
+  const m=transform.elements;
+  const cosY=Math.hypot(m[0],m[4]);
+  const x=cosY>1e-8 ? Math.atan2(-m[9],m[10]) : Math.atan2(m[6],m[5]);
+  const y=Math.atan2(m[8],cosY);
+  const z=cosY>1e-8 ? Math.atan2(-m[4],m[0]) : 0;
   const deg=180/Math.PI;
   return {...component,position,rotation:[x*deg,y*deg,z*deg]};
 }
@@ -123,6 +130,64 @@ function layoutOf(input:unknown) {
   return {document,groups,components};
 }
 
+const stepSource = (file: string) => /\.ste?p$/i.test(file) ? file : file.replace(/\.[^./]+$/, '.step');
+
+async function dependencyKey(store: Store, id: string, raw: string, components: AssemblyComponent[]) {
+  // Poll only referenced records. Listing all projects on every connected viewer's poll is expensive.
+  const root = rootOf(id);
+  const slugs = new Set(components.map(c => c.part));
+  const parts = new Map(await Promise.all([...slugs].map(async slug => {
+    const key = slug === 'default' ? root : root + PART_SEPARATOR + slug;
+    const part = await store.project(key).catch(error => {
+      if (error instanceof HttpError && [400, 404].includes(error.status)) return;
+      throw error;
+    });
+    return [slug, part?.id === key && (slug === 'default' || (part.parentId === root && part.slug === slug)) ? part : undefined] as const;
+  })));
+  const files = new Map<string, Promise<string>>();
+  const signature = async (part: string, relative: string) => {
+    try {
+      const file = await safePath(store.workspace(part), relative);
+      const stat = await fs.stat(file, {bigint: true});
+      return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : 'missing';
+    } catch (error) {
+      if (error instanceof HttpError) return 'blocked';
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code) return code;
+      throw error;
+    }
+  };
+  const identities = components.map(c => {
+    const part = parts.get(c.part);
+    if (!part || (c.revision && part.partId !== c.partId)) return null;
+    if (!c.revision) for (const relative of [c.path, stepSource(c.path)]) {
+      const key = JSON.stringify([part.id, relative]);
+      if (!files.has(key)) files.set(key, signature(part.id, relative));
+    }
+    return [part.partId, part.name];
+  });
+  return digest(JSON.stringify([digest(raw), identities, await Promise.all(files.values())]));
+}
+
+/** A broken document remains visible in /files for repair. The assembly reader reports the validation error. */
+export async function assemblyFingerprint(store: Store, id: string) {
+  let raw: string;
+  try {
+    const file = await safePath(store.workspace(id), ASSEMBLY_FILE);
+    raw = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error instanceof HttpError || (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  let layout;
+  try { layout = layoutOf(JSON.parse(raw)); }
+  catch (error) {
+    if (error instanceof SyntaxError || error instanceof HttpError) return digest(raw);
+    throw error;
+  }
+  return dependencyKey(store, id, raw, layout.components);
+}
+
 /** Editing a world-space leaf never flattens its containing groups or changes a sibling's local pose. */
 function updateLayout(saved:ReturnType<typeof layoutOf>, edits:Assembly):Layout {
   if (saved.document.version===1) return edits;
@@ -159,6 +224,7 @@ function updateLayout(saved:ReturnType<typeof layoutOf>, edits:Assembly):Layout 
 /**
  * GET /api/projects/:id/parts/:slug/file?path= (`:id` the root) reads one file of any part.
  * GET /api/projects/:id/assembly (`:id` the current part) returns the AssemblyView of its assembly.json.
+ * GET /api/projects/:id/export-step accepts assemblyFingerprint from /files and rejects a stale assembly before or during conversion.
  * PUT /api/projects/:id/assembly accepts { etag, assembly } or { etag, restoreRevision }.
  * Restore reads only assembly.json from this part's snapshot, leaving published models and drafts alone.
  */
@@ -174,11 +240,12 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     let parsed: unknown;
     try { parsed = JSON.parse(raw); } catch { throw new HttpError(422, tr('装配文件不是有效 JSON：assembly.json', 'The assembly file is not valid JSON: assembly.json')); }
     const rootId = rootOf(id), assembly = layoutOf(parsed);
+    const fingerprint = await dependencyKey(store, id, raw, assembly.components);
     const components = await Promise.all(assembly.components.map(async leaf => {
       const groupPath=assembly.groups.get(leaf.id);
       const component=groupPath?.length ? {...leaf,groupPath} : leaf;
       const url = `api/projects/${encodeURIComponent(rootId)}/parts/${encodeURIComponent(component.part)}/file?path=${encodeURIComponent(component.path)}`
-        + (component.revision ? `&partId=${component.partId}&revision=${component.revision}` : '');
+        + (component.revision ? `&partId=${component.partId}&revision=${component.revision}` : `&v=${fingerprint}`);
       try {
         if (component.revision) {
           const { release } = await publication(history, rootId, component.part, component.partId!, component.revision);
@@ -236,6 +303,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
   app.get('/api/projects/:id/assembly', async (req, res) => res.json(await read(req.params.id)));
   app.get('/api/projects/:id/export-step', async (req, res) => {
     const id = req.params.id, source = String(req.query.path || ''), project = await store.project(id);
+    await requireAcceptance(history,id);
     const parts = await store.parts(rootOf(id));
     res.type('application/step');
     if (source !== ASSEMBLY_FILE) {
@@ -246,6 +314,12 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       res.send(Buffer.from(namedPartStep(await fs.readFile(file, 'utf8'), name)));
       return;
     }
+    const expected = req.query.assemblyFingerprint;
+    const checkPreview = async () => {
+      if (expected !== undefined && expected !== await assemblyFingerprint(store, id))
+        throw new HttpError(409, tr('装配组件已变化，请刷新预览后重新导出', 'Assembly components changed. Refresh the preview before exporting again.'));
+    };
+    await checkPreview();
     const visible = (await read(id)).components.filter(c => c.visible !== false);
     if (!visible.length) throw new HttpError(422, tr('装配没有可导出的可见组件', 'The assembly has no visible components to export'));
     const labels = new Map([['WB_ROOT', project.name]]);
@@ -257,7 +331,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       for (const [i, c] of visible.entries()) {
         const part = parts.find(p => p.slug === c.part);
         if (!part || c.missing) throw new HttpError(422, c.missing || tr('装配引用的零件不存在', 'A part referenced by the assembly does not exist'));
-        const relative = /\.(step|stp)$/i.test(c.path) ? c.path : c.path.replace(/\.[^./]+$/, '.step');
+        const relative = stepSource(c.path);
         const file = c.revision ? path.join(folder, i + '.step') : await safePath(store.workspace(part.id), relative).catch(error => {
           if (error.code === 'ENOENT') throw new HttpError(422, tr('组件缺少 STEP 源文件：', 'Component is missing its STEP source file: ')+(c.name || part.name));
           throw error;
@@ -273,6 +347,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       const result = await runProcess(runtime.python,[script],{cwd:folder,timeout:120000,output:s=>{log=(log+s).slice(-2000);}});
       if (result.code !== 0) throw new HttpError(422, tr('装配 STEP 导出失败：', 'Assembly STEP export failed: ')+log.trim());
       const step = await fs.readFile(path.join(folder,'assembly.step'),'utf8');
+      await checkPreview();
       res.send(Buffer.from(step.replace(/'(WB_ROOT|WB_(?:PART|INSTANCE)_\d+)'/g, (_, key) => "'" + stepName(labels.get(key)!) + "'")));
     } finally { await fs.rm(folder,{recursive:true,force:true}); }
   });

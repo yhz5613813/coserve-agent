@@ -1,7 +1,7 @@
 /** Workbench view presets and their on-screen axis projections. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, Euler, Group, OrthographicCamera, PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { Box3, BoxGeometry, Euler, Group, Mesh, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Quaternion, Scene, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { setLangResolver } from '../shared/i18n';
 import { atIso, projectAxes, viewDirection } from '../src/scene/orientation';
@@ -161,4 +161,90 @@ test('English direction labels describe the eye position, including the negative
   t.after(() => setLangResolver(() => 'zh'));
   const front = projectAxes(new Quaternion()).find(p => p.view === 'front');
   assert.equal(front?.label, 'Front view · Look from −Y toward the model center');
+});
+
+function modelViewport() {
+  const engine = viewport(false, new Box3());
+  // Use real geometry, projection, controls, rendering transitions and mesh disposal.
+  Object.assign(engine, {
+    scene: new Scene(), model: new Group(), highlight: new Group(), renderer: { setSize() {} },
+    region: new Map(), veils: [], marks: [], edges: [], meshes: [], starts: new Map(),
+    originals: new Map(), measurementFrames: new Map(), edgeColor: '#000000', grid: {}, frameGround() {}, cancelRegion() {}, onPick() {},
+    options: { ortho: false, section: 100, explode: 0, edges: true, grid: false, mode: 'component' },
+  });
+  return engine;
+}
+
+function block(width: number) {
+  return new Group().add(new Mesh(new BoxGeometry(width, 50, 10), new MeshStandardMaterial()));
+}
+
+test('temporary visibility leaves the camera and original placement intact and cannot restore across loads', () => {
+  const engine = modelViewport();
+  const model = new Group(), a = block(20), b = block(40);
+  a.rotation.z = Math.PI / 2;
+  a.position.set(50, 0, 40);
+  a.children[0].userData.step = { units: 'mm', faces: [{ first: 0, last: 1 }] };
+  model.userData.previewIdentity = { sourceHash: 'original', profile: 'fine' };
+  const rows = engine.setModel(model.add(a, b));
+  assert.deepEqual(rows[0].boundsMm?.map(n => Math.round(n)), [25, -10, 35, 75, 10, 45]);
+  engine.fit('front');
+  const pose = engine.stance(true);
+  const baseline = new Map(rows.map(m => [m.id, m.visible]));
+  engine.select(rows[0].id);
+  assert.equal(engine.setVisibility(new Map([[rows[0].id, false]])), true);
+  assert.equal(a.children[0].visible, false);
+  assert.equal(b.children[0].visible, true);
+  assert.equal(engine.selectFace(rows[0].id, 0), false);
+  assert.equal(engine.visibleTriangle(0, 0), null);
+  assert.ok(engine.locateReview({ sourceHash: 'original', profile: 'fine', file: 'part.step', meshKey: 'mesh/0', name: 'a', kind: 'component', bounds: [] }).error);
+  assert.equal(a.children[0].visible, false);
+  engine.setVisibility(baseline);
+  assert.equal(a.children[0].visible, true);
+  assert.deepEqual(engine.stance(true), pose);
+  engine.setModel(block(10));
+  assert.equal(engine.setVisibility(baseline), false);
+});
+
+test('revisions, changing stock size and replay keep the eye, pan, zoom and inspector offset until reset', t => {
+  Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'matchMedia'); });
+  for (const view of ['iso', 'front'] as const) {
+    const engine = modelViewport();
+    engine.setModel(block(80));
+    engine.fit(view);
+    engine.controls.target.set(8, 3, 1);
+    engine.camera.position.lerp(engine.controls.target, .34);
+    if (engine.camera instanceof OrthographicCamera) engine.camera.zoom *= 2;
+    engine.controls.update();
+    engine['offset'] = { x: 65, y: -7 };
+    engine['applyOffset']();
+    const pose = engine.stance(true)!;
+    const check = (other: CadRenderer) => {
+      const saved = other.stance(true)!.frame!;
+      assert.ok(other.camera.position.distanceTo(new Vector3(...pose.frame!.eye)) < 1e-8);
+      assert.deepEqual(saved.target, pose.frame!.target);
+      assert.deepEqual(saved.offset, pose.frame!.offset);
+      assert.ok(Math.abs(saved.half - pose.frame!.half) < 1e-8);
+    };
+    for (const width of [105, 500, 30]) {
+      engine.setModel(block(width), true);
+      check(engine);
+      engine.settle();
+      check(engine);
+    }
+    const replay = modelViewport();
+    replay.setModel(block(125));
+    replay.look(engine, true);
+    replay.advance(block(40), cube, 200, true);
+    replay.settle();
+    check(replay);
+    const restored = modelViewport();
+    restored.setModel(block(110), false, undefined, false, JSON.parse(JSON.stringify(pose)));
+    check(restored);
+    restored.fit();
+    assert.deepEqual(restored.cameraState().target, [0, 0, 0]);
+    assert.equal(restored.cameraState().projection, 'perspective');
+    assert.equal(restored.stance(true)?.frame?.offset.x, 0);
+  }
 });

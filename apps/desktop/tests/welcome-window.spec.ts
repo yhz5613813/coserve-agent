@@ -134,7 +134,14 @@ describe('desktop welcome window', () => {
     await expect(save({ ...own, senderFrame: {} }, 'sk-test')).rejects.toThrow('unowned frame')
     expect(await save(own, 'bad key')).toEqual({ ok: false })
     expect(saveApiKey).not.toHaveBeenCalled()
-    expect(await save(own, 'sk-test')).toEqual({ ok: true })
+    const profile = { api: 'openai-responses', baseURL: 'https://gateway.test/v1', model: 'chat' }
+    for (const input of [undefined, { ...profile, api: 'deepseek' }, { ...profile, model: ' ' },
+      { ...profile, api: 'toString' }, { ...profile, baseURL: 'https://name:key@gateway.test/' }]) {
+      expect(await save(own, 'sk-test', input)).toEqual({ ok: false })
+    }
+    expect(saveApiKey).not.toHaveBeenCalled()
+    expect(await save(own, 'sk-test', profile)).toEqual({ ok: true })
+    expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('sk-test', profile)
     await electron.handlers.get(WELCOME_IPC.skip)!(own)
     expect(skip).toHaveBeenCalledOnce()
     const copy = electron.handlers.get(WELCOME_IPC.copyLink)!

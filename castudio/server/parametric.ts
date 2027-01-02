@@ -351,7 +351,7 @@ export function parametricRoutes(app:Express, store:Store, history:History, fini
             [archive+'/'+template.record,sha256(archiveBytes)],
             [archive+'/'+DESIGN_ARCHIVE_FILE,index.manifest.design_archive.sha256 as string],
           ]) : undefined;
-          const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources},formats,baseRevision,edits,async()=>{
+          const revision=await history.publish(id,{requestId,archive,primarySource:'parametric/'+prog.entry,sources,reviewRows:q.body?.reviewRows},formats,baseRevision,edits,async()=>{
             if(w&&!await editorSettled(w))throw Error('编辑器存在未保存内容');
             abort.signal.throwIfAborted();
             if(!await unchanged(root)||JSON.stringify(await program(id))!==JSON.stringify(prog))throw Error('构建期间源码已变化，请重新发布');

@@ -15,10 +15,16 @@ from OCP.gp import gp_Pnt
 _POINT = re.compile(r"【(轴过点|面内点|axis point|face point)\s+([^】]+)】", re.I)
 _PITCH = re.compile(r"孔距|孔间距|轴距|轴间距|孔心距|中心距|(?:hole|bore|axis|centre|center)[ -](?:to[ -](?:centre|center)[ -])?(?:distance|pitch|spacing)", re.I)
 _HOLE = re.compile(r"孔|bore|hole", re.I)
-_AXIS = re.compile(r"(?:沿\s*|轴向\s*|方向\s*|along\s+|in\s+)([xyz])(?![a-z\d])|([xyz])(?:轴|向|方向|[- ](?:axis|direction)\b|\s+孔距)", re.I)
+_AXIS = re.compile(r"(?:沿\s*|轴向\s*|方向\s*|\b(?:along|in)\s+)([xyz])(?![a-z\d])|(?<![a-z\d])([xyz])(?:\s*(?:轴|方向|向)|(?:\s+|\s*-\s*)(?:axis|direction)\b|\s+孔距)", re.I)
+_PLANE_SPACING = re.compile(r"平面(?:间距|(?:间的?)?距离)|plane[ -](?:distance|spacing)|distance between (?:two )?(?:parallel )?planes", re.I)
 _CENTRAL = re.compile(r"中心孔|中心通孔|中孔|cent(?:er|re|ral) (?:through )?(?:hole|bore)", re.I)
 _OUTER = re.compile(r"外径|外圆|轴径|outer diameter|outside diameter|\bOD\b", re.I)
 _INNER = re.compile(r"内径|inside diameter|inner diameter|\bID\b", re.I)
+_GAP = re.compile(r"净距|净间距|间隙(?!\s*孔)|最短距离|最小距离|\b(?:clearance(?![ -]+(?:holes?|bores?)\b)|gap|minimum distance)\b", re.I)
+_BORE_GAP = re.compile(r"(?:两孔(?:壁|边)?(?:之间|间)?|孔壁间|孔间|(?:two )?(?:holes|bores))\s*·?\s*"
+                       r"(?:最小|minimum )?(?:净距|净间距|间隙|最小距离|clearance|gap)\s*(?:为|=|:|：)?\s*\d", re.I)
+_INSTANCE = re.compile(r"第|单个|首孔|末孔|[左右前后上下]|\d|(?<![a-z])[a-z](?![a-z])|"
+                       r"\b(?:first|last|second|third|left|right|upper|lower|front|rear|top|bottom)\b", re.I)
 _RELATIVE = re.compile(r"水平|垂直|横向|纵向|横排|竖向|左右|上下|前后|horizontal|vertical|transverse|longitudinal|left.to.right|top.to.bottom", re.I)
 
 
@@ -71,6 +77,29 @@ def _round_candidates(label, records):
     return [r["face"] for r in records if "radius_mm" in r]
 
 
+_COUNTS = {word: str(n) for words in ("零一二三四五六七八九十", "zero one two three four five six seven eight nine ten eleven twelve".split())
+           for n, word in enumerate(words)}
+_GROUP_COUNT = re.compile(r"(?<![\w.])(\d+)\s*(?:[个处枚×]|(?=[a-z -]*\b(?:holes|bores)\b))|"
+                          r"([一二两三四五六七八九十百]+)\s*[个处枚]|"
+                          r"\b(" + "|".join(_COUNTS) + r")\s+(?=[a-z -]*\b(?:holes|bores)\b)", re.I)
+
+
+def _group_size(label, candidates):
+    # Uniform radii can establish a common size, never the identity of an indexed or directional instance.
+    subject = re.split(r"直径|孔径|半径|diameter|radius|[Ø⌀Φφ]", label, maxsplit=1, flags=re.I)[0]
+    quantity = _GROUP_COUNT.search(subject)
+    if quantity:
+        # Candidate faces cannot certify a count, but a conflicting count rules out a group binding.
+        number, chinese, english = quantity.groups()
+        expected = number or _COUNTS.get((chinese or english).lower().replace("两", "二"))
+        if expected != str(len(candidates)):
+            raise UnboundSubject("Bore count differs from the requested group. Check its membership separately")
+        subject = subject[:quantity.start()] + subject[quantity.end():]
+    # A metric fastener size preceding a group describes the fit, not an individual hole ID.
+    subject = re.sub(r"\bM\d+(?:\.\d+)?(?=\s+[a-z -]*\b(?:holes|bores)\b)", "", subject, flags=re.I)
+    return _HOLE.search(label) and not _CENTRAL.search(label) and not _INSTANCE.search(subject)
+
+
 def _locate(faces, records, tag, coords, eligible):
     point = [float(n) for n in re.split(r"[,，]", coords)]
     if len(point) != 3 or not all(map(math.isfinite, point)):
@@ -87,7 +116,7 @@ def _locate(faces, records, tag, coords, eligible):
                 raise ValueError("Could not verify the confirmed face point")
             if distance.Value() <= 0.0001:
                 matches.append(i)
-    if len(matches) != 1:
+    if len(matches) != 1 or matches[0] not in eligible:
         raise ValueError("Confirmed location is missing or ambiguous")
     return matches[0]
 
@@ -103,14 +132,45 @@ def bind_confirmed(faces, records, check, value):
         raise ValueError("Select distinct faces")
     locators = _POINT.findall(row)
     label = _POINT.sub("", row).split("【附图")[0]
-    pitch, direction = _PITCH.search(label), _AXIS.search(label)
+    measurement = label.rsplit("·", 1)[-1]
+    # Direction words in the subject can name the datums rather than constrain the measurement.
+    gap = _GAP.search(measurement)
+    datum = measurement if gap else label
+    if kind == "gap" and not gap:
+        gap = _GAP.search(label)
+    direction = _AXIS.search(measurement) or _AXIS.search(datum)
+    planes = _PLANE_SPACING.search(measurement) or (not _PITCH.search(measurement) and _PLANE_SPACING.search(label))
+    if planes and kind != "plane_distance":
+        raise ValueError("Use plane_distance between the confirmed parallel planes")
+    pitch = not planes and _PITCH.search(label)
     axis = (direction[1] or direction[2]).lower() if direction else None
+    bore_gap = kind == "gap" and _BORE_GAP.match(label.strip())
+    if kind == "gap" and not gap:
+        raise ValueError("Minimum face separation cannot certify an unspecified dimension")
+    if gap:
+        if kind not in ("gap", "plane_distance", "alignment") or _RELATIVE.search(datum):
+            raise ValueError("Clearance needs the confirmed faces and a known measurement direction")
+        if not locators and not bore_gap:
+            raise UnboundSubject("Ambiguous subject. Confirm both face locations for this clearance")
+        if axis:
+            component = "xyz".index(axis)
+            if any(records[i]["surface"] != "GeomAbs_Plane" for i in selected):
+                raise ValueError("Directional clearance requires two planar faces")
+            walls = [BRepAdaptor_Surface(faces[i]).Plane() for i in selected]
+            if any(abs(wall.Axis().Direction().Coord()[component]) < 1 - 1e-12 for wall in walls):
+                raise ValueError("Plane normal does not match the confirmed direction")
+            if kind == "gap" and abs(walls[0].Distance(walls[1].Location()) - value) > 1e-7:
+                raise ValueError("Minimum separation differs from the confirmed projection")
+        elif kind == "plane_distance":
+            distance = BRepExtrema_DistShapeShape(faces[a], faces[check["b"]])
+            if not distance.IsDone() or abs(distance.Value() - value) > 1e-7:
+                raise ValueError("Plane distance does not establish minimum face separation")
     if kind == "axis_distance" and (axis or _RELATIVE.search(label)):
         raise ValueError("An axis distance cannot certify a directional projection")
-    drawing_only = not axis and _RELATIVE.search(label)
+    drawing_only = not axis and _RELATIVE.search(datum)
+    if pitch and kind == "alignment" and any("axis" not in records[i] for i in selected):
+        raise ValueError("Only face bounding-box centres were measured. Confirm the two centreline datums; face centres cannot certify pitch")
     if drawing_only and kind == "alignment":
-        if pitch and not all("axis" in records[i] for i in selected):
-            raise ValueError("Pitch needs cylindrical axes")
         spacing = pitch or re.search(r"间距|spacing|pitch", label, re.I)
         raise UnboundSubject("Drawing direction needs a confirmed model axis", abs(value) if spacing else value)
     if pitch:
@@ -128,14 +188,23 @@ def bind_confirmed(faces, records, check, value):
             if abs(u[component]) > 1e-8:
                 raise ValueError("Oblique bore projection needs a confirmed station")
             value = abs(records[selected[1]]["origin_mm"][component] - records[a]["origin_mm"][component])
+        if not locators and not _HOLE.search(label) and not re.search(r"轴距|轴间距|axis[ -](?:distance|pitch|spacing)", label, re.I):
+            raise ValueError("Confirm which two centreline datums define the spacing. Selected cylinders alone do not identify them")
     if kind == "alignment" and (not axis or check["axis"] != axis):
         raise ValueError("A projected dimension needs the confirmed direction")
-    if kind == "plane_distance" and axis:
+    if kind == "plane_distance" and axis and not gap:
         n = BRepAdaptor_Surface(faces[a]).Plane().Axis().Direction().Coord()
         if abs(n["xyz".index(axis)]) < 1 - 1e-12:
             raise ValueError("Plane normal does not match the confirmed direction")
     if kind in ("diameter", "radius"):
         candidates = _round_candidates(label, records)
+    elif bore_gap:
+        candidates = [r["face"] for r in records if r.get("bore_candidate")]
+        first, second = (records[i] for i in selected)
+        if a not in candidates or selected[1] not in candidates or (
+                np.linalg.norm(np.cross(first["axis"], second["axis"])) <= 1e-8 and
+                np.linalg.norm(np.cross(np.subtract(first["origin_mm"], second["origin_mm"]), first["axis"])) <= 0.0001):
+            raise ValueError("Two distinct bore axes are required for hole clearance")
     elif kind in ("axis_distance", "axis_angle") or pitch:
         candidates = [r["face"] for r in records if "axis" in r and
                       (not _HOLE.search(label) or r.get("bore_candidate"))]
@@ -168,9 +237,10 @@ def bind_confirmed(faces, records, check, value):
                 _locate(faces, records, *locator, set(candidates)) != i for locator, i in zip(locators, selected)):
             raise ValueError("Selected faces do not match the confirmed points in order")
         return "located", value
+    group = kind in ("diameter", "radius") and _HOLE.search(label) and _group_size(label, candidates)
     if sorted(selected) != sorted(candidates):
-        if "expect" not in check and kind in ("diameter", "radius") and a in candidates and all(
-                records[i]["radius_mm"] == records[a]["radius_mm"] for i in candidates):
+        if ("expect" not in check and group and a in candidates
+                and all(records[i]["radius_mm"] == records[a]["radius_mm"] for i in candidates)):
             return "uniform", value
         raise UnboundSubject("Ambiguous subject. Use confirmed axis or face points, or report the reading as unverified", value)
     return "unique", value

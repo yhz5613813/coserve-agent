@@ -64,9 +64,14 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   }
 }
 
+interface PreparedImage {
+  version: RequestImageAttachment
+  base64?: string
+}
+
 function userContent(
   blocks: readonly ContentBlock[],
-  requestImages: ReadonlyMap<AttachmentId, RequestImageAttachment>,
+  requestImages: ReadonlyMap<AttachmentId, PreparedImage>,
   resolveImageAccess: ImageAttachmentAccessResolver,
 ): string | (TextContent | ImageContent)[] {
   const content: (TextContent | ImageContent)[] = []
@@ -76,14 +81,16 @@ function userContent(
         if (block.text.length > 0) content.push({ type: 'text', text: block.text })
         break
       case 'image': {
-        const version = requestImages.get(block.attachment.attachmentId) as RequestImageAttachment
+        const image = requestImages.get(block.attachment.attachmentId) as PreparedImage
+        const { version } = image
         content.push({
           type: 'text',
           text: requestImageHandleText(block.attachment, version, resolveImageAccess(block.attachment)),
         })
+        image.base64 ??= Buffer.from(version.data.buffer, version.data.byteOffset, version.data.byteLength).toString('base64')
         content.push({
           type: 'image',
-          data: Buffer.from(version.data).toString('base64'),
+          data: image.base64,
           mimeType: version.mediaType,
         })
         break
@@ -97,33 +104,56 @@ function userContent(
   return content
 }
 
-function collectImageRefs(
-  blocks: readonly ContentBlock[],
-  refs: Map<AttachmentId, ImageAttachmentRef>,
-): void {
-  for (const block of blocks) {
-    if (block.type === 'image') {
-      if (block.offloaded !== true) refs.set(block.attachment.attachmentId, block.attachment)
-    }
-  }
+function requireOffload(offloadImages: number): never {
+  throw new LlmError(
+    `pi-ai request images exceed the route image budget; ${offloadImages} more oldest occurrence(s) must be offloaded.`,
+    IMAGE_OFFLOAD_REQUIRED_CODE,
+    { offloadImages },
+  )
 }
 
+/** Only the newest suffix can fit. Bound speculative reads while preserving parallel preparation. */
 async function prepareRequestImages(
   messages: readonly RequestMessage[],
-  attachments: AttachmentStore,
+  images: PiImageRequestContext,
   budget: PiImageRequestBudget,
   signal?: AbortSignal,
-): Promise<Map<AttachmentId, RequestImageAttachment>> {
-  const refs = new Map<AttachmentId, ImageAttachmentRef>()
-  for (const message of messages) collectImageRefs(message.content, refs)
-  const orderedRefs = [...refs.values()]
-  const prepared = await Promise.all(orderedRefs.map(
-    ref => attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal),
-  ))
-  const versions = new Map<AttachmentId, RequestImageAttachment>()
-  for (const [index, ref] of orderedRefs.entries()) {
-    versions.set(ref.attachmentId, prepared[index] as RequestImageAttachment)
+): Promise<Map<AttachmentId, PreparedImage>> {
+  const { attachments, maxRequestImages, maxRequestImageBytes, imageOffloadCountQuantum } = images
+  const refs: ImageAttachmentRef[] = []
+  const prefix = requiredImageOffload(messages, {
+    representation: 'base64',
+    ...maxRequestImages === undefined ? {} : { maxImages: maxRequestImages },
+    ...imageOffloadCountQuantum === undefined ? {} : { countQuantum: imageOffloadCountQuantum },
+  }, (block) => {
+    refs.push(block.attachment)
+    return 0 // Count only. Exact byte accounting below needs only the remaining suffix.
+  })
+  if (prefix > 0 && maxRequestImageBytes === undefined) requireOffload(prefix)
+
+  const versions = new Map<AttachmentId, PreparedImage>()
+  let total = 0
+  const batchSize = 4
+  for (let end = refs.length; end > prefix; end -= batchSize) {
+    signal?.throwIfAborted()
+    const start = Math.max(prefix, end - batchSize)
+    const batch = refs.slice(start, end)
+    const pending = new Map<AttachmentId, ImageAttachmentRef>()
+    for (const ref of batch) {
+      if (!versions.has(ref.attachmentId)) pending.set(ref.attachmentId, ref)
+    }
+    await Promise.all([...pending.values()].map(async (ref) => {
+      const version = await attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal)
+      versions.set(ref.attachmentId, { version })
+    }))
+    signal?.throwIfAborted()
+    for (const [offset, ref] of batch.reverse().entries()) {
+      const { version } = versions.get(ref.attachmentId) as PreparedImage
+      total += Math.ceil(version.bytes / 3) * 4
+      if (maxRequestImageBytes !== undefined && total > maxRequestImageBytes) requireOffload(end - offset)
+    }
   }
+  if (prefix > 0) requireOffload(prefix)
   return versions
 }
 
@@ -326,6 +356,8 @@ export function toPiContext(
  * payload exceeds `maxRequestImageBytes`, the call fails with
  * `IMAGE_OFFLOAD_REQUIRED` naming how many more oldest occurrences must be
  * offloaded, rounded up to `imageOffloadCountQuantum` for a count overflow.
+ * Count exclusions precede attachment reads. Newest-first batches stop at
+ * byte overflow. Each request shares encoded bytes, never occurrence access.
  * @param options - projected request; one-shot system text precedes the leading history prompt.
  * @param images - attachment provider, current path resolver, and request limits.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
@@ -355,31 +387,14 @@ async function toPiContextWithImages(
   supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
 ): Promise<PiContext> {
-  const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images
+  const { resolveImageAccess } = images
   const requestImagePolicy = images.requestImagePolicy ?? {
     maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
     maxBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
   }
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
-  const requestImages = await prepareRequestImages(split.messages, attachments, requestImagePolicy, options.signal)
-  const offloadImages = requiredImageOffload(
-    split.messages,
-    {
-      representation: 'base64',
-      ...maxRequestImageBytes === undefined ? {} : { maxBytes: maxRequestImageBytes },
-      ...maxRequestImages === undefined ? {} : { maxImages: maxRequestImages },
-      ...imageOffloadCountQuantum === undefined ? {} : { countQuantum: imageOffloadCountQuantum },
-    },
-    block => (requestImages.get(block.attachment.attachmentId) as RequestImageAttachment).bytes,
-  )
-  if (offloadImages > 0) {
-    throw new LlmError(
-      `pi-ai request images exceed the route image budget; ${offloadImages} more oldest occurrence(s) must be offloaded.`,
-      IMAGE_OFFLOAD_REQUIRED_CODE,
-      { offloadImages },
-    )
-  }
+  const requestImages = await prepareRequestImages(split.messages, images, requestImagePolicy, options.signal)
   const exactMessages = projectOffloadedImages(
     split.messages,
     ref => offloadedImageText(ref, resolveImageAccess(ref)),

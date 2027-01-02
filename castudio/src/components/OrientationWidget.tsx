@@ -1,5 +1,6 @@
 /** Camera-linked world axes for one workbench viewport. */
 import { Fragment, useEffect, useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import { OrthographicCamera } from 'three';
 import { tr } from '../../shared/i18n';
 import { atIso, projectAxes } from '../scene/orientation';
@@ -24,6 +25,7 @@ export function OrientationWidget({ engine }: { engine: Pick<CadRenderer, 'camer
     return () => { engine.onOrientation = undefined; };
   }, [engine]);
   const points = projectAxes(pose.rotation);
+  const reset = tr('复位视图 · 居中显示整个模型（Home）', 'Reset view · Center and fit the whole model (Home)');
   const iso = tr('等轴测视图 · 从 +X、−Y、+Z 正交看向模型中心', 'Isometric view · Look from +X, −Y, +Z toward the model center in parallel projection');
   return <div className={`axis-widget ${styles.widget}`} role="group" aria-label={tr('视图方向', 'View orientation')}>
     <svg aria-hidden="true" viewBox="-58 -58 116 116">
@@ -35,6 +37,9 @@ export function OrientationWidget({ engine }: { engine: Pick<CadRenderer, 'camer
         aria-label={p.label} aria-pressed={p.depth > 1 - 1e-9} onClick={() => engine.fit(p.view)}>{p.sign}</button>
       <span aria-hidden="true">{p.label}</span>
     </Fragment>)}
+    <button type="button" className={styles.reset} aria-label={reset} aria-keyshortcuts="Home"
+      onClick={() => engine.fit()}><RotateCcw aria-hidden="true" size={15}/></button>
+    <span aria-hidden="true">{reset}</span>
     <button type="button" className={styles.iso} aria-label={iso} aria-pressed={pose.ortho && atIso(pose.rotation)}
       onClick={() => engine.fit('iso')}>{tr('等轴测', 'ISO')}</button>
     <span aria-hidden="true">{iso}</span>

@@ -395,14 +395,16 @@ export function conversationContextKey(kind: string, id: string): string {
  */
 export async function openSettings(page: Page, locale: 'en' | 'zh' | 'ja'): Promise<void> {
   const labels = { en: ['Account menu', 'Settings'], zh: ['账号菜单', '设置'], ja: ['アカウントメニュー', '設定'] } as const
-  const trigger = page.getByRole('button', {
-    name: labels[locale][0], exact: true, includeHidden: true,
-  })
+  const account = page.getByRole('button', { name: labels[locale][0], exact: true, includeHidden: true })
+  const settings = page.getByRole('button', { name: labels[locale][1], exact: true, includeHidden: true })
+  // Local desktop profiles expose Settings directly in the sidebar.
+  const trigger = account.or(settings).first()
   await trigger.waitFor({ state: 'attached' })
   await revealNavigationDrawer(page, locale)
   if (!await trigger.isVisible()) {
     await page.getByRole('button', { name: { en: 'Open sidebar', zh: '打开侧边栏', ja: 'サイドバーを開く' }[locale], exact: true }).click()
   }
+  const throughAccount = await trigger.getAttribute('aria-label') === labels[locale][0]
   await trigger.click()
-  await page.getByRole('menuitem', { name: labels[locale][1], exact: true }).click()
+  if (throughAccount) await page.getByRole('menuitem', { name: labels[locale][1], exact: true }).click()
 }

@@ -23,6 +23,7 @@ import { resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import {
+  catalogModels,
   CACHE_CONTROL_FORMATS,
   CHAT_TEMPLATE_VARS,
   MAX_TOKENS_FIELDS,
@@ -75,10 +76,10 @@ export const DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET = 2048 * 2048
 export const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
 
 /** Context capacity assumed for a model neither configuration nor the catalog sizes. */
-export const DEFAULT_CONTEXT_WINDOW = 1_000_000
+export const DEFAULT_CONTEXT_WINDOW = 128_000
 
 /** Output capability assumed for a model neither configuration nor the catalog sizes. */
-export const DEFAULT_MAX_TOKENS = 128_000
+export const DEFAULT_MAX_TOKENS = 32_768
 
 /**
  * Modalities assumed for a model neither configuration nor the catalog
@@ -139,15 +140,12 @@ export interface PiAiProviderProfile {
    */
   compat?: PiAiCompatProfile
   /**
-   * Context capacity for a model this route lists that neither the entry nor
-   * the installed catalog sizes (default 1,000,000). A guess by construction, so
-   * a deployment whose gateway serves smaller models corrects it here.
+   * Context budget when the model, catalog and gateway omit the window (default 128,000).
    */
   defaultContextWindow?: number
   /**
-   * Output capability for a model this route lists that neither the entry nor
-   * the installed catalog sizes (default 128,000). This sizes the model; it
-   * never becomes a per-request cap on its own.
+   * Output budget when no source lists a limit (default 32,768). When this capability exceeds
+   * half the context window, automatic replies reserve at most that half.
    */
   defaultMaxTokens?: number
   /**
@@ -171,11 +169,15 @@ export interface PiAiProviderProfile {
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
   transport?: Transport
+  /** Time allowed for a shared gateway capacity lookup. Zero disables lookup. */
+  capacityLookupMs?: number
+  /** Lifetime of a gateway capacity reply, including missing metadata. */
+  capacityCacheMs?: number
   /** HTTP/provider SDK timeout in milliseconds. */
   timeoutMs?: number
   /** WebSocket connection timeout in milliseconds. */
   websocketConnectTimeoutMs?: number
-  /** Maximum provider idle time while one stream read is outstanding. */
+  /** Maximum provider idle time during a pending read. On custom HTTP routes, response headers and nonempty SSE chunks count as activity. */
   streamIdleTimeoutMs?: number
   /**
    * Maximum base64-encoded image payload per request. When a request's
@@ -203,7 +205,7 @@ export interface PiAiProviderProfile {
    * the smallest quality-ladder output is used when no quality fits.
    */
   requestImageMaxBytes?: number
-  /** Provider-owned model-request retry policy; omission uses normal mode with five retries. */
+  /** Omission allows five retries per step, including at most one TIMEOUT retry. */
   retryPolicy?: RetryPolicyConfig
 }
 
@@ -216,6 +218,12 @@ export interface ResolvedPiAiProviderProfile
   displayName: string
   /** Validated credential reference, when one is configured. */
   apiKeyEnv?: CredentialRef
+  /** Only custom models with missing fields can use the gateway listing. */
+  automaticCapacities: ReadonlyMap<string, { context: boolean; output: boolean }>
+  /** Maximum lookup duration, or zero to use local values only. */
+  capacityLookupMs: number
+  /** Lifetime of each lookup in this profile snapshot. */
+  capacityCacheMs: number
   /** Positive finite provider-idle interval after defaulting. */
   streamIdleTimeoutMs: number
   /** Positive request-level base64 image payload bound after defaulting. */
@@ -241,8 +249,7 @@ export interface ResolvedPiAiProviderProfile
   modelErrors: ReadonlyMap<string, string>
   /**
    * Per-request output caps this profile explicitly configured, by model id.
-   * The seam materializes one only into a request that names no cap of its
-   * own, so a catalog capability must not appear here.
+   * Catalog fallback values remain on Model.maxTokens.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
 }
@@ -352,6 +359,9 @@ const modelProfile: z<PiAiModelProfile> = z.object({
 /** A {@link modelProfile} whose id lives in the `modelOverrides` dict key. */
 const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 
+const DEFAULT_CAPACITY_LOOKUP_MS = 2_000
+const DEFAULT_CAPACITY_CACHE_MS = 300_000
+
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
   displayName: z.string(),
@@ -368,6 +378,8 @@ const profile = z.object({
   thinkingBudgets,
   cacheRetention: z.union(['none', 'short', 'long']),
   transport: z.union(['sse', 'websocket', 'websocket-cached', 'auto']),
+  capacityLookupMs: z.number().step(1).min(0).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CAPACITY_LOOKUP_MS),
+  capacityCacheMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CAPACITY_CACHE_MS),
   timeoutMs: z.natural(),
   websocketConnectTimeoutMs: z.natural(),
   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
@@ -457,6 +469,12 @@ export function resolveProfiles(
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
     }
     assertValidHeaders(provider, source.headers)
+    const capacityLookupMs = source.capacityLookupMs ?? DEFAULT_CAPACITY_LOOKUP_MS
+    const capacityCacheMs = source.capacityCacheMs ?? DEFAULT_CAPACITY_CACHE_MS
+    if (!Number.isSafeInteger(capacityLookupMs) || capacityLookupMs < 0 || capacityLookupMs > MAX_TIMER_DELAY_MS
+      || !Number.isSafeInteger(capacityCacheMs) || capacityCacheMs < 1 || capacityCacheMs > MAX_TIMER_DELAY_MS) {
+      throw new Error(`llm-pi-ai: provider "${provider}" has an invalid capacityLookupMs or capacityCacheMs`)
+    }
     const streamIdleTimeoutMs = source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
     if (!Number.isFinite(streamIdleTimeoutMs)
       || streamIdleTimeoutMs <= 0
@@ -527,8 +545,22 @@ export function resolveProfiles(
       catalogError ??= error.message
     }
     const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, ...rest } = source
+    const policy = resolveRetryPolicy(retryPolicy, `llm-pi-ai: provider "${provider}" retryPolicy`)
+    const automaticCapacities = new Map<string, { context: boolean; output: boolean }>()
+    if (source.baseURL && source.models?.length) {
+      const installed = catalogModels(provider)
+      for (const entry of source.models) {
+        if (installed.has(entry.id)) continue
+        const context = entry.contextWindow === undefined
+        const output = entry.maxTokens === undefined
+        if (context || output) automaticCapacities.set(entry.id, { context, output })
+      }
+    }
     resolved.set(provider, {
+      automaticCapacities,
       ...rest,
+      capacityLookupMs,
+      capacityCacheMs,
       provider,
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
@@ -538,7 +570,7 @@ export function resolveProfiles(
       imageOffloadCountQuantum,
       requestImagePixelBudget,
       requestImageMaxBytes,
-      retryPolicy: resolveRetryPolicy(retryPolicy, `llm-pi-ai: provider "${provider}" retryPolicy`),
+      retryPolicy: retryPolicy === undefined ? Object.freeze({ ...policy, maxTimeoutRetries: 1 }) : policy,
       ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),

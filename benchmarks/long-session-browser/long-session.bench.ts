@@ -45,7 +45,7 @@ async function measure(page: Page, action: () => Promise<void>, now = () => perf
 
 /** Time one trusted paging action after resolving its unique button. */
 async function measureOlderPage(page: Page, previous: number, now = () => performance.now()): Promise<number> {
-  const locator = page.getByRole('button', { name: 'Load earlier', exact: true })
+  const locator = page.getByRole('button', { name: /^(Load earlier|加载更早)$/ })
   await locator.waitFor({ state: 'attached' })
   const buttons = await locator.elementHandles()
   try {
@@ -97,7 +97,7 @@ async function waitForReplyMarker(page: Page, marker: string, timeout = 30000) {
 async function waitForTrajectory(page: Page, timeout = 30000): Promise<void> {
   // Selector retry backoff can delay observation after the view is already ready.
   const ready = await page.waitForFunction(() => {
-    const search = document.querySelector('input[type="search"][aria-label="Search trajectory"]')
+    const search = document.querySelector('input[type="search"]:is([aria-label="Search trajectory"],[aria-label="搜索轨迹"])')
     if (!search?.checkVisibility({ checkVisibilityCSS: true })) return false
     return Array.from(document.querySelectorAll('[data-trajectory-scroll] [data-trajectory-row-key]'))
       .some(row => row.checkVisibility({ checkVisibilityCSS: true }))
@@ -382,10 +382,10 @@ it('opens, pages, navigates and streams into a 240-turn browser history', async 
             count = await page.locator(TAIL).count()
           }
           const trajectory = await measure(page, async () => {
-            await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
+            await page.getByRole('tab', { name: /^(Trajectory|轨迹)$/ }).click()
             await waitForTrajectory(page)
           })
-          await page.getByRole('tab', { name: 'Chat', exact: true }).click()
+          await page.getByRole('tab', { name: /^(Chat|对话)$/ }).click()
           await page.waitForFunction(({ selector, expected }) => document.querySelectorAll(selector).length === expected, { selector: TAIL, expected: HISTORY_TURNS })
           const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
           await composer.fill('Continue the synthetic review and summarize the validation. '.repeat(30))

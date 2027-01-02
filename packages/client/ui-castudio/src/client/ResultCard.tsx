@@ -103,15 +103,10 @@ function Reading({ reading, t }: { reading: CadReading; t: Translate }) {
 }
 
 /** One picture with its version tag, marked points and labels. */
-function Picture({ drawing, index, tag, current, t }: {
-  drawing: CadDrawing
-  index: number
-  tag?: string
-  current: boolean
-  t: Translate
+function Picture({ drawing, index, placed, tag, current, t }: {
+  drawing: CadDrawing; index: number; placed: readonly Label[]; tag?: string; current: boolean; t: Translate
 }) {
   const half = drawing.images.length > 1
-  const { placed } = placeLabels(drawing.notes.filter(note => note.image === index), half)
   return <div className={css.picture} data-half={half || undefined}>
     <img src={drawing.images[index]} alt={[drawing.part.name, tag].filter(Boolean).join(' · ')} draggable={false} />
     <svg className={css.leaders} aria-hidden>
@@ -141,7 +136,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
   // Old turns draw only when the reader scrolls to them.
   useEffect(() => {
     if (root.current === null) return
-    const observer = new IntersectionObserver((entries) => { if (entries.some(entry => entry.isIntersecting)) setSeen(true) }, { rootMargin: '300px' })
+    const observer = new IntersectionObserver((entries) => { if (entries.some(entry => entry.isIntersecting)) { setSeen(true); observer.disconnect() } }, { rootMargin: '300px' })
     observer.observe(root.current)
     return () => { observer.disconnect() }
   }, [])
@@ -173,9 +168,9 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
     <i>{t('numericKind')}</i><span>{c.title}<small>{c.actual}</small>
       {c.evidence && <small>{fill(t('evidenceAt'), { image: c.evidence.image, x: c.evidence.x, y: c.evidence.y })}</small>}</span>
     <b>{t(({ pass: 'checkPass', fail: 'checkFail', unknown: 'checkPending' } as const)[c.status])}</b></div>
-  const unplaced = drawing === undefined ? []
-    : [...drawing.loose, ...drawing.images.flatMap((_, index) =>
-      placeLabels(drawing.notes.filter(note => note.image === index), drawing.images.length > 1).rest)]
+  const layouts = drawing === undefined ? []
+    : drawing.images.map((_, index) => placeLabels(drawing.notes.filter(note => note.image === index), drawing.images.length > 1))
+  const unplaced = drawing === undefined ? [] : [...drawing.loose, ...layouts.flatMap(item => item.rest)]
   const evidence = [...new Set(listed.flatMap(row => row.check?.evidence ?? []))]
   return <section ref={root} className={css.root} aria-label={t(TITLES[source.kind])} data-cad-result={source.kind}>
     {drawing && source.kind !== 'revision' && <p className={css.headline} title={snapshot?.sourceHash}>
@@ -193,7 +188,7 @@ function Card({ source, projectId, sessionId, t, useCad, useDrawings, draw, redr
           <Button size="sm" onClick={() => { redraw(projectId, source, dark) }}>{t('retry')}</Button></div>
         : <div className={css.pictures} data-loading={drawing === undefined || undefined}>
           {drawing === undefined ? <span role="status">{t('drawing')}</span>
-            : drawing.images.map((_, index) => <Picture key={index} drawing={drawing} index={index} t={t}
+            : drawing.images.map((_, index) => <Picture key={index} drawing={drawing} index={index} placed={layouts[index]!.placed} t={t}
               {...(tags[index] === undefined ? {} : { tag: tags[index] })} current={index === drawing.images.length - 1} />)}
         </div>}
       {listed.length > 0 && <ul className={css.list} data-unplaced={unplaced.length > 0 || undefined} data-expanded={expanded || undefined}>
@@ -233,10 +228,7 @@ const surfaceNames = new Map<string, StudioKey>([
 ])
 
 function ReferenceCard({ source, sessionId, loadDrawing, renderFactorySlot, t }: PropsRenderFactories & {
-  source: ReferenceResult
-  sessionId: SessionId
-  loadDrawing: CadResultFace['loadDrawing']
-  t: Translate
+  source: ReferenceResult; sessionId: SessionId; loadDrawing: CadResultFace['loadDrawing']; t: Translate
 }) {
   const { report } = source
   const step = report?.step
@@ -286,10 +278,7 @@ function ReferenceCard({ source, sessionId, loadDrawing, renderFactorySlot, t }:
 const cropLabels = { current: 'detailCurrent', previous: 'detailPrevious', confirmed: 'detailConfirmed' } as const
 
 function DetailGallery({ details, sessionId, loadDrawing, renderFactorySlot, t }: PropsRenderFactories & {
-  details: DetailResult[]
-  sessionId: SessionId
-  loadDrawing: CadResultFace['loadDrawing']
-  t: Translate
+  details: DetailResult[]; sessionId: SessionId; loadDrawing: CadResultFace['loadDrawing']; t: Translate
 }) {
   const [open, setOpen] = useState(false)
   const [limit, setLimit] = useState(6)
@@ -337,11 +326,11 @@ export function CadResults(props: PropsRuntime<'conversation.chat.turnTail'> & P
     ? <ReferenceCard key={cacheScope+source.request} source={source} sessionId={props.sessionId} t={props.t}
       loadDrawing={props.loadDrawing} renderFactorySlot={props.renderFactorySlot} />
     : <Card key={cacheScope+source.kind+source.request}
-      source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }}
-      projectId={project.id} sessionId={props.sessionId} t={props.t}
-      loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings}
-      draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}
-  {details.length > 0 && <DetailGallery key={cacheScope} details={details} sessionId={props.sessionId}
-    loadDrawing={props.loadDrawing} renderFactorySlot={props.renderFactorySlot} t={props.t} />}
+    source={{ ...source, cacheScope, ...(source.kind === 'revision' && requirements?.length ? { requirements } : {}) }}
+    projectId={project.id} sessionId={props.sessionId} t={props.t}
+    loadDrawing={props.loadDrawing} useCad={props.useCad} useDrawings={props.useDrawings}
+    draw={props.draw} redraw={props.redraw} openResult={props.openResult} />)}
+    {details.length > 0 && <DetailGallery key={cacheScope} details={details} sessionId={props.sessionId}
+      loadDrawing={props.loadDrawing} renderFactorySlot={props.renderFactorySlot} t={props.t} />}
   </>
 }

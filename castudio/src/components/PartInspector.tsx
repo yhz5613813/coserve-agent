@@ -1,3 +1,5 @@
+import type { ParameterEdits } from '../parameter-review';
+import { ConstraintAcceptance } from './ConstraintAcceptance';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { featureRegions, featureTree, localFeatures, regionLabel, type Feature } from '../scene/feature-regions';
 import { offsetStatus } from '../../shared/offset-status';
@@ -20,7 +22,7 @@ import { judgedCheck, type CadInspectionJob } from '../../shared/cad-inspections
 import { parameterRule, sourceParameters, type ParameterEdit } from '../../shared/source-parameters';
 import { tr } from '../../shared/i18n';
 import { api, request } from '../api';
-import { ParameterControls, type Rebuild } from './ParameterControls';
+import { ManualAdjustments, ParameterControls, type Rebuild, type RebuildResult } from './ParameterControls';
 import { StageCard, StageContext, StageRows, StageValues, type Tone } from './Stage';
 import { faceInBox, readFaces } from '../scene/changes';
 
@@ -83,13 +85,14 @@ export function automaticChecks(jobs: CadInspectionJob[], path: string | undefin
 }
 const runs = () => ({ succeeded: [tr('已完成', 'Completed'), 'pass'], failed: [tr('失败', 'Failed'), 'fail'], running: [tr('计算中', 'Running'), 'busy'] } as const);
 const visibleMeshes = 8;
-type Release = { id: string; createdAt: string; formats: string[]; primarySource: string; sources?: string[]; restoredFrom?: string;
+type Release = { manualEdits?: ParameterEdit[]; id: string; createdAt: string; formats: string[]; primarySource: string; sources?: string[]; restoredFrom?: string;
   inspection?: InspectionPin;
   measurements?: { offsets: { a: string; b: string; axis: string; mm: number; tolerance: number; evidence: string; toleranceSource: string; actual: number }[] } };
 type Graph = { parameterLinks?: import('../../shared/parameter-links').ParameterLink[]; revision: string; nodes: Feature[]; models: { path: string; hash: string }[] };
 type Props = {
+  messageScope: { page: string; sessionId?: string };
   meshes: MeshInfo[]; selected?: string; treeRequest: number; visibility(ids: string[], visible: boolean): void;
-  project: Project; files: Artifact[]; path?: string; hash?: string; blocked: boolean;
+  project: Project; files: Artifact[]; path?: string; hash?: string; blocked: boolean; sliderDirty?: boolean;
   confirmedRows?: string[]; reviewId?: string; part?: Part; partName: string; assembly(): void; hasAssembly: boolean;
   /** Whether the inspector is the page shown in the studio card. */
   active: boolean;
@@ -100,11 +103,11 @@ type Props = {
   openSource(path: string): void;
   /** Values a running build applies; undefined when nothing is being rebuilt. */
   edits?: ParameterEdit[]; agent: boolean; source?: string;
-  rebuild(request: Rebuild): Promise<boolean>; onEdit(state: { dirty: boolean; working: boolean }): void;
+  rebuild(request: Rebuild): Promise<RebuildResult>; onEdit(state: ParameterEdits): void;
   assemblyPanel: ReactNode; panels: Record<'structural' | 'thermal', ReactNode>;
   analysisMode: 'structural' | 'thermal' | 'parametric' | 'model';
   inspect(): void; analyze(mode: Props['analysisMode']): void;
-  compare(revision: string, path: string, label: string): void; restored(): void;
+  compare(revision: string, path: string, label: string): void; restored(): Promise<void>; onRestoring(saving: boolean): void; publicationRefresh: number;
 };
 export type Sections = Record<'tree' | 'parameters' | 'features' | 'analysis' | 'history', boolean>;
 /** One line of the constraint list and the card that explains it; `definedIn` is the source that declares it. */
@@ -159,30 +162,36 @@ function Snapshot({ project, revision, node, icon, title, children }: { project:
 }
 
 /** The studio card's sections for the current part: assembly and constraints, features, live parameters, analysis and published versions. */
-export function PartInspector({ project, reviewId, confirmedRows: checklist, files, path, hash, blocked, inspect, assemblyPanel, panels, analysisMode, analyze, compare, restored, meshes, selected, treeRequest, visibility, part, assembly, hasAssembly, edits, agent, source, rebuild, onEdit, partName, active, loading, sections, setSections, openSource }: Props) {
+export function PartInspector({ project, messageScope, reviewId, confirmedRows: checklist, files, path, hash, blocked, sliderDirty, inspect, assemblyPanel, panels, analysisMode, analyze, compare, restored, onRestoring, publicationRefresh, meshes, selected, treeRequest, visibility, part, assembly, hasAssembly, edits, agent, source: linkedSource, rebuild, onEdit, partName, active, loading, sections, setSections, openSource }: Props) {
   // The host resends an equal list with every busy message; only its content restarts a review.
   const confirmedRows = useMemo(() => checklist ?? [], [JSON.stringify(checklist)]);
   const base = 'api/projects/' + encodeURIComponent(project.id);
   const [releases, setReleases] = useState<Release[]>([]);
+  const [retry, setRetry] = useState(0);
+  const [loadedPublication, setLoadedPublication] = useState<string>();
+  const publicationKey = JSON.stringify([publicationRefresh, part?.currentRevision, retry]);
+  const refreshing = loadedPublication !== publicationKey;
   const [graph, setGraph] = useState<Graph>();
   const [jobs, setJobs] = useState<CadInspectionJob[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<{ id: string; base: string }>();
   const current = releases[0];
+  // A publication's revision and entry point must come from the same response.
+  const source = path && current?.formats.includes(path) ? current.primarySource : linkedSource;
   const features = graph && graph.revision === current?.id ? graph.nodes : [];
   useEffect(() => {
     const controller = new AbortController(), signal = controller.signal;
     setError('');
     const fail = (e: Error) => { if (!signal.aborted) setError(e.message); };
     request<Release[]>(base + '/publications', { signal }).then(list => {
-      if (!signal.aborted) setReleases(list);
+      if (!signal.aborted) { setReleases(list); setLoadedPublication(publicationKey); }
     }).catch(fail);
     request<CadInspectionJob[]>(base + '/cad-inspections', { signal }).then(rows => {
       if (!signal.aborted) setJobs(rows);
     }).catch(fail);
     return () => controller.abort();
-  }, [base, files]);
+  }, [base, files, publicationKey]);
   // A check that finishes without a file change sends no event this card sees; read the list again until none is pending.
   const pendingJobs = jobs.some(j => j.state === 'queued' || j.state === 'running');
   useEffect(() => {
@@ -196,22 +205,24 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   useEffect(() => {
     if (!current) return;
     const controller = new AbortController(), signal = controller.signal;
-    request<Graph>(base + '/publications/' + current.id + '/features', { signal })
+    request<Graph>(base + '/publications/' + current.id + '/features?selection=1', { signal })
       .then(data => { if (!signal.aborted) setGraph(data); })
       .catch(e => { if (!signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [base, current?.id]);
 
+  const restoreBlocked = blocked || sliderDirty || saving || refreshing;
   async function restore(id: string) {
-    setSaving(true);
+    if (restoreBlocked || !current || confirm?.base !== current.id || confirm.id !== id) return;
+    setSaving(true); onRestoring(true);
     try {
       await request(base + '/publications/' + id + '/restore', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ partId: project.partId, baseRevision: current.id, requestId: crypto.getRandomValues(new Uint32Array(4)).join('-') }),
       });
-      restored();
+      await restored();
     } catch (e) { setError((e as Error).message); }
-    finally { setSaving(false); setConfirm(undefined); }
+    finally { setSaving(false); onRestoring(false); setConfirm(undefined); }
   }
 
   const [focus, setFocus] = useState(''), [parameterCount, setParameterCount] = useState<number>();
@@ -354,7 +365,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const reviews = canRead && reviewed?.scope === scope ? reviewed.results : [];
   const host = document.referrer ? new URL(document.referrer).origin : 'null';
   function reviewRequest() {
-    return {type:'castudio:review-regions',projectId:project.parentId ?? project.id,partId:project.partId,rows:confirmedRows,references};
+    return {...messageScope,type:'castudio:review-regions',projectId:project.parentId ?? project.id,partId:project.partId,rows:confirmedRows,references};
   }
   useEffect(()=>{
     if (!references.length || window.parent===window) return;
@@ -370,7 +381,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const views=references.some(r=>r.evidence?.width) ? projections(view.current?.engine()?.faceMeshes() ?? null) : undefined;
     window.parent.postMessage({...reviewRequest(),token,views}, host==='null'?'*':host);
     return ()=>window.removeEventListener('message',receive);
-  },[canRead,scope,meshes,host,view]);
+  },[canRead,scope,meshes,host,view,messageScope]);
   const rowScope = JSON.stringify([project.id, project.partId, reviewId, confirmedRows]);
   const actionable = !!checklist && !!project.partId && window.parent !== window;
   const [editing, setEditing] = useState<{ scope: string; row: number; value: string }>();
@@ -387,7 +398,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const token = crypto.randomUUID();
     sentAction.current = { token, scope: rowScope, row };
     setNotice(undefined);
-    window.parent.postMessage({ type: 'castudio:constraint', projectId: project.parentId ?? project.id, partId: project.partId,
+    window.parent.postMessage({ type: 'castudio:constraint', ...messageScope, projectId: project.parentId ?? project.id, partId: project.partId,
       reviewId, rows: confirmedRows, index: row, value, token }, host === 'null' ? '*' : host);
   };
   useEffect(() => {
@@ -447,8 +458,8 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     if (active && failed.length && !assemblyPanel && !agent) return view.current?.engine()?.showViolations(failed);
   }, [failedIds, meshes, active, agent, !!assemblyPanel, view]);
   // Without a confirmed list both stay empty, so measured and source-declared rows are never editable.
-  const numericRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [] : [i]);
-  const referenceRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [i] : []);
+  const numericRows = confirmedRows.flatMap((row, i) => numeric.includes(row) ? [i] : []);
+  const referenceRows = confirmedRows.flatMap((row, i) => numeric.includes(row) ? [] : [i]);
   const requirements = readings.map(({ title, actual, status, faces, evidence }, index): Constraint => {
     const row = pending[index];
     const inspected = evidenceMap.get(row);
@@ -539,7 +550,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const all = readFaces(model);
     engine.focusFaces(measuredFaces.faces!.flatMap(box => faceInBox(all, box) ?? []));
   }, [measuredFaces?.key, measuredFaces?.tone, meshes]);
-  const locked = building ? tr('参数已锁定', 'Parameters locked') : agent ? tr('AI 处理中', 'AI working') : blocked ? tr('源码未保存，暂不可改', 'Source not saved; editing unavailable') : '';
+  const locked = saving || refreshing ? tr('正在同步版本', 'Syncing version') : building ? tr('参数已锁定', 'Parameters locked') : agent ? tr('AI 处理中', 'AI working') : blocked ? tr('源码未保存，暂不可改', 'Source not saved; editing unavailable') : '';
   const { selection, onHint } = useContext(StageContext);
   const [trace, setTrace] = useState<BuildRun>();
   const expanded = !assemblyPanel && ((sections.features && active) || !!selection?.cadFace || !!selection?.feature) && !loading && !morphing;
@@ -632,11 +643,15 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     } catch (e) { setError((e as Error).message); }
     finally { setPacking(false); }
   };
+  // Keep the same controls mounted until a draft is submitted or explicitly discarded.
+  const notebook = source?.startsWith('parametric/');
+  const sliderSource = assemblyPanel || notebook ? '' : source ?? '';
   const missing = <p>{current ? tr('源码没有特征标注', 'The source has no feature annotations') : tr('还没有发布版本', 'No published versions yet')}</p>;
   const toggles = (['structural', 'thermal'] as const).flatMap(mode => part?.[mode] ? [{ name: mode === 'thermal' ? tr('热', 'Thermal') : tr('结构', 'Structural'), mode, text: runs()[part[mode]][0], tone: runs()[part[mode]][1] }] : []);
   const ran = toggles.find(run => run.tone === 'fail') ?? toggles.find(run => run.tone === 'busy') ?? toggles[0];
   return <div className="part-inspector" ref={root}>
-    {error && <p className="pi-note" role="alert">{error}</p>}
+     {error && <p className="pi-note" role="alert">{error}
+      {refreshing && <button onClick={() => setRetry(n => n + 1)}>{tr('重试', 'Retry')}</button>}</p>}
     {active && focused && <StageCard icon={<Link2/>} title={focused.title} badge={focused.state} tone={focused.tone} aside={<button className="icon-button" aria-label={tr('关闭约束详情', 'Close constraint details')} onClick={() => setFocus('')}><X/></button>}>
       {focused.rows && <StageRows rows={focused.rows}/>}
       {focused.measuredBy && <p>{tr('校验依据', 'Checked by')} · {focused.measuredBy}</p>}
@@ -664,6 +679,8 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
       </div>)}{meshSearch && !filtered.length && <p>{tr('没有匹配的部件', 'No matching parts')}</p>}</div>
       {hasAssembly && <button className="pi-row" onClick={assembly}><MoveHorizontal/><span>{tr('打开总成', 'Open assembly')}</span><ChevronRight className="pi-go"/></button>}
       </>}
+      {matching && current && !building && !agent && files.some(file=>file.constraintRevision===current.id) &&
+        <ConstraintAcceptance key={current.id} project={project.id} revision={current.id}/>}
       {constraints.length > 0 && <div className="pi-checks">
       <div className="pi-row pi-subhead" title={summary}><Link2/><strong>{tr('约束', 'Constraints')}</strong>
         <small data-tone={violations ? 'fail' : busy ? 'busy' : undefined}>{violations ? tr(`${violations} 不满足`, `${violations} not met`) : busy ? tr(`${busy} 处理中`, `${busy} in progress`) : constraints.length}</small></div>
@@ -674,14 +691,14 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
       </div></div>}
     </Section>}
 
-    {!assemblyPanel && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title={tr('参数', 'Parameters')} count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
-      {!source && !changing ? <p>{path ? tr('未关联参数源码', 'No linked parameter source') : tr('暂无模型', 'No model yet')}</p>
-        : source?.startsWith('parametric/') ? <>
+    {(!assemblyPanel || sliderDirty) && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title={tr('参数', 'Parameters')} count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
+      {!sliderDirty && !source && !changing ? <p>{path ? tr('未关联参数源码', 'No linked parameter source') : tr('暂无模型', 'No model yet')}</p>
+        : !sliderDirty && notebook ? <>
           <StageValues rows={declaredValues.map(p => ({ label: parameterLabel(p), value: [p.value, p.unit].filter(v => v != null).join(' ') }))}/>
           <dl>{values.filter(line=>!declaredValues.some(p=>p.name===assignment(line).name)).map((line, i) => { const { name, value, note } = assignment(line); return [<dt key={'t' + i} title={line}>{name}{note && !note.startsWith('ui:') && <small>{note}</small>}</dt>, <dd key={'d' + i}>{value}</dd>]; })}</dl>
-        </> : <ParameterControls key={source} projectId={project.id} source={source ?? ''} version={`${current?.id}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source?.replace(/\.py$/i, '.parameters.json'))?.modified}`}
+        </> : <ParameterControls projectId={project.id} source={sliderSource} baseRevision={current?.id ?? null} version={`${publicationRefresh}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source?.replace(/\.py$/i, '.parameters.json'))?.modified}`}
           locked={!!locked} onCount={setParameterCount} edits={edits ?? []} rebuild={rebuild} onEdit={onEdit}/>}
-      {(!source && !changing || source?.startsWith('parametric/')) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? tr('打开参数程序', 'Open parametric program') : tr('参数化建模', 'Parametric modeling')}</button></nav>}
+      {!sliderDirty && (!source && !changing || notebook) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? tr('打开参数程序', 'Open parametric program') : tr('参数化建模', 'Parametric modeling')}</button></nav>}
     </Section></div>}
 
     {!assemblyPanel && <Section {...section('features')} icon={<ListTree/>} title={tr('特征树', 'Feature tree')} count={operations.length || ''}>
@@ -728,20 +745,21 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
 
     <Section {...section('history')} icon={<History/>} title={tr('发布历史', 'Publish history')} count={releases.length ? tr(releases.length + ' 版', releases.length + (releases.length === 1 ? ' version' : ' versions')) : ''}>
       {!releases.length && <p>{tr('还没有发布版本', 'No published versions yet')}</p>}
-      {blocked && releases.length > 1 && <p className="pi-note"><Lock/>{tr('处理中或未保存，暂不可恢复', 'Busy or unsaved; restore unavailable')}</p>}
+      {(blocked || sliderDirty) && releases.length > 1 && <p className="pi-note"><Lock/>{tr('处理中或未保存，暂不可恢复', 'Busy or unsaved; restore unavailable')}</p>}
       <ol className="pi-timeline">{releases.map((r, i) => {
         const label = tr('第 ' + (releases.length - i) + ' 版', 'Version ' + (releases.length - i));
         const model = r.formats.find(f => f === path) ?? r.formats.find(f => /\.(step|stp|glb|stl|obj)$/i.test(f));
         return <li key={r.id} data-current={i === 0 || undefined}>
           <header><strong title={r.id}>{label}</strong>{i === 0 && <span className="pi-badge" data-tone={building ? 'busy' : 'pass'}>{building ? tr('重建中', 'Rebuilding') : tr('当前', 'Current')}</span>}{r.restoredFrom && <span className="pi-badge">{tr('恢复', 'Restored')}</span>}
             <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{new Date(r.createdAt).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></header>
+          {!!r.manualEdits?.length && <ManualAdjustments edits={r.manualEdits}/>}
           <a href={api.revisionFileUrl(project.id, r.id, r.primarySource)} download>{r.primarySource}</a>
           {i > 0 && (confirm?.id === r.id && confirm.base === current.id ? <>
             <p>{tr(`将${label}的源码和模型恢复为新版，当前版保留在历史中。`, `Restore the source and model of ${label} as a new version. The current version stays in the history.`)}</p>
-            <nav><button className="pi-primary" disabled={saving || blocked} onClick={() => restore(r.id)}>{tr('确认恢复', 'Confirm restore')}</button>
+            <nav><button className="pi-primary" disabled={restoreBlocked} onClick={() => restore(r.id)}>{tr('确认恢复', 'Confirm restore')}</button>
               <button disabled={saving} onClick={() => setConfirm(undefined)}>{tr('取消', 'Cancel')}</button></nav>
           </> : <nav>{model && <button onClick={() => compare(r.id, model, label)}>{tr('对比', 'Compare')}</button>}
-            <button disabled={saving || blocked || !project.partId} onClick={() => setConfirm({ id: r.id, base: current.id })}>{tr('恢复为新版', 'Restore as new version')}</button></nav>)}
+            <button disabled={restoreBlocked || !project.partId} onClick={() => setConfirm({ id: r.id, base: current.id })}>{tr('恢复为新版', 'Restore as new version')}</button></nav>)}
         </li>;
       })}</ol>
     </Section>

@@ -28,7 +28,7 @@ export async function assess(
     if (!url) return pendingReview(t('sourceMissingImage'),ref.title)
     return { ...await reviewRegion(url,region,views,ref.title), source:{ url,region,title:ref.title } }
   } catch {
-    return { ...pendingReview(t('sourceReadFailed'),ref.title), ...(url && { source:{ url,region,title:ref.title } }) }
+    return { ...pendingReview(t('sourceReadFailed'),ref.title), ...(url && {source:{ url,region,title:ref.title }}) }
   }
 }
 

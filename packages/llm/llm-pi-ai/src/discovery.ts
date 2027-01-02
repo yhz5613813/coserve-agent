@@ -1,6 +1,6 @@
 /**
  * Answering "which models can this provider serve?" for the configuration
- * surface's "fetch available models" action.
+ * surface and for runtime capacity lookups on configured gateway routes.
  *
  * A route the installed pi-ai catalog ships is answered **from that catalog**,
  * with no network call at all: pi-ai's registry is the authoritative list for
@@ -80,6 +80,13 @@ interface ListingEntry {
   contextWindow?: unknown
   context_window?: unknown
   context_length?: unknown
+  contextLength?: unknown
+  max_context_length?: unknown
+  max_sequence_length?: unknown
+  maxModelLen?: unknown
+  max_completion_tokens?: unknown
+  maxCompletionTokens?: unknown
+  model_info?: { max_input_tokens?: unknown; max_output_tokens?: unknown } | null
   max_input_tokens?: unknown
   max_model_len?: unknown
   input_modalities?: unknown
@@ -101,7 +108,9 @@ interface ListingEntry {
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
 function capacity(...candidates: readonly unknown[]): number | undefined {
   for (const candidate of candidates) {
-    if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0) return candidate
+    const value = typeof candidate === 'string' && /^[0-9]{1,16}$/.test(candidate.trim())
+      ? Number(candidate) : candidate
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
   }
   return undefined
 }
@@ -220,17 +229,25 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
       entry?.context_window,
       entry?.context_length,
       entry?.max_model_len,
+      entry?.maxModelLen,
+      entry?.max_context_length,
+      entry?.contextLength,
+      entry?.max_sequence_length,
       entry?.top_provider?.context_length,
-      entry?.max_input_tokens,
       entry?.limit?.context,
+      entry?.max_input_tokens,
+      entry?.model_info?.max_input_tokens,
     )
     const maxTokens = capacity(
       entry?.maxOutputTokens,
       entry?.max_output_tokens,
-      entry?.maxTokens,
-      entry?.max_tokens,
+      entry?.max_completion_tokens,
+      entry?.maxCompletionTokens,
+      entry?.model_info?.max_output_tokens,
       entry?.limit?.output,
       entry?.top_provider?.max_completion_tokens,
+      entry?.maxTokens,
+      entry?.max_tokens,
     )
     const inputs = entry?.input_modalities ?? entry?.inputModalities ?? entry?.architecture?.input_modalities
     const vision = Array.isArray(inputs) && (inputs.includes('text') || inputs.includes('image'))
@@ -360,6 +377,7 @@ export async function discoverModels(
     throw new LlmError(`could not reach ${url}${fault ? ': ' + fault.message : ''}`, 'DISCOVERY_FAILED', { cause: error })
   }
   if (!response.ok) {
+    await response.body?.cancel()
     throw new LlmError(
       `${url} answered ${response.status}` + (response.status === 401 ? '; check the API key'
         : response.status === 403 ? '; check model access and network proxy rules'
@@ -394,6 +412,15 @@ const RED_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQk
 /** Models checked at once, and the longest one check may take. */
 const IMAGE_CHECK_CONCURRENCY = 3
 const IMAGE_CHECK_TIMEOUT_MS = 60_000
+
+function responsePart(parts: unknown, ...types: string[]): Record<string, unknown> | undefined {
+  if (!Array.isArray(parts)) return undefined
+  for (const part of parts as readonly unknown[]) {
+    if (typeof part !== 'object' || !part || !('type' in part) || typeof part.type !== 'string') continue
+    if (types.includes(part.type)) return part
+  }
+  return undefined
+}
 
 /**
  * Ask each model to name the colour of a solid red image. A reply naming red means the model reads images; an HTTP
@@ -449,9 +476,9 @@ async function checkImageInput(
       }
       const body = JSON.parse(await readBounded(response, url)) as Record<string, unknown>
       const choice = (Array.isArray(body['choices']) ? body['choices'][0] : undefined) as { message?: { content?: unknown } } | undefined
-      const output = responses && Array.isArray(body['output']) ? body['output'].find(item => item?.type === 'message')?.content : body['content']
+      const output = responses ? responsePart(body['output'], 'message')?.['content'] : body['content']
       const reply = anthropic || responses
-        ? Array.isArray(output) && output.find(part => part?.type === 'text' || part?.type === 'output_text')?.text
+        ? responsePart(output, 'text', 'output_text')?.['text']
         : choice?.message?.content
       if (typeof reply !== 'string' || !reply.trim()) return undefined
       return { id: model, inputModalities: /\bred\b|红/iu.test(reply) ? ['text', 'image'] : ['text'] }

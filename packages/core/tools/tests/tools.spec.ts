@@ -896,13 +896,18 @@ describe('ToolRuntime', () => {
       expect(result).toMatchObject({ error: { info: { name: 'ApprovalRejectedError', code: 'APPROVAL_REJECTED' } } })
     })
 
-    it.each(['default', 'override'])('does not label a never-policy %s as a user rejection', async (source) => {
+    it.each(['default', 'override'])('does not label a never-policy %s as a user rejection', async source => {
       const ctx = await approvalSetup(source === 'default' ? 'never' : 'ask')
       const agent = fakeAgent()
       if (source === 'override') setApprovalPolicy(agent.session, 'never')
       ctx.on('tools/pre-execute', async (): Promise<PreToolDecision> => ({ kind: 'ask' }))
       const result = await executeToolFixture(ctx, { signal: testToolSignal, callId: ToolCallId('c1'), name: 'echo', arguments: {}, agent })
-      expect(result).toMatchObject({ isError: true, error: { message: 'the user rejected tool "echo"' } })
+      const reason = 'Session policy automatically denied tool "echo" because approval prompts are disabled. Do not retry this request.'
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: `Error: ${reason}` }],
+        error: { message: reason },
+      })
       expect(result).not.toHaveProperty('error.info')
     })
 

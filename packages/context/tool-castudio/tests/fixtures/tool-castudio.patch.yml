@@ -6,6 +6,10 @@
 - id: headless-runner
   disabled: true
 
+# Title requests must not consume a scripted agent response.
+- id: session-title-llm
+  disabled: true
+
 - id: agent-loop
   config:
     agents:

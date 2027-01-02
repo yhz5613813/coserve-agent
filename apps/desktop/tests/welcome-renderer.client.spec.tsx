@@ -6,7 +6,7 @@ import { Welcome } from '../src/client/WelcomePage.tsx'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveDesktopLocale } from '../src/locale.ts'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
-import type { WelcomeFolderResult, WelcomeMode, WelcomeSaveResult } from '../src/welcome-api.ts'
+import type { WelcomeFolderResult, WelcomeMode, WelcomeProfile, WelcomeSaveResult } from '../src/welcome-api.ts'
 
 const html = readFileSync(join(import.meta.dirname, '../renderer/welcome.html'), 'utf8')
 afterEach(cleanup)
@@ -54,7 +54,7 @@ function mount(language = 'zh-CN', mode: WelcomeMode = 'welcome', projectsFolder
     cancelSignIn: vi.fn(async (): Promise<AccountView> => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null })),
     copySignInLink: vi.fn(async () => undefined),
     ...resolveDesktopLocale(language),
-    saveApiKey: vi.fn<(value: string) => Promise<WelcomeSaveResult>>().mockResolvedValue({ ok: true }),
+    saveApiKey: vi.fn<(value: string, profile: WelcomeProfile) => Promise<WelcomeSaveResult>>().mockResolvedValue({ ok: true }),
     projectsFolder: vi.fn<() => Promise<string | undefined>>().mockResolvedValue(projectsFolder),
     chooseProjectsFolder: vi.fn<() => Promise<WelcomeFolderResult>>().mockResolvedValue({ status: 'cancelled' }),
     skip: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -64,6 +64,10 @@ function mount(language = 'zh-CN', mode: WelcomeMode = 'welcome', projectsFolder
   const button = (id: string) => document.querySelector<HTMLButtonElement>(id)!
   const enterKey = (value: string) => {
     fireEvent.change(input, { target: { value } })
+  }
+  const setProfile = (endpoint = 'https://gateway.test/v1') => {
+    fireEvent.change(document.querySelector('#base-url-input')!, { target: { value: endpoint } })
+    fireEvent.change(document.querySelector('#model-id')!, { target: { value: ' chat ' } })
   }
   const submit = () => fireEvent.submit(document.querySelector('form')!)
   const copy = () => {
@@ -77,7 +81,7 @@ function mount(language = 'zh-CN', mode: WelcomeMode = 'welcome', projectsFolder
       '',
     ].join('\n')
   }
-  return { document, api, input, button, enterKey, submit, copy, unmount: mounted.unmount, stopAccount }
+  return { document, api, input, button, enterKey, setProfile, submit, copy, unmount: mounted.unmount, stopAccount }
 }
 
 describe('desktop welcome presentation', () => {
@@ -96,14 +100,22 @@ describe('desktop welcome presentation', () => {
     const view = mount('zh-CN', 'setup')
     view.api.saveApiKey.mockReturnValue(Promise.resolve({ ok: true }))
     view.enterKey('sk-desktop-example')
+    view.submit()
+    expect(view.api.saveApiKey).not.toHaveBeenCalled()
+    expect(view.document.querySelector('#key-error')!.textContent).toBe(view.api.messages.welcomeModelRequired)
+    const select = view.document.querySelector<HTMLSelectElement>('#api-protocol')!
+    expect([...select.options].map(o => o.textContent)).toEqual(['OpenAI Chat Completions', 'OpenAI Responses', 'Anthropic Messages'])
+    fireEvent.change(select, { target: { value: 'anthropic-messages' } })
+    view.setProfile()
     const endpoint = view.document.querySelector<HTMLInputElement>('#base-url-input')!
+    expect(endpoint.placeholder).not.toContain('/v1')
     fireEvent.change(endpoint, { target: { value: '10.0.0.8:8000' } })
     view.submit()
     expect(view.api.saveApiKey).not.toHaveBeenCalled()
     expect(view.document.querySelector<HTMLElement>('#key-error')!.textContent).toBe(view.api.messages.welcomeBaseUrlInvalid)
     fireEvent.change(endpoint, { target: { value: ' http://10.0.0.8:8000/ ' } })
     view.submit()
-    expect(view.api.saveApiKey).toHaveBeenCalledExactlyOnceWith('sk-desktop-example', 'http://10.0.0.8:8000')
+    expect(view.api.saveApiKey).toHaveBeenCalledExactlyOnceWith('sk-desktop-example', { api: 'anthropic-messages', model: 'chat', baseURL: 'http://10.0.0.8:8000' })
   })
 
   it('hides the CAD project folder row where the Host reports no selectable folder', async () => {
@@ -135,11 +147,12 @@ describe('desktop welcome presentation', () => {
     const view = mount('zh-CN', 'setup')
     const saved = Promise.withResolvers<WelcomeSaveResult>()
     view.api.saveApiKey.mockReturnValue(saved.promise)
+    view.setProfile()
     view.enterKey('  sk-desktop-example  ')
     view.submit()
     view.submit()
     fireEvent.click(view.button('#skip-key'))
-    expect(view.api.saveApiKey).toHaveBeenCalledExactlyOnceWith('sk-desktop-example', undefined)
+    expect(view.api.saveApiKey).toHaveBeenCalledExactlyOnceWith('sk-desktop-example', { api: 'openai-completions', model: 'chat', baseURL: 'https://gateway.test/v1' })
     expect(view.api.skip).not.toHaveBeenCalled()
     expect(view.button('#save-key').disabled).toBe(true)
     expect(view.button('#save-key').textContent).toBe(view.api.messages.welcomeSetupSave)
@@ -163,6 +176,7 @@ describe('desktop welcome presentation', () => {
   it('retains an unsaved draft and allows retry after a refused save', async () => {
     const view = mount('zh-CN', 'setup')
     view.api.saveApiKey.mockResolvedValue({ ok: false })
+    view.setProfile()
     view.enterKey('sk-retry')
     view.submit()
     await vi.waitFor(() => { expect(view.button('#save-key').disabled).toBe(false) })
@@ -176,6 +190,7 @@ describe('desktop welcome presentation', () => {
   it('distinguishes a failed chat from a failed write', async () => {
     const view = mount('zh-CN', 'setup')
     view.api.saveApiKey.mockResolvedValue({ ok: false, saved: true })
+    view.setProfile()
     view.enterKey('sk-retry')
     view.submit()
     await vi.waitFor(() => { expect(view.button('#save-key').disabled).toBe(false) })

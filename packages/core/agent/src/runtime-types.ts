@@ -406,6 +406,24 @@ declare module '@deepseek-ai/cordis' {
      */
     'agent/awaiting-result'(this: Scoped<Agent>, payload: { agent: Agent; signal: AbortSignal }): true | undefined
     /**
+     * Propose one non-human continuation after output truncation. Only a
+     * continuation admitted by pre-step may clear this particular cutoff.
+     * Return 'stop' to veto fallback policies, or undefined to defer.
+     * @mode serial
+     * @param payload.agent - the Agent with a settled partial answer.
+     * @param payload.turn - current turn number.
+     * @param payload.step - truncated step number.
+     * @param payload.resumed - count of limit recoveries admitted in this turn.
+     * @param payload.signal - turn cancellation.
+     */
+    'agent/output-limit'(this: Scoped<Agent>, payload: {
+      agent: Agent
+      turn: number
+      step: number
+      resumed: number
+      signal: AbortSignal
+    }): UserMessage | 'stop' | undefined
+    /**
      * The turn is about to close: the model owes no response (no live tool
      * calls, no fresh steering). Awaited before the boundary commits — a
      * listener that objects steers (`agent.steer(...)`) and the machine

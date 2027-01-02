@@ -32,7 +32,7 @@ function messageText(blocks: readonly { type: string; text?: string }[]): string
 }
 
 describe('cad_workbench through the production headless profile', () => {
-  it('runs state, fit, select, and snapshot against a live fake workbench', async () => {
+  it('operates a viewport, silently exports a publication and models in an independent visible window', async () => {
     let events: SessionEvent[] = []
     const { stderr } = await runLoaderSmoke({
       label: 'tool-castudio headless smoke',
@@ -49,7 +49,7 @@ describe('cad_workbench through the production headless profile', () => {
       },
     })
     expect(stderr).not.toContain('UNHANDLED')
-    expect(events.filter(event => event.type === 'turn/end')).toHaveLength(4)
+    expect(events.flatMap(event => event.type === 'turn/end' ? [event.data.reason.kind] : [])).toEqual(Array(6).fill('completed'))
 
     const calls = events.filter(
       (event): event is SessionEvent<'tool/call'> => event.type === 'tool/call'
@@ -64,9 +64,9 @@ describe('cad_workbench through the production headless profile', () => {
 
     const results = events.filter(
       (event): event is SessionEvent<'tool/result'> => event.type === 'tool/result')
-    expect(results).toHaveLength(4)
+    expect(results).toHaveLength(14)
     for (const result of results) {
-      expect(result.data.message.isError).not.toBe(true)
+      expect(result.data.message.isError, messageText(result.data.message.content)).not.toBe(true)
     }
     const resultText = (callId: string): string => {
       const result = results.find(entry => String(entry.data.message.toolCallId) === callId)
@@ -88,7 +88,7 @@ describe('cad_workbench through the production headless profile', () => {
     const snapshotText = resultText(String(calls[3]!.data.callId))
     expect(snapshotText).toContain('viewport snapshot saved')
     expect(snapshotText).toContain('artifacts/viewport/viewport-20260101-000000-000.png')
-    expect(snapshotText).toContain('Read tool')
+    expect(snapshotText).toContain('read_image tool')
 
     // The persisted presentation payload lets a Host card re-narrow the result.
     const snapshotResult = results.find(
@@ -103,11 +103,44 @@ describe('cad_workbench through the production headless profile', () => {
     const contexts = events.filter(
       (event): event is SessionEvent<'user/message'> => event.type === 'user/message'
         && event.data.source.kind === 'castudio-context')
-    expect(contexts).toHaveLength(2)
+    expect(contexts).toHaveLength(3)
     const firstText = messageText(contexts[0]!.data.content)
     const secondText = messageText(contexts[1]!.data.content)
     expect(firstText).toContain('Selection: "底座" (mesh-a)')
     expect(secondText).toContain('Selection: "螺栓 01" (mesh-b)')
     expect(secondText).toContain('cad_workbench tool')
+    expect(messageText(contexts[2]!.data.content)).toMatch(/catpart_export.*\n.*catia_tools/)
+    expect(JSON.parse(resultText('visible-create'))).toEqual({ windowId: 'window-1' })
+    expect(JSON.parse(resultText('visible-pad'))).toEqual({ windowId: 'window-1', featureId: 1, depth: 10 })
+    expect(JSON.parse(resultText('visible-adjust'))).toMatchObject({ featureId: 2, diameter: 3 })
+    expect(JSON.parse(resultText('visible-shaft'))).toMatchObject({ featureId: 3, angle: 360 })
+    expect(JSON.parse(resultText('visible-view'))).toMatchObject({ view: 'isometric' })
+    expect(JSON.parse(resultText('visible-save'))).toEqual({ windowId: 'window-1', path: 'parts/Hub.CATPart' })
+    expect([resultText('catia-actions'), resultText('catia-create')].map(text => JSON.parse(text))).toMatchInlineSnapshot(`
+      [
+        {
+          "next": "按用户要求选择一项，仅传 action、method、stepPath。转述限制和警告。",
+          "operations": [
+            {
+              "action": "create",
+              "label": "History",
+              "method": "history",
+              "parameters": {},
+              "stepPath": "plate.step",
+            },
+          ],
+          "revision": "r1",
+          "warnings": [],
+        },
+        {
+          "method": "history",
+          "originalDocumentChanged": false,
+          "path": "exports/CATPart/100/plate.CATPart",
+          "requestedMethod": "history",
+          "revision": "r1",
+          "stepPath": "plate.step",
+        },
+      ]
+    `)
   }, LOADER_SMOKE_TEST_TIMEOUT_MS)
 })

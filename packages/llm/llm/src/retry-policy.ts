@@ -68,6 +68,8 @@ export interface ResolvedRetryBackoff {
 export interface ResolvedNormalRetryPolicy extends ResolvedRetryBackoff {
   readonly mode: 'normal'
   readonly maxRetries: number
+  /** Optional adapter limit on TIMEOUT retries within the shared step budget. */
+  readonly maxTimeoutRetries?: number
   readonly retryableCodes: readonly string[]
 }
 

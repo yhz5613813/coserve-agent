@@ -15,6 +15,97 @@ def judged(kind, row, target, **selection):
 
 
 class ConfirmedGeometryTests(unittest.TestCase):
+    def test_clearance_uses_trimmed_walls_and_never_the_axis_pitch(self):
+        model = plate((15, 6), (60, 10))
+        a, b = [r["face"] for r in inspect(model)["faces"] if r.get("bore_candidate")]
+        row = "两孔壁 · 最小净距 37 mm"
+        gap = judged("gap", row, 37, a=a, b=b)
+        readings = inspect(model, gap, judged("gap", "两孔壁 · 最小净距 38 mm", 38, a=a, b=b),
+                           judged("axis_distance", "两孔壁 · 最小净距 45 mm", 45, a=a, b=b),
+                           dict(gap, confirmed=False, a=b, target=0))["checks"]
+        self.assertEqual([r["status"] for r in readings], ["pass", "fail", "unknown", "unknown"], readings)
+        self.assertAlmostEqual(readings[0]["actual"], 37)
+        self.assertEqual(readings[0]["binding"], "unique")
+        model = plate((15, 6), (60, 10), (30, 6))
+        faces = inspect(model)["faces"]
+        a, _, b = sorted((r["face"] for r in faces if r.get("bore_candidate")), key=lambda i: faces[i]["origin_mm"][0])
+        located = row + "【轴过点 15,20,0】【轴过点 60,20,0】"
+        unknown, resolved, reversed_pair = inspect(model, dict(gap, a=a, b=b),
+            judged("gap", located, 37, a=a, b=b), judged("gap", located, 37, a=b, b=a))["checks"]
+        self.assertEqual((unknown["status"], resolved["status"], reversed_pair["status"]), ("unknown", "pass", "unknown"))
+        self.assertEqual(resolved["binding"], "located")
+
+    def test_uniform_size_is_independent_of_group_wording_but_not_an_instance_locator(self):
+        model = plate((15, 6), (60, 6))
+        for row in ["两个安装孔 · 直径 6 mm", "底板 · 安装孔直径 6 mm", "安装孔组 · 直径 6 mm",
+                    "2 mounting holes · diameter 6 mm", "底板安装孔 · 直径 6 mm", "Clearance hole diameter 6 mm",
+                    "间隙孔直径 6 mm", "安装孔 · 间隙孔直径 6 mm", "M5 clearance holes · diameter 6 mm"]:
+            item = inspect(model, diameter(model, row))["checks"][0]
+            self.assertEqual((item["status"], item.get("binding")), ("pass", "uniform"), row)
+        four = plate((15, 6), (30, 6), (45, 6), (60, 6))
+        row = "4 个安装孔 · 直径 6 mm"
+        self.assertEqual(inspect(four, diameter(four, row))["checks"][0]["binding"], "uniform")
+        for claim in ["四个安装孔 · 直径 6 mm", row, "4 mounting holes · diameter 6 mm", "Four mounting holes · diameter 6 mm"]:
+            self.assertEqual(inspect(model, diameter(model, claim))["checks"][0]["status"], "unknown", claim)
+        self.assertEqual(inspect(model, diameter(model, "Two mounting holes · diameter 6 mm"))["checks"][0]["binding"], "uniform")
+        self.assertEqual(inspect(model, diameter(model, "2×安装孔 · 直径 6 mm"))["checks"][0]["binding"], "uniform")
+        for row in ["定位孔 A1 · 直径 6 mm", "第 2 个安装孔 · 直径 6 mm", "左侧孔 · 直径 6 mm",
+                    "Hole B · diameter 6 mm", "底板 · 右端孔直径 6 mm", "Hole #2 · diameter 6 mm"]:
+            item = inspect(model, diameter(model, row))["checks"][0]
+            self.assertEqual(item["status"], "unknown", row)
+            self.assertNotIn("binding", item)
+        single = plate((15, 6))
+        for row in ["Clearance hole diameter 6 mm", "间隙孔直径 6 mm"]:
+            self.assertEqual(inspect(single, diameter(single, row))["checks"][0]["status"], "pass")
+
+    def test_gap_direction_belongs_to_the_measurement_and_must_match_both_planes(self):
+        model = plate((15, 6), (60, 6))
+        faces = inspect(model)["faces"]
+        a, b = sorted((f["face"] for f in faces if f["bbox_mm"]["max"][0] - f["bbox_mm"]["min"][0] < 1e-6),
+                      key=lambda i: faces[i]["bbox_mm"]["min"][0])
+        points = "【面内点 0,20,4】【面内点 80,20,4】"
+        for label in ["左右支架 · 最小净距", "上下板 · 间隙", "X 向支架 · 最小净距", "Left-to-right brackets · minimum clearance"]:
+            check = judged("gap", label + " 80 mm" + points, 80, a=a, b=b)
+            self.assertEqual(inspect(model, check)["checks"][0]["status"], "pass", label)
+        for kind in ["plane_distance", "gap", "alignment"]:
+            for axis, expected in [("X", "pass"), ("Y", "unknown")]:
+                row = "两侧壁 · 沿 " + axis + " 轴净距 80 mm" + points
+                check = judged(kind, row, 80, a=a, b=b, axis=axis.lower())
+                self.assertEqual(inspect(model, check)["checks"][0]["status"], expected, (kind, row))
+        reverse = "沿 X 轴净间距 -80 mm【面内点 80,20,4】【面内点 0,20,4】"
+        signed = judged("alignment", reverse, -80, a=b, b=a, axis="x")
+        self.assertEqual(inspect(model, signed)["checks"][0]["status"], "pass")
+        wrong = judged("alignment", reverse.replace("-80", "80"), 80, a=b, b=a, axis="x")
+        self.assertEqual(inspect(model, wrong)["checks"][0]["status"], "fail")
+        y_end = next(f["face"] for f in faces if f["bbox_mm"]["max"][1] < 1e-6)
+        mixed = "沿 X 轴净距 40 mm【面内点 0,20,4】【面内点 40,0,4】"
+        check = judged("alignment", mixed, 40, a=a, b=y_end, axis="x")
+        self.assertEqual(inspect(model, check)["checks"][0]["status"], "unknown")
+        for label in ["水平净距", "上下间隙"]:
+            check = judged("gap", label + " 80 mm" + points, 80, a=a, b=b)
+            self.assertEqual(inspect(model, check)["checks"][0]["status"], "unknown")
+
+    def test_projected_centres_need_independent_datums(self):
+        model = plate((15, 6), (60, 6))
+        faces = inspect(model)["faces"]
+        a, b = [r["face"] for r in faces if r.get("bore_candidate")]
+        ends = [r["face"] for r in faces if r["bbox_mm"]["max"][2] - r["bbox_mm"]["min"][2] < 1e-6]
+        row = "两构件中心距（Z 轴） · 以中心线为基准 8 mm"
+        check = judged("alignment", row, 8, a=ends[0], b=ends[1], axis="z")
+        plane = judged("plane_distance", "X 轴底板 · Z 轴两平面间距 8 mm", 8, a=ends[0], b=ends[1])
+        unrelated = judged("alignment", "构件中心距（X 轴） · 45 mm", 45, a=a, b=b, axis="x")
+        reading, result, cylinders = inspect(model, check, plane, unrelated)["checks"]
+        self.assertEqual(result["status"], "pass")
+        for item in (reading, cylinders):
+            self.assertEqual(item["status"], "unknown")
+            self.assertIn("centreline datums", item["reason"])
+            self.assertNotIn("reviewOnly", item)
+            self.assertNotIn("binding", item)
+        located = "构件中心距（X 轴） · 45 mm【轴过点 15,20,0】【轴过点 60,20,0】"
+        a, b = sorted((a, b), key=lambda i: faces[i]["origin_mm"][0])
+        result = inspect(model, judged("alignment", located, 45, a=a, b=b, axis="x"))["checks"][0]
+        self.assertEqual((result["status"], result["binding"]), ("pass", "located"))
+
     def test_same_annotation_in_ordinary_mode_keeps_an_actual_failure(self):
         model = plate((15, 9), (60, 6))
         row = "安装孔 · 直径 6 mm"
@@ -90,6 +181,13 @@ class ConfirmedGeometryTests(unittest.TestCase):
                         judged("alignment", "沿 X 轴孔距 · 37.1401 mm", 37.1401, a=a, b=b, axis="x"))["checks"]
         self.assertAlmostEqual(items[1]["actual"], 45 * math.cos(.6))
         self.assertEqual([r["status"] for r in items], ["pass", "unknown", "pass"], items)
+        for label in ["孔距（Y 轴）", "孔距（Y轴）", "X 轴支座 · Y 方向孔距", "X-axis mount · hole spacing along Y"]:
+            row = label + " 25.4089 mm"
+            projected = judged("alignment", row, 25.4089, a=b, b=a, axis="y")
+            shortest = judged("axis_distance", row, 25.4089, a=a, b=b)
+            result, wrong, distance = inspect(model, projected, dict(projected, axis="x"), shortest)["checks"]
+            self.assertAlmostEqual(result["actual"], 45 * math.sin(.6))
+            self.assertEqual([result["status"], wrong["status"], distance["status"]], ["pass", "unknown", "unknown"])
 
 
 if __name__ == "__main__":

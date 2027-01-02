@@ -12,10 +12,13 @@ export function validateParameters(value: unknown): ParameterDocument {
   fields(value, ['version', 'title', 'parameters', 'constraints']);
   if (value.version !== 1 || typeof value.title !== 'string' || !value.title.trim() || value.title.length > 120 || !Array.isArray(value.parameters) || !value.parameters.length || value.parameters.length > 100 || !Array.isArray(value.constraints) || value.constraints.length > 100) throw new Error(tr('参数文件版本、标题或列表无效', 'Parameter file version, title, or lists are invalid'));
   const names = new Map<string, ModelParameter>();
+  const identities = new Set<string>();
   for (const raw of value.parameters) {
     if (!object(raw)) throw new Error(tr('参数定义无效', 'Invalid parameter definition'));
     fields(raw, ['name', 'label', 'type', 'unit', 'value', 'min', 'max', 'step']);
-    if (typeof raw.name !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(raw.name) || ['constructor', 'prototype', '__proto__'].includes(raw.name) || names.has(raw.name)) throw new Error(tr('参数名称无效或重复', 'Parameter name is invalid or duplicated'));
+    const identity = typeof raw.name === 'string' ? raw.name.normalize('NFKC') : '';
+    if (typeof raw.name !== 'string' || !/^\p{XID_Start}\p{XID_Continue}{0,63}$/u.test(raw.name) || /[\u200c\u200d]/u.test(raw.name) || ['constructor', 'prototype', '__proto__'].includes(identity) || identities.has(identity)) throw new Error(tr('参数名称无效或重复', 'Parameter name is invalid or duplicated'));
+    identities.add(identity);
     if (typeof raw.label !== 'string' || !raw.label.trim() || raw.label.length > 120 || !['number', 'integer'].includes(String(raw.type)) || !['mm', 'cm', 'm', 'in', 'deg', 'unitless'].includes(String(raw.unit))) throw new Error(tr(`${raw.name}：参数类型、单位或标签无效`, `${raw.name}: invalid parameter type, unit, or label`));
     if (!finite(raw.min) || !finite(raw.max) || raw.min > raw.max || !finite(raw.value) || raw.value < raw.min || raw.value > raw.max) throw new Error(tr(`${raw.label}：取值必须在 ${raw.min} 到 ${raw.max} 之间`, `${raw.label}: value must be between ${raw.min} and ${raw.max}`));
     if (raw.type === 'integer' && !Number.isSafeInteger(raw.value)) throw new Error(tr(`${raw.label}：必须是整数`, `${raw.label}: must be an integer`));

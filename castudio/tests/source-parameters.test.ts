@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parameterRule, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 
+test('Unicode literals preserve source spelling, multiple notes, ranges and Python identity', () => {
+  const source = [
+    '# ---- params: inputs ----',
+    '板宽2 = 24.0 # first # second # ui: slider(10, 50, step=0.5, unit="mm", label="净宽")',
+    '𐐀_角 = cad.var("角", -2.5, unit="deg") # 倾角 # ui: number(min=-5,max=8)',
+    '', '# formulas', '中心 = 板宽2 / 2', '内部数 = 5',
+    'e\u0301 = 3 # note # ui: slider(1, 8, label="数量")',
+    '宽度 = 2, 4 # ui: slider(1, 4)', '假 = 2 + 3 # ui: slider(1, 9)',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(source).map(p=>[p.name,p.label,p.unit,p.min,p.max,p.step]), [
+    ['板宽2','净宽','mm',10,50,0.5], ['𐐀_角','倾角','deg',-5,8,undefined], ['é','数量',undefined,1,8,undefined],
+  ]);
+  const next = withSourceValues(source, {板宽2:26,𐐀_角:1,é:4});
+  assert.equal(next,source.replace('24.0','26.0').replace('-2.5','1.0').replace('= 3 #','= 4 #'));
+  assert.deepEqual(parameterEdits(source,next).map(p=>p.name),['板宽2','𐐀_角','é']);
+  const invalid: Record<string,number>[] = [{板宽2:51},{é:3.5},{𐐀_角:Infinity}];
+  for (const values of invalid) assert.throws(()=>withSourceValues(source,values));
+  assert.throws(()=>withSourceValues(source+'\né = 4 # ui: number(1, 5)',{é:4}),/重复/);
+});
+
 test('constraint comparisons need a unique parameter and matching units', () => {
   const p = [{ name: 'margin', label: '孔边距', value: 15, unit: 'mm' }, { name: 'd', label: '孔径', value: 10, unit: 'mm' }];
   assert.equal(parameterRule('孔边距不小于 1.5 倍孔径', p)?.satisfied, true);

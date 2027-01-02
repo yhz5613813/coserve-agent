@@ -8,6 +8,13 @@ export type StageLayout = { card: boolean; drawer: Drawer | null };
 /** Work starts on the model with the studio card open. */
 export const initialLayout: StageLayout = { card: true, drawer: null };
 
+/** An unsent composer choice takes precedence in the card without changing the saved binding. */
+export function partTargetLabel(part?: string, bound?: string, staged?: string) {
+  if (staged && staged === part && staged !== bound) return 'pending';
+  const target = staged ?? bound;
+  return target && target !== part ? 'reference' : undefined;
+}
+
 /** Overall size for the card header. The preview mesh cuts curved faces short, so a size that is no plain tenth of a millimetre is rounded and marked 约. */
 export function sizeText(size: number[]): string {
   const exact = size.every(value => Math.abs(value * 10 - Math.round(value * 10)) < 0.01);

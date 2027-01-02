@@ -45,7 +45,7 @@ const status = z.object({
   candidates:z.array(installation).optional(), lastMessage:z.string().optional(),
   canLocate:z.boolean().optional(),
   showPathsLabel:z.string().trim().min(1).optional(),
-  running:z.array(z.object({ pid:z.number(),session:z.number(),path:z.string() })).optional(),
+  running:z.array(z.object({pid:z.number(),session:z.number(),path:z.string()})).optional(),
 })
 const location = z.object({
   message:z.string(), feature:z.string().optional(), sketch:z.string().optional(),
@@ -61,11 +61,11 @@ export interface NativePluginFace {
   request(action: Action, input?: Choice): Promise<unknown>
 }
 type Props = PropsRuntime<'plugins.item'> & PropsLocale<NativeNamespace> & InjectFace<NativePluginFace>
-const manual = (path:string):Choice => ({ path,environment:'',directory:'' })
+const manual = (path:string):Choice => ({path,environment:'',directory:''})
 const identity = (item:Choice) => [item.path,item.environment,item.directory].join('|')
 const label = (item:Choice) => [item.path,item.environment,item.directory].filter(Boolean).join(' · ')
 
-function Settings({ request, executable, t }: Pick<Props, 'request' | 'executable' | 't'>) {
+function Settings({request, executable, t}: Pick<Props, 'request' | 'executable' | 't'>) {
   const [info,setInfo] = useState<Status>()
   const [canLocate,setCanLocate] = useState(false)
   const [showPathsLabel,setShowPathsLabel] = useState<string>()
@@ -91,7 +91,7 @@ function Settings({ request, executable, t }: Pick<Props, 'request' | 'executabl
       const value = await request(action, action === 'enable' || action === 'test' ? { ...draft, path } : undefined)
       if (signal?.aborted) return
       if (action==='show-paths') {
-        setNotice(z.object({ message:z.string() }).parse(value).message)
+        setNotice(z.object({message:z.string()}).parse(value).message)
         return
       }
       if (action==='locate') {
@@ -99,7 +99,7 @@ function Settings({ request, executable, t }: Pick<Props, 'request' | 'executabl
         return
       }
       if (action==='browse') {
-        const { path } = z.object({ path:z.string().nullable() }).parse(value)
+        const {path} = z.object({path:z.string().nullable()}).parse(value)
         if (path) setDraft(manual(path))
         return
       }
@@ -141,7 +141,7 @@ function Settings({ request, executable, t }: Pick<Props, 'request' | 'executabl
         {located?.message && <div>{located.message}</div>}
         {located?.feature && <div>{t('feature')} · {located.feature}</div>}
         {located?.sketch && <div>{t('sketch')} · {located.sketch}</div>}
-        {located?.parameters?.map(({ name,label,value,scope })=>{
+        {located?.parameters?.map(({name,label,value,scope})=>{
           const caption=label && label!==name ? label : undefined
           return <div key={name} className={css.parameter}>
             <span>{caption ?? name}</span><strong>{value}</strong>
@@ -160,12 +160,12 @@ function Settings({ request, executable, t }: Pick<Props, 'request' | 'executabl
       {choices.map(item=><label key={identity(item)}>
         <input type="radio" name="native-installation" disabled={pending} checked={identity(item)===identity(draft)}
           onChange={()=>{ setLocated(undefined); setDraft(selection.parse(item)) }}/>
-        <span>{[item.version,item.source,choices.length===1 && identity(item)===identity(draft) ? label({ ...item,path:'' }) : label(item)].filter(Boolean).join(' · ')}</span>
+        <span>{[item.version,item.source,choices.length===1 && identity(item)===identity(draft) ? label({...item,path:''}) : label(item)].filter(Boolean).join(' · ')}</span>
       </label>)}
     </div>}
     <div className={css.actions}>
-      <Input className={css.path ?? ''} aria-label={t('path')} placeholder={t('pathHint')} disabled={pending} value={draft.path}
-        onChange={(event)=>{ setLocated(undefined); setNotice(''); setError(''); setDraft(manual(event.target.value)) }}/>
+      <Input className={css.path!} aria-label={t('path')} placeholder={t('pathHint')} disabled={pending} value={draft.path}
+        onChange={event=>{ setLocated(undefined); setNotice(''); setError(''); setDraft(manual(event.target.value)) }}/>
       <Button variant="outline" disabled={pending} onClick={()=>void run('browse')}>{t('browse')}</Button>
       {showPathsLabel && <Tooltip portal label={showPathsLabel} side="top">
         <Button variant="outline" aria-label={showPathsLabel} disabled={pending} onClick={()=>void run('show-paths')}>

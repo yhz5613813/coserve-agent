@@ -142,7 +142,7 @@ export class TokenMeter extends Service {
    *
    * `requestHeader` replaces the latest logged envelope for pressure and node
    * pricing; the node set always describes the current session surface. Every
-   * call clones those positional nodes, so measurement is O(surface).
+   * call freezes fresh positional prices in O(surface) time.
    *
    * @param session - session to replay through its current durable tail.
    * @param requestHeader - optional effective request envelope replacing the latest logged header.
@@ -171,7 +171,7 @@ export class TokenMeter extends Service {
       // Signed heuristic deltas remain conservative only from an anchor
       // that is at least as large as the matching full heuristic price.
       baseline = usage !== null && usageTokens(usage) >= estimatedAnchorTokens
-        ? { kind: 'usage', tokens: usageTokens(usage), usage }
+        ? { kind: 'usage', tokens: usageTokens(usage), usage: structuredClone(usage) }
         : { kind: 'estimated', tokens: estimatedAnchorTokens }
       surfaceDeltaTokens = surface.surfaceTokens - anchorSurfaceTokens
     } else if (header === undefined && surface.surfaceTokens === 0) {
@@ -185,14 +185,17 @@ export class TokenMeter extends Service {
       surfaceDeltaTokens = 0
     }
 
-    return deepFreeze(structuredClone({
+    // priceSurface owns fresh scalar-only records. Only provider usage above
+    // needs detaching from replay state before freezing the snapshot.
+    for (const node of surface.nodes) Object.freeze(node)
+    return Object.freeze({
       logRevision: state.consumedEvents,
-      baseline,
+      baseline: deepFreeze(baseline),
       surfaceDeltaTokens,
       totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
       surfaceTokens: surface.surfaceTokens,
-      nodes: surface.nodes,
-    }))
+      nodes: Object.freeze(surface.nodes),
+    })
   }
 
   /** Resolve the routed model's image pricing, when the llm service and route declare one. */

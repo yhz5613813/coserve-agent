@@ -140,6 +140,11 @@ export type NativeReferenceStructure = {
   warnings:string[];
 };
 interface NativeProvider {
+  isolatedExport?:true;
+  interactiveApi?:number;
+  interactive?(owner:string,command:Record<string,unknown>):Promise<object>;
+  releaseWindows?():void;
+  inspectActive?():Promise<NativeReferenceStructure>;
   inspectReference?(input:{bytes:Buffer}):Promise<{step:Buffer;structure:NativeReferenceStructure}>;
   settings(action:string, body:unknown):Promise<object>;
   actions(input?:NativeInput):Promise<{offers:NativeAction[];warnings:string[]}>;
@@ -289,9 +294,17 @@ async function releaseReader(marker:string) {
   }
 }
 
+function fileIdentity(stat:import('node:fs').BigIntStats) {
+  return [stat.dev,stat.ino,stat.size,stat.birthtimeNs,stat.mtimeNs,stat.ctimeNs].join(':');
+}
+
 export class NativePlugins {
   private readonly providers = new Map<string,{generation:string;instance:Promise<NativeProvider>}>();
   constructor(private root:string) {}
+
+  async releaseWindows() {
+    await Promise.allSettled([...this.providers.values()].map(async ({instance})=>(await instance).releaseWindows?.()));
+  }
 
   private async installed(id:string):Promise<Installed|undefined> {
     if (!validId.test(id)) return;
@@ -313,11 +326,14 @@ export class NativePlugins {
       const entry=await safePath(this.root,prefix+'provider.ts');
       const stat=await fs.stat(entry,{bigint:true});
       if (!stat.isFile()) return;
-      const generation=[manifest.version,stat.dev,stat.ino,stat.birthtimeNs,stat.mtimeNs,stat.ctimeNs].join(':');
+      const identity=[manifest.version,fileIdentity(stat)];
       for (const file of manifest.resources) {
         if (typeof file!=='string' || !/^[\w-]+\.[\w]+$/.test(file)) return;
-        if (!(await fs.stat(await safePath(this.root,prefix+'resources/'+file))).isFile()) return;
+        const resource=await fs.stat(await safePath(this.root,prefix+'resources/'+file),{bigint:true});
+        if (!resource.isFile()) return;
+        identity.push(file,fileIdentity(resource));
       }
+      const generation=JSON.stringify(identity);
       const settings=await jsonRead<object|null>(await safePath(this.root,prefix+'client/settings.json'),null);
       if (!settings || typeof settings!=='object' || Array.isArray(settings)) return;
       const config=await safePath(this.root,prefix+'config.json',false);
@@ -346,6 +362,17 @@ export class NativePlugins {
     const ids=await this.providerIds();
     const installed=await Promise.all(ids.map(id=>this.installed(id)));
     return installed.filter((item):item is Installed=>!!item).map(({id,version,enabled,settings})=>({id,version,enabled,settings}));
+  }
+
+  /** Do not mistake a broken enabled installation or an update for an opt-out. */
+  async isDisabled(id:string) {
+    if (!validId.test(id)) throw missing();
+    const gate=await safePath(this.root,'native-plugins/.updating-'+id,false);
+    if (await fs.lstat(gate).catch(error=>{
+      if (error.code!=='ENOENT') throw error;
+    })) throw new NativePluginConflict();
+    const config=await safePath(this.root,'native-plugins/'+id+'/config.json',false);
+    return await jsonRead(config,null)===null;
   }
 
   async describe(id:string) {
@@ -380,7 +407,12 @@ export class NativePlugins {
       })) throw new NativePluginConflict();
       const item=await this.installed(id);
       if (generation!==undefined && generation!==item?.generation) throw new NativePluginConflict();
-      if (!item) { this.providers.delete(id); throw missing(); }
+      if (!item) {
+        const cached=this.providers.get(id);
+        this.providers.delete(id);
+        if (cached) (await cached.instance).releaseWindows?.();
+        throw missing();
+      }
       if (requireEnabled && !item.enabled) throw new HttpError(409,tr('请先启用导出插件。','Enable the export plugin first.'));
       return await run(item);
     } finally {
@@ -393,10 +425,16 @@ export class NativePlugins {
     return this.use(id,requireEnabled,undefined,async item=>{
       let cached=this.providers.get(id);
       if (cached?.generation!==item.generation) {
+        if (cached) (await cached.instance).releaseWindows?.();
         cached={generation:item.generation,instance:this.create(item)};
         this.providers.set(id,cached);
       }
-      return {provider:await cached.instance,format:item.format,actionFormats:item.actionFormats};
+      try {
+        return {provider:await cached.instance,format:item.format,actionFormats:item.actionFormats};
+      } catch (error) {
+        if (this.providers.get(id)===cached) this.providers.delete(id);
+        throw error;
+      }
     });
   }
 
@@ -417,15 +455,20 @@ export class NativePlugins {
     const provider:NativeProvider=await module.createProvider(host);
     const call=<T>(run:()=>Promise<T>,enabled=true)=>this.use(item.id,enabled,item.generation,run);
     return {
+      ...(provider.isolatedExport && {isolatedExport:true as const}),
+      // A legacy worker can silently ignore a non-XY sketch plane.
+      ...(provider.interactiveApi===2 && provider.interactive && {interactive:(owner,command)=>call(()=>provider.interactive!(owner,command))}),
+      ...(provider.releaseWindows && {releaseWindows:()=>provider.releaseWindows!()}),
       settings:(action,body)=>call(()=>provider.settings(action,body),action==='locate'),
       actions:input=>call(()=>provider.actions(input)),
       exportModel:(action,input,parameters)=>call(()=>provider.exportModel(action,input,parameters)),
       saveCopy:file=>call(()=>provider.saveCopy(file)),
+      ...(provider.inspectActive && {inspectActive:()=>call(()=>provider.inspectActive!())}),
       ...(provider.inspectReference && {inspectReference:input=>call(()=>provider.inspectReference!(input))}),
     };
   }
 
-  async menu(readInput:()=>Promise<NativeInput|undefined>) {
+  async menu(readInput:()=>Promise<NativeInput|undefined>, onlyProvider?:string) {
     let input:Promise<NativeInput|undefined>|undefined;
     let token:Promise<string>|undefined;
     let visibleToken:Promise<string>|undefined;
@@ -433,10 +476,12 @@ export class NativePlugins {
     const warnings:string[]=[];
     const actionFailures:{provider:string;warningIndex:number}[]=[];
     for (const item of await this.list()) {
-      if (!item.enabled) continue;
+      if (!item.enabled || (onlyProvider && item.id!==onlyProvider)) continue;
       let checkingActions=false;
       try {
         const {provider,format,actionFormats}=await this.load(item.id);
+        if (onlyProvider==='coserve-catia' && !provider.isolatedExport)
+          throw new HttpError(409,tr('请更新 CATIA Use 后使用静默导出。','Update CATIA Use for silent export.'));
         input ??= readInput();
         const selected = await input;
         checkingActions=true;

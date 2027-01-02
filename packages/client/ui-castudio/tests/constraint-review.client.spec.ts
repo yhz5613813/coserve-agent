@@ -61,6 +61,72 @@ const history = (...messages: string[]) => constraintHistory(messages.map((text,
   return { type: 'event', event }
 }) as unknown as Parameters<typeof constraintHistory>[0])
 
+it('shows only a successful bound tool proposal and keeps its region through chat and explicit approval', () => {
+  const entries: unknown[] = []
+  const add = (type: string, data: object) => entries.push({ type: 'event', event: { type, seq: entries.length, data } })
+  const read = () => constraintHistory(entries as Parameters<typeof constraintHistory>[0], 's')
+  const binding = { projectId: 'project', partId: 'a', revision: 'r1', analysisId: 'a' }
+  const send = (id: string, text: string) => {
+    add('user/message', { source: { kind: 'castudio-context' }, content: [{ type: 'text',
+      text: 'CAD review binding ' + id + ' ' + JSON.stringify({ ...binding, sessionId: 's' }) }] })
+    add('user/message', { id, source: { kind: 'user' }, content: [{ type: 'text', text },
+      ...(id === 'a' ? [{ type: 'image', attachment: { attachmentId: 'photo' } }] : [])] })
+  }
+  const rows = ['底板 · 厚度 8 mm', '【参考】支架 · 斜接底板【附图1 左上起 X5% Y10% W30% H40%】']
+  const propose = (callId: string, revision: string, isError = false) => {
+    add('tool/call', { turn: 1, step: 1, callId, name: 'cad_part', arguments: JSON.stringify({ action: 'propose_constraints',
+      constraints: [{ kind: 'numeric', subject: '底板', attribute: '厚度', value: 8, unit: 'mm' },
+        { kind: 'reference', subject: '支架', attribute: '斜接底板', imageIndex: 1, region: [5, 10, 30, 40] }] }) })
+    add('tool/result', { turn: 1, step: 1, message: { role: 'tool', source: { callId }, isError, content: [{ type: 'text',
+      text: JSON.stringify({ ...binding, revision, proposedConstraints: rows }) }] } })
+  }
+  send('a', request('a'))
+  propose('stale', 'r0')
+  expect(read().proposal).toBeUndefined()
+  propose('bad', 'r1', true)
+  add('assistant/message', { message: { content: [{ type: 'text', text: proposal }] } })
+  expect(read().proposal).toBeUndefined()
+  propose('ok', 'r1')
+  add('assistant/message', { message: { content: [{ type: 'text', text: '请核对。' }] } })
+  expect(read().proposal?.rows).toEqual(rows)
+  expect(read().confirmed).toEqual([])
+  rows.push('支架 · 模型估算高度 35 mm', '支架 · 用户要求其余尺寸允许估算', '卡扣 · 可见数量 3')
+  propose('estimated', 'r1')
+  expect(read().proposal?.rows.slice(-3)).toEqual(['【参考】支架 · 模型估算高度 35 mm', '支架 · 用户要求其余尺寸允许估算', '【参考】卡扣 · 可见数量 3'])
+  rows.splice(-3)
+  send('b', reviewedPrompt('', rows))
+  expect(read().confirmed[0]).toMatchObject({ rows, images: [{ attachmentId: 'photo' }] })
+})
+
+it('preserves the approved scope of estimates without treating guesses as measured dimensions', () => {
+  const authorization = '外壳 · 用户要求未注壁厚允许估算'
+  const reply = '### 待确认约束\n- ' + authorization + '\n- 外壳 · 估算壁厚 3 mm\n- Lip · inferred height 4 mm\n- 外壳 · 高度 30 mm'
+  const rows = proposalRows(reply)!
+  expect(rows).toEqual([authorization, '【参考】外壳 · 估算壁厚 3 mm', '【参考】Lip · inferred height 4 mm', '外壳 · 高度 30 mm'])
+  expect(history(request('a'), reply, reviewedPrompt('', rows)).confirmed[0]?.rows).toEqual(rows)
+  expect(analysisRequest).toContain('用户允许估算须列明范围')
+  expect(analysisRequest).toContain('quote 照抄用户原话')
+  expect(proposalRows('### 待确认约束\n- 外壳 · 用户允许估算，壁厚 3 mm\n- 盖板 · 初估厚度 2 mm'))
+    .toEqual(['【参考】外壳 · 用户允许估算，壁厚 3 mm', '【参考】盖板 · 初估厚度 2 mm'])
+})
+
+it('keeps a constraint checklist pending when the closing line only requests confirmation', () => {
+  const rows = [
+    '台面 · 长度 1320 mm',
+    '台面 · 宽度 860 mm',
+    '剪叉台 · 用户要求完整建模，台面与底座之间的机构尽量照附图，并包含底部油缸；其余尺寸估定',
+    '【参考】附图1、2侧视：台面与底座之间可见两层交叉剪叉臂，关节由圆轴连接',
+    '【参考】附图2侧视：油缸斜置在底部剪叉机构内，一端连底座区域，另一端连剪叉臂',
+  ]
+  const list = '### 待确认约束\n- ' + rows.join('\n- ')
+  const closing = '\n\n请确认以上约束清单；确认后我会按图中结构和估定尺寸建模。'
+  const state = history(request('a'), list + closing)
+  expect(state.proposal?.rows).toEqual(rows)
+  expect(state.confirmed).toEqual([])
+  expect(proposalRows(list + '\n请确认以上约束清单，是否还有遗漏？')).toBeUndefined()
+  expect(proposalRows(list + '\n- 高度待定' + closing)).toBeUndefined()
+})
+
 it('allows a reference alone or no new requirements without auto-confirming a proposal', () => {
   const relation = '【参考】开口朝向底座外侧'
   const state = history(request('a'), '### 待确认约束\n- ' + relation)
@@ -113,6 +179,9 @@ it('replays only confirmed edits and separates parts even if their names are ide
   expect(history(request('a'), proposal, '普通消息', confirmed).confirmed).toEqual([])
   expect(history(request('a'), proposal, other.split('</cad-part>')[0]+'</cad-part>', confirmed).confirmed).toEqual([])
   const state = history(request('a'), proposal, confirmed, request('b'), proposal)
+  expect(state.proposal).not.toHaveProperty('previousRows')
+  expect(history(request('a'), proposal, confirmed, request('a'), proposal).proposal)
+    .toMatchObject({ previousRows: ['中心孔 78 mm', '均布 8 孔'], rows: ['中心孔 80 mm', '均布 8 孔'] })
   expect(state.confirmed).toEqual([{ projectId: 'project', partId: 'a', rows: ['中心孔 78 mm', '均布 8 孔'] }])
   expect(history(request('a'), proposal, confirmed).proposal).toBeUndefined()
 })
@@ -312,12 +381,20 @@ it('preserves explicit positioning in both analysis suffixes and through confirm
   for (const suffix of [analysisRequest, newPartAnalysisRequest]) {
     expect(suffix).toMatch(/^【约束建模 · 先分析】[^\n]+等待用户明确确认。$/)
     expect(suffix).toContain('按钮 · 用户要求在主轴左侧')
-    expect(suffix).toContain('仅从图中观察到的位置和形状分行，以【参考】开头')
+    expect(suffix).toContain('仅从图中观察到的位置和形状分项登记为 reference')
     const prompt = request('a').replace(analysisRequest, suffix)
     expect(history(prompt, reply).proposal?.rows).toEqual(formal)
     expect(history(prompt, reply, reviewedPrompt('', formal)).confirmed[0]?.rows).toEqual(formal)
   }
   expect(history('普通模式', reply).proposal).toBeUndefined()
+})
+
+it('retains explicit qualitative requirements independently of shape or attachment words', () => {
+  const requirements = ['盖板 · 用户要求椭圆形', '接头 · 用户要求贴合连接', 'Cover · User requested a rectangular profile']
+  const visual = ['图2 盖板 · 用户要求椭圆形', 'Photo 1 · User requested a curved profile', '接头 · 贴合连接']
+  const marked = '【参考】盖板 · 用户要求椭圆形'
+  const reply = '### 待确认约束\n- ' + [...requirements, ...visual, marked].join('\n- ')
+  expect(proposalRows(reply)).toEqual([...requirements, ...visual.map(x => '【参考】' + x), marked])
 })
 
 it('does not turn observed positions into requirements based on a separator or imperative alone', () => {

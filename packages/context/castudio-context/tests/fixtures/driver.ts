@@ -6,9 +6,8 @@
 
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
-import { runFixtureTurn } from '@deepseek-ai/dsh-loader-smoke'
-import { bootProductionProfile } from '../../../../test-support/loader-smoke/tests/fixtures/production-profile.ts'
+import { resolve } from 'node:path'
+import { bootProductionProfile, runFixtureTurn } from '../../../../test-support/loader-smoke/tests/fixtures/production-profile.ts'
 
 const configPath = process.argv[2]
 if (configPath === undefined) throw new Error('castudio-context driver requires a config path')
@@ -77,7 +76,7 @@ process.env['COSERVE_CASTUDIO_URL'] = `http://127.0.0.1:${(server.address() as A
 const ctx = await bootProductionProfile({
   binName: 'castudio-context-e2e',
   profile: 'headless',
-  overlayPaths: [resolveConfigPath(configPath, undefined)],
+  overlayPaths: [resolve(configPath)],
 })
 try {
   await runFixtureTurn(ctx, { task: 'first' })

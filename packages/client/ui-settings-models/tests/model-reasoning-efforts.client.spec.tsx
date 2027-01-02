@@ -34,173 +34,31 @@ function renderGroup(initial: DeepSeekModelDraft, options: { disabled?: boolean;
 }
 
 const toggle = () => screen.getByRole('switch', { name: `${en.modelReasoning} 1` })
-const levels = () => screen.queryAllByRole<HTMLSelectElement>('combobox').map(select => select.value)
-const select = (row: number) => screen.getByRole<HTMLSelectElement>('combobox', { name: `${en.modelReasoningLevel} ${String(row)}` })
-const value = (level: string) => screen.getByRole<HTMLInputElement>('textbox', { name: `${level} ${en.modelReasoningValue}` })
-const remove = (level: string) => screen.getByRole<HTMLButtonElement>('button', { name: `${en.modelReasoningRemove} ${level}` })
-const add = () => screen.getByRole<HTMLButtonElement>('button', { name: en.modelReasoningAdd })
-const entriesOf = (efforts: unknown) => Object.entries(efforts as object)
+const levels = () => screen.queryAllByRole('combobox')
 
 describe('ModelReasoningEfforts', () => {
-  it.each([
-    ['absent', { id: 'chat' }],
-    ['false', { id: 'chat', reasoningEfforts: false }],
-  ])('shows a model whose field is %s as switched off without writing', (_label, model) => {
+  it('preserves existing provider mappings across an accidental off/on cycle', () => {
+    const model = { id: 'chat', reasoningEfforts: { low: 'low', high: 'high', max: 'ultra' }, contextWindow: 8192 }
     const { writes } = renderGroup(model)
-    expect(toggle().getAttribute('aria-checked')).toBe('false')
-    expect(levels()).toEqual([])
-    expect(writes).toEqual([])
-  })
-
-  it('echoes stored levels in their stored order with their API values', () => {
-    renderGroup({ id: 'gateway', reasoningEfforts: { off: null, max: 'ultra', high: 'high' } })
-    expect(toggle().getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('button', { name: en.modelReasoningHelp })).toBeTruthy()
-    expect(levels()).toEqual(['off', 'max', 'high'])
-    expect(value('off').value).toBe('')
-    expect(value('off').placeholder).toBe(en.modelReasoningOffValuePlaceholder)
-    expect(value('off').disabled).toBe(true)
-    expect(value('max').value).toBe('ultra')
-    expect(value('high').value).toBe('high')
-    // Each select offers its own level and the levels no other row uses.
-    expect([...select(3).options].map(option => option.value)).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
-    expect(screen.queryByText(en.modelReasoningValueRequired)).toBeNull()
-  })
-
-  it('turns on with off, low, medium, and high while keeping other fields', () => {
-    const { writes } = renderGroup({ id: 'chat', contextWindow: 131072, compat: { supportsDeveloperRole: false } })
-    fireEvent.click(toggle())
-    expect(writes.at(-1)).toEqual({
-      id: 'chat', contextWindow: 131072, compat: { supportsDeveloperRole: false }, reasoningEfforts: DEFAULTS,
-    })
-    expect(levels()).toEqual(['off', 'low', 'medium', 'high'])
-  })
-
-  it('keeps an explicit opt-out when switched off and starts from the defaults when switched back on', () => {
-    const { writes } = renderGroup({ id: 'chat', reasoningEfforts: { off: 'none', high: 'deep' } })
-    fireEvent.click(toggle())
-    expect(writes[0]).toEqual({ id: 'chat', reasoningEfforts: false })
-    fireEvent.click(toggle())
-    expect(writes[1]).toEqual({ id: 'chat', reasoningEfforts: DEFAULTS })
-  })
-
-  it('appends the next unused level above the highest row, then the lowest unused one', () => {
-    const { efforts } = renderGroup({ id: 'chat', reasoningEfforts: { low: 'low', max: 'max' } })
-    fireEvent.click(add())
-    expect(levels()).toEqual(['low', 'max', 'off'])
-    expect(entriesOf(efforts())).toEqual([['low', 'low'], ['max', 'max'], ['off', null]])
-    fireEvent.click(add())
-    expect(levels()).toEqual(['low', 'max', 'off', 'minimal'])
-    expect(entriesOf(efforts())).toEqual([['low', 'low'], ['max', 'max'], ['off', null], ['minimal', 'minimal']])
-  })
-
-  it('stops adding once every level has a row', () => {
-    renderGroup({ id: 'chat', reasoningEfforts: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' } })
-    fireEvent.click(add())
-    expect(levels()).toHaveLength(7)
-    expect(add().disabled).toBe(true)
-  })
-
-  it('changes a level in place, carrying a custom value only between thinking levels', () => {
-    const { efforts } = renderGroup({ id: 'chat', reasoningEfforts: { low: 'low', high: 'deep', max: 'max' } })
-    fireEvent.change(select(1), { target: { value: 'xhigh' } })
-    expect(levels()).toEqual(['xhigh', 'high', 'max'])
-    expect(entriesOf(efforts())).toEqual([['xhigh', 'xhigh'], ['high', 'deep'], ['max', 'max']])
-    fireEvent.change(select(2), { target: { value: 'medium' } })
-    expect(entriesOf(efforts())).toEqual([['xhigh', 'xhigh'], ['medium', 'deep'], ['max', 'max']])
-    fireEvent.change(select(2), { target: { value: 'off' } })
-    expect(entriesOf(efforts())).toEqual([['xhigh', 'xhigh'], ['off', null], ['max', 'max']])
-    fireEvent.change(select(2), { target: { value: 'low' } })
-    expect(entriesOf(efforts())).toEqual([['xhigh', 'xhigh'], ['low', 'low'], ['max', 'max']])
-  })
-
-  it('edits API values, storing the level name for a cleared field and showing it once the field is left', () => {
-    const { efforts } = renderGroup({ id: 'gateway', reasoningEfforts: { off: 'none', high: 'high' } })
-    expect(value('off').value).toBe('none')
-    fireEvent.change(value('high'), { target: { value: ' deep ' } })
-    expect(efforts()).toEqual({ off: 'none', high: 'deep' })
-    fireEvent.change(value('high'), { target: { value: '' } })
-    expect(value('high').value).toBe('')
-    expect(efforts()).toEqual({ off: 'none', high: 'high' })
-    fireEvent.blur(value('high'))
-    expect(value('high').value).toBe('high')
-  })
-
-  it.each([
-    ['a level besides off without a value', { off: null, high: null }, 'high'],
-    ['an empty value', { off: null, high: '' }, 'high'],
-    ['an empty off value', { off: '', high: 'high' }, 'off'],
-  ])('flags %s that the adapter refuses', (_label, stored, level) => {
-    renderGroup({ id: 'chat', reasoningEfforts: stored })
-    expect(value(level).getAttribute('aria-invalid')).toBe('true')
-    expect(screen.getByText(en.modelReasoningValueRequired)).toBeTruthy()
-  })
-
-  it('repairs a refused value with the level name once its field is left', () => {
-    const { efforts } = renderGroup({ id: 'chat', reasoningEfforts: { off: null, high: null } })
-    expect(value('high').value).toBe('')
-    fireEvent.focus(value('high'))
-    fireEvent.blur(value('high'))
-    expect(efforts()).toEqual({ off: null, high: 'high' })
-    expect(value('high').getAttribute('aria-invalid')).toBe('false')
-    expect(screen.queryByText(en.modelReasoningValueRequired)).toBeNull()
-  })
-
-  it('leaves an accepted value alone when its field is left', () => {
-    const { writes } = renderGroup({ id: 'chat', reasoningEfforts: { high: 'deep' } })
-    fireEvent.blur(value('high'))
-    expect(writes).toEqual([])
-  })
-
-  it('shows a valueless field as switched on with no levels, which the adapter refuses', () => {
-    const { writes } = renderGroup({ id: 'chat', reasoningEfforts: null })
     expect(toggle().getAttribute('aria-checked')).toBe('true')
     expect(levels()).toEqual([])
-    expect(screen.getByText(en.modelReasoningNeedsLevel)).toBeTruthy()
-    fireEvent.click(add())
-    expect(writes.at(-1)).toEqual({ id: 'chat', reasoningEfforts: { off: null } })
-  })
-
-  it('deletes a row and requires a level besides off', () => {
-    const { efforts } = renderGroup({ id: 'chat', reasoningEfforts: { off: null, high: 'high' } })
-    expect(screen.queryByText(en.modelReasoningNeedsLevel)).toBeNull()
-    fireEvent.click(remove('high'))
-    expect(levels()).toEqual(['off'])
-    expect(efforts()).toEqual({ off: null })
-    expect(screen.getByText(en.modelReasoningNeedsLevel)).toBeTruthy()
-    fireEvent.click(remove('off'))
-    expect(levels()).toEqual([])
-    expect(efforts()).toEqual({})
-  })
-
-  it('offers the levels it is given, seeding only the defaults the list names', () => {
-    const { efforts } = renderGroup({ id: 'gateway' }, { levels: ['off', 'low', 'high', 'ultra'] })
+    expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(toggle())
-    expect(entriesOf(efforts())).toEqual([['off', null], ['low', 'low'], ['high', 'high']])
-    expect([...select(3).options].map(option => option.value)).toEqual(['high', 'ultra'])
-    fireEvent.click(add())
-    expect(levels()).toEqual(['off', 'low', 'high', 'ultra'])
-    expect(add().disabled).toBe(true)
+    expect(writes.at(-1)).toEqual({ ...model, reasoningEfforts: false })
+    fireEvent.click(toggle())
+    expect(writes.at(-1)).toEqual(model)
   })
 
-  it('keeps a stored key the offered levels do not name', () => {
-    const { efforts } = renderGroup({ id: 'gateway', reasoningEfforts: { turbo: 'turbo-x', high: 'high' } })
-    expect(levels()).toEqual(['turbo', 'high'])
-    expect([...select(1).options].map(option => option.value)).toEqual(['turbo', 'off', 'minimal', 'low', 'medium', 'xhigh', 'max'])
-    fireEvent.change(value('high'), { target: { value: 'deep' } })
-    expect(entriesOf(efforts())).toEqual([['turbo', 'turbo-x'], ['high', 'deep']])
+  it('repairs invalid saved levels by toggling off and on', () => {
+    const { efforts } = renderGroup({ id: 'bad', reasoningEfforts: { off: null } })
+    fireEvent.click(toggle())
+    fireEvent.click(toggle())
+    expect(efforts()).toEqual(DEFAULTS)
   })
 
-  it('disables every control while read-only or saving', () => {
-    const { writes } = renderGroup({ id: 'chat', reasoningEfforts: { high: 'deep' } }, { disabled: true })
-    expect((toggle() as HTMLButtonElement).disabled).toBe(true)
-    expect(select(1).disabled).toBe(true)
-    expect(value('high').disabled).toBe(true)
-    expect(remove('high').disabled).toBe(true)
-    expect(add().disabled).toBe(true)
+  it('disables the switch while saving', () => {
+    const { writes } = renderGroup({ id: 'chat' }, { disabled: true })
     toggle().click()
-    remove('high').click()
-    add().click()
     expect(writes).toEqual([])
   })
 })
@@ -213,7 +71,7 @@ describe('reasoning-level validation', () => {
     [{ off: 'none' }],
   ])('refuses %j, which offers nothing beyond off', (stored) => {
     expect(validateReasoningEfforts([{ id: 'ok' }, { id: 'chat', reasoningEfforts: stored }]))
-      .toEqual({ index: 1, key: 'modelReasoningNeedsLevel' })
+      .toEqual({ index: 1, key: 'modelReasoningInvalid' })
   })
 
   it.each([
@@ -222,7 +80,7 @@ describe('reasoning-level validation', () => {
     [{ off: '', high: 'high' }],
   ])('refuses %j, which holds a value the adapter rejects', (stored) => {
     expect(validateReasoningEfforts([{ id: 'chat', reasoningEfforts: stored }]))
-      .toEqual({ index: 0, key: 'modelReasoningValueRequired' })
+      .toEqual({ index: 0, key: 'modelReasoningInvalid' })
   })
 
   it.each([[undefined], [false], [{ high: 'high' }], [{ off: null, max: 'ultra' }]])('accepts %j', (stored) => {
@@ -241,6 +99,7 @@ describe('reasoning-level validation', () => {
 describe('reasoning levels in the model list', () => {
   const operations: ModelsOperations = {
     discoverModels: () => Promise.resolve({ kind: 'found', models: [] }),
+    credentialAvailable: vi.fn(),
     storeCredential: vi.fn(),
     removeCredential: vi.fn(),
     writeSettings: vi.fn(),
@@ -262,11 +121,18 @@ describe('reasoning levels in the model list', () => {
     return { writes }
   }
 
-  it('edits a hand-declared route row', () => {
-    const { writes } = renderList([{ id: 'my-reasoner' }])
-    fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
+  it('offers thinking immediately on Add model without a manual level editor', () => {
+    const { writes } = renderList([])
+    fireEvent.click(screen.getByRole('button', { name: en.addModel }))
+    fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'my-reasoner' } })
     fireEvent.click(toggle())
     expect(writes.at(-1)).toEqual([{ id: 'my-reasoner', reasoningEfforts: DEFAULTS }])
+    expect(levels()).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
+    expect(levels()).toEqual([])
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle())
+    expect(writes.at(-1)).toEqual([{ id: 'my-reasoner', reasoningEfforts: false }])
   })
 
   it('writes only the surviving model\'s own levels after the row above it is deleted', () => {
@@ -276,8 +142,6 @@ describe('reasoning levels in the model list', () => {
     fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 2` }))
     const first = within(screen.getByRole('group', { name: `${en.modelReasoning} 1` }))
     fireEvent.click(first.getByRole('switch'))
-    fireEvent.click(first.getByRole('button', { name: `${en.modelReasoningRemove} medium` }))
-    fireEvent.change(first.getByRole('textbox', { name: `high ${en.modelReasoningValue}` }), { target: { value: 'deep' } })
     fireEvent.click(first.getByRole('switch'))
     fireEvent.click(screen.getByRole('button', { name: `${en.removeModel} 1` }))
     expect(writes.at(-1)).toEqual([{ id: 'b' }])

@@ -59,6 +59,32 @@ scaled = model.scale(shape, factor=2.0, center=(0, 0, 0))
 Query `shape.topology` before passing `edges` or `faces`. Those indices are
 zero-based and can change after any topology-changing operation.
 
+### Fixed multi-body exchange in CoServe
+
+Check availability on the installed `cadflow` runtime before using these helpers.
+For hollow stock use `cad.stdlib.rectangular_tube(model, start, end, width, height, wall, x_dir=...)`.
+The section centers and the optional `start_normal` and `end_normal` define joining planes.
+Use `cad.inspection.section(model, part, point, normal)` to measure the actual rim.
+For a flat seat and normal entry, `drilled, bolt = cad.fastener.through_bolt(model, targets, seat, axis, diameter, length, hole_diameter=..., head_style="hex")`
+drills every named, undrilled target and checks reach, breakout and seating.
+Replace the targets with `drilled` and add the separate bolt. For existing holes,
+angled entries and countersinks, construct and check the joint explicitly.
+
+On bundled runtimes with `model.compound`, group positioned shapes from a
+single Model with `group = model.compound(parts)`. This preserves individual
+solids and does not fuse contacts or solve assembly constraints. A group of
+spaced tools can also be used in one cut. Export the group directly with
+`group.export_step("assembly.step")` or add `colors=rgb_list` for one sRGB
+triple in [0, 1] per solid in traversal order. Reopen and verify solid count.
+
+For a rigid assembly, check the intended mating surfaces, clearances and
+alignment. A shared boundary is permissible. Zero distance alone cannot
+exclude penetration. On runtimes with `model.interference_pairs(parts)`,
+pass the positioned solids before grouping. Each returned pair gives the
+two zero-based indices sharing solid material. Boundary contact is allowed.
+Empty output cannot detect a gap. Check a passing member against each layer
+it traverses and confirm which surfaces support it.
+
 `model.faces(shape)` returns face handles. A planar face can be exported with
 `face.export_dxf(path, tolerance=0.01)`.
 

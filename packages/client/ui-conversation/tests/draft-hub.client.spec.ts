@@ -71,6 +71,35 @@ it('holds the draft before sending and submits only the reviewed text through th
   expect(sendSession.mock.calls[0]).toContain('reviewed')
 })
 
+it('holds one frozen submit across asynchronous review and keeps the draft when declined', async () => {
+  const { ctx, shell } = await fixture({ text: 'add a hole', references: [] })
+  const sendSession = vi.fn(async () => ({ kind: 'success' }))
+  ctx.provide('conversation', { sendSession } as never)
+  let answer!: (ok: boolean) => void
+  const review = vi.fn(() => ({ pending: new Promise<boolean>(resolve => { answer = resolve }), text: 'checked' }))
+  ctx.on('conversation/review-prompt', review)
+  shell.submit('queue', 'enter')
+  shell.submit('queue', 'enter')
+  expect(review).toHaveBeenCalledOnce()
+  expect(sendSession).not.toHaveBeenCalled()
+  answer(false)
+  await vi.waitFor(() => expect(shell.state.getSnapshot()).toMatchObject({ phase: 'plain', draft: 'add a hole' }))
+  shell.submit('queue', 'click')
+  answer(true)
+  await vi.waitFor(() => expect(sendSession).toHaveBeenCalledOnce())
+  expect(sendSession.mock.calls[0]).toContain('checked')
+})
+
+it('retains the original message if an asynchronous review fails', async () => {
+  const { ctx, shell } = await fixture({ text: 'do not clear', references: [] })
+  const sendSession = vi.fn()
+  ctx.provide('conversation', { sendSession } as never)
+  ctx.on('conversation/review-prompt', () => ({ pending: Promise.reject(new Error('Not applied')) }))
+  shell.submit('queue', 'enter')
+  await vi.waitFor(() => expect(shell.state.getSnapshot()).toMatchObject({ phase: 'plain', draft: 'do not clear' }))
+  expect(sendSession).not.toHaveBeenCalled()
+})
+
 function textReferences(shell: SessionInputShell): string[] {
   return shell.editor.getEditorState().read(() => $nodesOfType(TextRefNode).map(node => node.getTextContent()))
 }

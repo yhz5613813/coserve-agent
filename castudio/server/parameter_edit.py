@@ -1,6 +1,7 @@
-"""Check direct uses of a pinned Python literal without importing or running the part."""
+"""Check references in a pinned Python entry without importing or running it."""
 
 import ast
+from collections import Counter
 import hashlib
 import io
 import re
@@ -9,12 +10,75 @@ import tokenize
 import warnings
 
 
-def check(source, name, line):
+def parse(source):
     # The checker returns a single result over combined stdout and stderr.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
-        tree = ast.parse(source)
+        return ast.parse(source)
+
+
+def other_bindings(node):
+    """Names bound without ast.Name, or None for an opaque import."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        if isinstance(node, ast.ImportFrom) and (node.level or node.module == "__main__"):
+            return None
+        names = []
+        for alias in node.names:
+            module = (node.module if isinstance(node, ast.ImportFrom) else alias.name).split(".")[0]
+            if module not in sys.stdlib_module_names and module not in ("cadflow", "gmsh", "numpy", "OCP"):
+                return None
+            names.append(alias.asname or alias.name.split(".")[0])
+        return names
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return (node.name,)
+    if isinstance(node, ast.arg):
+        return (node.arg,)
+    if isinstance(node, ast.MatchMapping):
+        return (node.rest,)
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return node.names
+    return ()
+
+
+def unreferenced(source):
+    """Return one-based lines for plain module literals with no other occurrence.
+
+    The caller intersects these with editable declarations. Any read (including
+    a formula or alias), shadow or rebinding removes the name from consideration.
+    Calls such as cad.var may register a value even without a later Python read.
+    """
+    tree = parse(source)
+    occurrences = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if node.id in ("globals", "locals", "vars", "eval", "exec", "__import__", "__builtins__"):
+                return []
+            occurrences[node.id] += 1
+        elif isinstance(node, ast.Attribute) and node.attr in ("__dict__", "f_globals", "f_locals", "modules", "globals", "locals", "eval", "exec"):
+            return []
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+            return []
+        else:
+            names = other_bindings(node)
+            if names is None or "*" in names:
+                return []
+            occurrences.update(names)
+
+    lines = []
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+            continue
+        value = node.value
+        if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
+            value = value.operand
+        if isinstance(value, ast.Constant) and type(value.value) in (int, float) and occurrences[node.targets[0].id] == 1:
+            lines.append(node.lineno)
+    return lines
+
+
+def check(source, name, line):
+    tree = parse(source)
     declaration = next((node for node in tree.body if isinstance(node, ast.Assign) and node.lineno == line), None)
     if not declaration or len(declaration.targets) != 1:
         return "binding"
@@ -45,20 +109,10 @@ def check(source, name, line):
 
     uses = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            if isinstance(node, ast.ImportFrom) and (node.level or node.module == "__main__"):
-                return "import"
-            for alias in node.names:
-                module = (node.module if isinstance(node, ast.ImportFrom) else alias.name).split(".")[0]
-                if module not in sys.stdlib_module_names and module not in ("cadflow", "gmsh", "numpy", "OCP"):
-                    return "import"
-                if alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == name:
-                    return "binding"
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name == name:
-            return "binding"
-        if isinstance(node, ast.arg) and node.arg == name or isinstance(node, ast.MatchMapping) and node.rest == name:
-            return "binding"
-        if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+        names = other_bindings(node)
+        if names is None:
+            return "import"
+        if "*" in names or name in names:
             return "binding"
         if not isinstance(node, ast.Name) or node is target:
             continue
@@ -74,7 +128,7 @@ def check(source, name, line):
     return ",".join(map(str, sorted(uses)))
 
 
-path, digest, name, line = sys.argv[1:]
+path, digest, *args = sys.argv[1:]
 with open(path, "rb") as entry:
     raw = entry.read(2 * 1024 * 1024 + 1)
 if hashlib.sha256(raw).hexdigest() != digest:
@@ -84,4 +138,9 @@ else:
     if encoding not in ("utf-8", "utf-8-sig"):
         print("encoding")
     else:
-        print(check(raw.decode("utf-8-sig").replace("\r\n", "\n"), name, int(line)))
+        source = raw.decode("utf-8-sig").replace("\r\n", "\n")
+        if args == ["--unreferenced"]:
+            print(unreferenced(source))
+        else:
+            name, line = args
+            print(check(source, name, int(line)))

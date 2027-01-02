@@ -59,9 +59,6 @@ function classifyPiAiError(message: string): string {
   if (/\b403\b/.test(message)) return 'FORBIDDEN'
   if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
   if (/\b429\b|rate.?limit/i.test(message)) return 'RATE_LIMIT'
-  // A rejected request body (gateway or provider size cap): resending the
-  // same request cannot succeed, so it is invalid, not transient.
-  if (/\b413\b|failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
   if (rejectedToolSyntax(message)) return TOOL_CALL_FORMAT_CODE
   if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
   if (/\b5\d\d\b/.test(message)) return 'SERVER'
@@ -84,18 +81,34 @@ function classifyPiAiError(message: string): string {
   return 'PI_AI_ERROR'
 }
 
+// pi-ai also treats request_too_large and some byte-limit wording as context
+// overflow. Compressing history cannot shrink attachments in the current turn.
+function isPayloadSizeError(text: string): boolean {
+  if (/\brequest (?:body|entity) (?:is )?too large\b|failed to buffer the request body:\s*length limit exceeded/i.test(text)) return true
+  if (/\b(?:context|tokens?|prompt)\b|context_(?:length|window)_exceeded/i.test(text)) return false
+  return /\b(?:request_too_large|payload (?:is )?too large)\b/i.test(text)
+    || /\b(?:HTTP(?:\/[\d.]+)?\s+|status(?: code)?[ :=]+)413\b|^\s*413(?=\s*[{:<]|$)/i.test(text)
+}
+
 /**
  * Map a terminal pi-ai event to the harness finish reason.
  * @param message - the assistant message carried by the `done` or `error` event.
  * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
  * @param preserveEmptyStop - let the caller classify an explicit stop with no blocks.
- * @returns the mapped harness reason. Recognized error text, `stop` usage above
+ * @returns the mapped harness reason. Request body size failures map to
+ *   `INVALID_REQUEST`. Context errors, `stop` usage above
  *   `contextWindow`, and zero-output `length` usage that fills the window map
  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
  *   `EMPTY_RESPONSE` error by default, while terminal `pending` and `deferred` states map
  *   to non-retryable `PI_AI_ERROR` failures.
  */
 export function mapStopReason(message: AssistantMessage, contextWindow?: number, preserveEmptyStop = false): FinishReason {
+  if (message.stopReason === 'error' && message.errorMessage && isPayloadSizeError(message.errorMessage)) {
+    return { kind: 'error', failure: {
+      code: 'INVALID_REQUEST',
+      message: 'The request exceeds the upload size limit. Send fewer or smaller attachments, or shorten the message.',
+    } }
+  }
   const piAiOverflow = isContextOverflow(message, contextWindow)
   const harnessOverflow = message.stopReason === 'error'
     && message.errorMessage !== undefined

@@ -110,3 +110,14 @@ const rules: [RegExp, string | ((...match: string[]) => string)][] = [
 export function canonicalRow(row: string): string {
   return rules.reduce((text, [pattern, to]) => typeof to === 'string' ? text.replace(pattern, to) : text.replace(pattern, to), row);
 }
+
+/** Classify the evidence a row needs without changing its priority in the user's brief. */
+export function referenceConstraint(row: string) {
+  if (row.includes('【参考】')) return true;
+  const text = canonicalRow(row.replace(/【附图[^】]*】/g, '')).replace(/\s+/g, '');
+  // A photo index, a feature id or a count inside a description is not a dimension.
+  if (/\d(?:[.。]\d+)?(?:mm|cm|毫米|厘米|°|度|英寸|inches?\b)|[ΦØ⌀φ]\d/i.test(text)) return false;
+  if (/(?:孔|槽|齿|叶片|阵列|实例|个数|数量).*?\d+(?:个|处|条|枚|件)?[。.]?$|\d+(?:个|处|条)?(?:通孔|安装孔|孔|槽|齿|叶片)/.test(text)) return false;
+  if (/(?:厚|径|长度|宽度|高度|尺寸|孔数|数量).*不变|^(?:无孔|无槽)[。.]?$/.test(text)) return false;
+  return true;
+}

@@ -136,6 +136,9 @@ export interface InputTriggerController {
   toggleSource(source: string, hit: InputTriggerHit): void
 }
 
+// The shell owns the frozen attempt until the review accepts or declines it.
+export type PromptReview = string | { hold: true } | { pending: Promise<boolean>; text?: string } | undefined
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /** Independent composer choices shown beneath the permission presets.
@@ -149,12 +152,13 @@ declare module '@deepseek-ai/cordis' {
     } | undefined
     /**
      * Review an ordinary message before resolving chips. Return { hold: true } to keep the draft,
-     * or replacement text preserving all captured chip and quote offsets.
+     * replacement text preserving all captured chip and quote offsets, or a pending review.
+     * A declined review preserves both the input and its attachments.
      * @param binding - submitting session.
      * @param attempt - frozen draft and attachments.
      * @mode bail
      */
-    'conversation/review-prompt'(binding: SessionBinding, attempt: SubmitAttempt): string | { hold: true } | undefined
+    'conversation/review-prompt'(binding: SessionBinding, attempt: SubmitAttempt): PromptReview
     /**
      * Claim a command token for the scoped input machine.
      * @param request - command claim and span.

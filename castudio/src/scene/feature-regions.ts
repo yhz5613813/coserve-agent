@@ -3,7 +3,7 @@ import { faceInBox, type Face } from './changes';
 import { sourceParameters } from '../../shared/source-parameters';
 import { tr } from '../../shared/i18n';
 
-export type Feature = { name: string; kind: string; line: number; source: string; inputs: string[]; parameters: string[]; constraints: string[] };
+export type Feature = { name: string; kind: string; line: number; source: string; inputs: string[]; parameters: string[]; constraints: string[]; excerpt?: string };
 
 /** A numbered build sequence, then any geometry without a unique source operation. */
 export function featureTree(operations: Feature[], regions: Map<string, (Pick<Face, 'mesh' | 'face'> & Partial<Pick<Face, 'surface' | 'low' | 'high'>>)[]>) {
@@ -11,10 +11,13 @@ export function featureTree(operations: Feature[], regions: Map<string, (Pick<Fa
   for (const { name } of operations) counts.set(name, (counts.get(name) ?? 0) + 1);
   const refs = (name: string) => (regions.get(name) ?? []).map(({ mesh, face, surface, low, high }) => {
     const round = (v: number) => Number(v.toFixed(3)) + 0;
-    if (surface?.kind !== 'cylinder') return { mesh, face, label: tr('面 ', 'Face ') + face, boundsMm: low && high && [...low, ...high].map(round) };
+    const boundsMm = low && high && [...low, ...high].map(round);
+    if (surface?.kind !== 'cylinder') return { mesh, face, label: tr('面 ', 'Face ') + face, boundsMm,
+      surface: surface?.kind, normal: surface?.kind === 'plane' ? surface.normal.map(round) : undefined };
     const diameterMm = round(surface.radius * 2), centerMm = surface.center.map(round);
     const label = (surface.partial ? tr('圆弧面 R', 'Arc face R') + round(surface.radius) : (surface.inward ? tr('孔壁', 'Hole wall') : tr('外圆面', 'Outer cylinder')) + ' Ø' + diameterMm) + tr(' · 面 ', ' · Face ') + face;
-    return { mesh, face, label, radiusMm: round(surface.radius), diameterMm: surface.partial ? undefined : diameterMm, centerMm, axis: surface.axis.map(round) };
+    return { mesh, face, label, boundsMm, surface: surface.kind, inward: surface.inward, partial: !!surface.partial,
+      radiusMm: round(surface.radius), diameterMm: surface.partial ? undefined : diameterMm, centerMm, axis: surface.axis.map(round) };
   });
   const steps = operations.map((node, i) => ({
     id: node.source + ':' + node.line, order: i + 1, name: node.name, node,
@@ -33,6 +36,11 @@ export function localFeatures(rows: ReturnType<typeof featureTree>, nodes: Featu
   const groups = rows.flatMap(row => {
     const matches = row.faces.filter(f => picked.has(f.mesh + ':' + f.face));
     if (!matches.length) return [];
+    // Sample different occurrences first so a single detailed mesh cannot crowd out the others.
+    const firstByMesh = new Map<number, typeof matches[number]>();
+    for (const face of matches) if (!firstByMesh.has(face.mesh)) firstByMesh.set(face.mesh, face);
+    const sample = matches.length > 12 && firstByMesh.size > 1
+      ? [...firstByMesh.values(), ...matches.filter(f => firstByMesh.get(f.mesh) !== f)] : matches;
     const node = row.node;
     const parameters = node ? node.inputs.flatMap(input => {
       const found = params.filter(p => p.source === node.source && p.name === input);
@@ -43,13 +51,16 @@ export function localFeatures(rows: ReturnType<typeof featureTree>, nodes: Featu
     }) : [];
     return [{
       region: row.name, source: node?.source, line: node?.line, inputs: node?.inputs.slice(0, 20),
+      excerpt: revision ? node?.excerpt : undefined,
       parameters: parameters.slice(0, 16), parameterCount: parameters.length,
       selected: matches.length, total: row.faces.length,
-      faces: matches.slice(0, 12).map(({ mesh, face, radiusMm, diameterMm, centerMm, axis, boundsMm }) =>
-        ({ mesh, face, radiusMm, diameterMm, centerMm, axis, boundsMm })),
+      ...(firstByMesh.size > 1 && { meshCount: firstByMesh.size }),
+      faces: sample.slice(0, 12).map(({ mesh, face, surface, normal, inward, partial, radiusMm, diameterMm, centerMm, axis, boundsMm }) =>
+        ({ mesh, face, surface, normal, inward, partial, radiusMm, diameterMm, centerMm, axis, boundsMm })),
     }];
   });
-  return { revision, faceCount: picked.size, groupCount: groups.length, groups: groups.slice(0, 8) };
+  const truncated = groups.length > 8 || groups.some(g => g.selected > g.faces.length || g.parameterCount > g.parameters.length);
+  return { revision, faceCount: picked.size, groupCount: groups.length, ...(truncated && { truncated }), groups: groups.slice(0, 8) };
 }
 
 /** Display text for a region name: the fallback surface-kind groups of `featureRegions` keep Chinese keys and show in the UI language. */

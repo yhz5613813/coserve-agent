@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ChevronDown, Download, LoaderCircle } from 'lucide-react';
 import { Popover } from './Popover';
 import { isNativeBoundaryVerification, isNativeSamplingTolerance, type Artifact, type NativeAssemblySummary } from '../../shared/types';
@@ -8,10 +8,11 @@ import { featureTree } from '../scene/feature-regions';
 import { readFaces, type Face } from '../scene/changes';
 import type { MeshInfo } from '../scene/renderer';
 import type { ViewportHandle } from './Viewport';
-import { exportOptions, type ExportId } from './export-state';
+import { exportOptions, exportState, type ExportContext, type ExportId } from './export-state';
 import { estimateDuration, recordDuration, timingGroup } from './catpart-timing';
 import { tr } from '../../shared/i18n';
 import './ExportMenu.css';
+import { ConstraintAcceptance } from './ConstraintAcceptance';
 
 type Mode = 'download' | 'save';
 const routeKey = 'castudio.catpart.route';
@@ -41,6 +42,7 @@ function reachLimits(result:Awaited<ReturnType<typeof api.nativeExport>>, names:
 function partHint(id:string) {
   switch (id) {
     case 'history': return tr('按建模历史重建','Replay model history');
+    case 'hybrid': return tr('部分实体可改参，其余保留几何','Edit rebuilt bodies, keep the rest as geometry');
     case 'stock-prism': return tr('基体导入，后续特征可编辑','Imported base, editable later features');
     case 'ruled': return tr('可编辑截面和拉伸长度','Editable section and extrusion length');
     case 'control-net':
@@ -338,19 +340,21 @@ function CatiaProgress({startedAt, route, estimate}:{startedAt:number; route?:Ro
     <span role="timer">{tr(`已用 ${time}`,`Elapsed ${time}`)}</span>
     {estimate!==undefined && <span> · {seconds*1000>=estimate ? tr('已超过预计时间','Taking longer than estimated') : estimateLabel(estimate)}</span>}
     {route!=='builtin' && seconds>=30 && <small role="status">{tr(
-      'CATIA 可能仍在更新模型。请查看是否有对话框等待确认，无需重复导出。',
-      'CATIA may still be updating the model. Check for a dialog awaiting confirmation. No need to export again.'
+      'CATIA 正在后台处理导出。多实体模型的回读校验可能需要几分钟，无需重复导出。',
+      'CATIA is processing the export in the background. Checking multiple solids can take several minutes. No need to export again.'
     )}</small>}
   </small>;
 }
 type FieldDraft = Record<string,string>;
 type ActionDraft = {fields:FieldDraft; groups:Record<string,Array<{id:number;fields:FieldDraft}>>};
-type Props = { projectId: string; asset: Artifact | null; files: Artifact[]; url?: string; viewport: RefObject<ViewportHandle | null>; meshes: MeshInfo[] };
+type Props = { projectId: string; asset: Artifact | null; files: Artifact[]; url?: string; viewport: RefObject<ViewportHandle | null>; meshes: MeshInfo[]; context?: ExportContext };
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '');
 function frameRoute(method?:string) {
   switch (method) {
     case 'history':
       return tr('已重放建模历史，可编辑重建的特征。','Model history replayed. Edit the rebuilt features. ');
+    case 'hybrid':
+      return tr('已逐个实体转换。重建的拉伸可改深度，其他实体保留导入几何。','Edit the pad depths of rebuilt bodies. The remaining bodies keep their imported geometry. ');
     case 'solid-copy':
     case 'multi-copy':
       return tr('已导入实体，未保留原始特征历史。','Solid geometry imported without the original feature history. ');
@@ -389,7 +393,10 @@ export function ExportMenu(props: Props) {
   const { projectId, asset, files, meshes } = props;
   const visibleMeshes = meshes.filter(m => m.visible).length;
   const { step, options } = exportOptions({ asset, files, visibleMeshes });
-  const key = JSON.stringify([projectId,asset?.path,asset?.modified,step?.path,step?.modified]);
+  const { reason, published, previous } = exportState(props.context ?? {}, asset, step);
+  const key = JSON.stringify([projectId,asset?.path,asset?.modified,asset?.size,asset?.assemblyFingerprint,step?.path,step?.modified,step?.size,published,reason]);
+  const generation = useRef(0);
+  useLayoutEffect(() => () => { generation.current++; }, [key]);
   const [drafts,setDrafts] = useState<Record<string,ActionDraft>>({});
   const [actionId,setActionId] = useState('');
   const [job, setJob] = useState<Job>({key, busy:''});
@@ -401,11 +408,13 @@ export function ExportMenu(props: Props) {
   // Closing the menu keeps an export in flight. Changing the source retires it, even on A → B → A.
   function begin(busy: string, route?:Route, group?:string, extra?:'zip'|'catpart') {
     const id = Symbol();
+    const started = generation.current;
     const estimate = estimateDuration(group);
     const timedFormat = route ? 'CATPart' : extra ? busy.slice(0,busy.lastIndexOf(':')) : undefined;
     const catiaStartedAt = timedFormat ? performance.now() : undefined;
     setJob({ key, busy, id, route, catiaStartedAt, estimate, timedFormat });
     return {
+      current: () => generation.current === started,
       written: (result:{path:string; name:string}) => {
         if (catiaStartedAt===undefined || typeof result.name!=='string' || typeof result.path!=='string' ||
           !result.name.toLowerCase().endsWith('.'+(extra ?? 'catpart')) || result.path.split(/[\\/]/).pop()!==result.name) return;
@@ -417,24 +426,40 @@ export function ExportMenu(props: Props) {
       finish: () => setJob(current => current.id === id ? {...current, busy:''} : current),
     };
   }
-  return <Popover label={asset ? tr(`导出 ${asset.name}`, `Export ${asset.name}`) : tr('导出', 'Export')} icon={<Download size={14}/>} text={tr('导出', 'Export')} kind="dialog" width={288} className="tool-button export-trigger">
-    <ExportBody key={key} {...props} step={step} options={options} drafts={drafts} setDrafts={setDrafts}
-      actionId={actionId} setActionId={setActionId} job={job} begin={begin}/>
+  const revision = asset?.constraintRevision ?? step?.constraintRevision;
+  const version = published && tr(`已发布版本 · ${published.slice(0, 8)}`, `Published version · ${published.slice(0, 8)}`);
+  const content = reason ? <div key={key} className="export-body export-hold">
+    <div role="status" className="export-notice">{reason}</div>
+    {!previous && version && <small title={published}>{version}</small>}
+    {previous && <details>
+      <summary title={published}>{tr('仅导出已发布版本', 'Export published version only')} · {previous.revision.slice(0, 8)}</summary>
+      <small>{tr('此文件不含本次修改', 'This file excludes the pending changes.')}</small>
+      <a href={api.revisionFileUrl(projectId, previous.revision, previous.file.path)} download={previous.file.name}>
+        {tr('下载', 'Download')} {previous.file.name} · {previous.revision.slice(0, 8)}
+      </a>
+    </details>}
+  </div> : <ExportBody key={key} {...props} step={step} options={options} drafts={drafts} setDrafts={setDrafts}
+    version={version}
+    actionId={actionId} setActionId={setActionId} job={job} begin={begin}/>;
+  return <Popover label={asset ? tr(`导出 ${asset.name}`, `Export ${asset.name}`) : tr('导出', 'Export')} icon={<Download size={14}/>} text={tr('导出', 'Export')} kind="dialog" width={revision ? 354 : 288} className="tool-button export-trigger">
+    {revision ? <ConstraintAcceptance key={revision} project={projectId} revision={revision}>{content}</ConstraintAcceptance> : content}
   </Popover>;
 }
 
 type BodyProps = Props & ReturnType<typeof exportOptions> & {
+  version?: string;
   drafts: Record<string,ActionDraft>;
   setDrafts: (drafts: Record<string,ActionDraft>) => void;
   actionId: string;
   setActionId: (id:string) => void;
   job: Job;
   begin: (busy: string, route?:Route, group?:string, extra?:'zip'|'catpart') => {
+    current: () => boolean;
     written:(result:{path:string; name:string})=>void; setMessage: (message: Message) => void; finish: () => void;
   };
 };
 
-function ExportBody({ projectId, asset, url, viewport, meshes, step, options, drafts, setDrafts, actionId, setActionId, job, begin }: BodyProps) {
+function ExportBody({ projectId, asset, url, viewport, meshes, step, options, drafts, setDrafts, actionId, setActionId, job, begin, version }: BodyProps) {
   const { busy, message } = job;
   function exportAssemblyTree() {
     const groups = new Map<string, { mesh: number; face: number; surface: Face['surface'] | undefined }[]>();
@@ -469,11 +494,12 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
     if (submittingAction.current) return;
     submittingAction.current = true;
     const prefix = offer.provider+':'+offer.id;
-    const { setMessage, finish, written } = begin(prefix+':'+mode,isPart(offer) ? 'local' : undefined,groupKey,extraTiming(offer,pluginSource));
+    const { setMessage, finish, written, current } = begin(prefix+':'+mode,isPart(offer) ? 'local' : undefined,groupKey,extraTiming(offer,pluginSource));
     try {
       if (offer.source && (!pluginSource || !offer.token))
         throw new Error(tr('无法确认模型版本，请重新打开导出菜单。','Could not verify the model version. Reopen the export menu.'));
       const result = await api.exportNativeAction(projectId,offer.provider,offer.id,offer.source ? pluginSource : undefined,values,offer.token);
+      if (!current()) return;
       written(result);
       const links = result.parameterLinks;
       const catia = offer.provider==='coserve-catia';
@@ -624,13 +650,14 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
 
   async function run(id: ExportId | 'FCStd' | 'experimental-catpart', mode: Mode) {
     if (!asset) return;
-    const { setMessage, finish, written } = begin(`${id}:${mode}`,id==='experimental-catpart' ? 'builtin' : undefined,groupKey);
+    const { setMessage, finish, written, current } = begin(`${id}:${mode}`,id==='experimental-catpart' ? 'builtin' : undefined,groupKey);
     try {
       if (id === 'original') { download(url ?? api.fileUrl(projectId, asset.path), asset.name); setMessage({ text: tr(`已下载 ${asset.name}`, `Downloaded ${asset.name}`) }); }
       else if (id === 'FCStd' || id === 'experimental-catpart') {
         const result = id==='experimental-catpart'
           ? await api.nativeExport(projectId,step!.path,id,ready?.experimentalCatpart,skeleton)
-          : await api.nativeExport(projectId,step!.path,id);
+          : await api.nativeExport(projectId,step!.path,id,asset.path===step!.path ? [asset] : [step!,asset]);
+        if (!current()) return;
         written(result);
         const href = api.fileUrl(projectId,result.path);
         const conditional = result.conditionalReachParameters ?? [];
@@ -644,7 +671,8 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
           : issue==='unsupported' ? tr('此模型不支持参考骨架联动。','Reference skeleton links are unavailable for this model. ')
           : result.linkage === 'partial' && (!conditional.length || count) ? tr('仅部分参数联动。','Only some parameter links were retained. ')
           : result.linkage === 'none' ? tr('没有命名参数联动。','No named parameter links. ') : '';
-        const scope = poles ? tr('参数仅驱动参考控制点。曲面固定，改形需从源模型重建。','Parameters drive only reference poles. The surface is fixed. Rebuild from source to reshape it. ')
+        const scope = result.geometryOnly ? tr('已从 STEP 重建实体，未保留原始特征历史。','Solid reconstructed from STEP without original feature history. ')
+          : poles ? tr('参数仅驱动参考控制点。曲面固定，改形需从源模型重建。','Parameters drive only reference poles. The surface is fixed. Rebuild from source to reshape it. ')
           : result.catpartKind==='surface' || (id==='experimental-catpart' && !result.catpartKind && ready?.catpartKind==='surface')
           ? tr('曲面仅保留导出时的形状。','Surface geometry is fixed at export. ')
           : result.referenceSkeleton
@@ -658,7 +686,7 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
         const warning = reach ? tr('改参后请复核切削行程。','Recheck cutter reach after edits. ') : '';
         const {parameterLinks,historyFeatures,sourceParameters} = result;
         const solid = id==='experimental-catpart' && result.catpartKind==='solid';
-        const receipt = poles || issue || reach || (solid && historyFeatures?.length) ? api.fileUrl(projectId,result.path+'.json') : undefined;
+        const receipt = result.geometryOnly || poles || issue || reach || (solid && historyFeatures?.length) ? api.fileUrl(projectId,result.path+'.json') : undefined;
         const drivers = poles ?? (solid && parameterLinks && result.linkage!=='none'
           && historyFeatures?.every(row=>row.kind==='pad' || row.kind==='hole' || row.kind==='pocket')
           && (!sourceParameters || (parameterLinks.linked.length===Object.keys(sourceParameters).length
@@ -683,12 +711,10 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
         }
       } else if (id === 'step' || id === 'glb' || id === 'stl' || id === 'obj') {
         const name = `${stemOf(id === 'step' && step ? step.name : asset.name)}.${id}`;
-        const blob = id === 'step' ? await fetch(`api/projects/${projectId}/export-step?path=${encodeURIComponent(step?.path ?? asset.path)}`).then(async r => {
-          if (!r.ok) throw new Error((await r.json()).error || tr('STEP 导出失败', 'STEP export failed'));
-          return r.blob();
-        }) : await viewport.current!.exportModel(id);
+        const blob = id === 'step' ? await api.exportStep(projectId, asset, step) : await viewport.current!.exportModel(id);
+        if (!current()) return;
         if (mode === 'download') { downloadBlob(blob, name); setMessage({ text: tr(`已下载 ${name}`, `Downloaded ${name}`) }); }
-        else { const saved = await api.saveExport(projectId, id, stemOf(name), blob); setMessage({ text: tr(`已保存到项目：${saved.path}`, `Saved to project: ${saved.path}`) }); }
+        else { const saved = await api.saveExport(projectId, id, stemOf(name), blob); setMessage({ historyWarning: saved.historyWarning, text: tr(`已保存到项目：${saved.path}`, `Saved to project: ${saved.path}`) }); }
       }
     } catch (e) {
       const recovery = id==='experimental-catpart' ? tr('可改用 STEP。','Try STEP.') : '';
@@ -807,7 +833,8 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
   const hint = offer?.hint?.trim() || (offer?.provider==='coserve-catia' ? partHint(offer.id) : undefined);
   const caution = offer?.caution?.trim();
   const scope = !part ? hint : route==='local' ? selected ? hint : parts.length && !showMethods ? reselect : undefined
-    : route==='builtin' ? ready?.catpartKind==='surface'
+    : route==='builtin' ? ready?.geometryOnly ? tr('按 STEP 实体重建 · 无原始参数联动，未经 CATIA 复核','Reconstruct STEP solid · no source parameter links or CATIA verification')
+      : ready?.catpartKind==='surface'
       ? sheetCount>1 ? tr(`${sheetCount} 张独立曲面 · 静态`,`${sheetCount} separate sheets · static`)
         : tr('曲面仅保留导出时的形状','Static surface geometry')
       : ready?.catpartKind==='solid' && ready.catpartLinksWithheld
@@ -820,7 +847,7 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
   const fallbackNotice = part && preferred==='local' && route==='builtin' && plugins && !parts.length;
   const showBuiltinIssue = part && native && !builtin && route && (preferred==='builtin' || native instanceof Error);
   const showSkeleton = part && route==='builtin' && skeleton!==undefined;
-  const builtinDetail = part && route==='builtin' && ready && (ready.catpartKind!=='surface'
+  const builtinDetail = part && route==='builtin' && ready && !ready.geometryOnly && (ready.catpartKind!=='surface'
     ? tr('支持竖直圆孔','Supports vertical round holes') : !ready.catpartBundled && tr('实验性写入','Experimental writer'));
   const settings = showSkeleton || builtinDetail || showBuiltinIssue || (part && native instanceof Error) || (!showMethods && methods)
     || offer?.detail || advancedFields?.length || groups.length || ((part || offer) && warnings.length);
@@ -844,6 +871,7 @@ function ExportBody({ projectId, asset, url, viewport, meshes, step, options, dr
       if (format!=='original' && format!=='json' && form.contains(document.activeElement)) form.focus({preventScroll:true});
       submit((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='save' ? 'save' : 'download');
     }} onInvalidCapture={()=>setMore(false)}>
+      {version && <small>{version}</small>}
       <label className="export-format">{tr('格式','Format')}
         <select value={format} disabled={!!busy} onChange={event=>{
           const value = event.currentTarget.value;

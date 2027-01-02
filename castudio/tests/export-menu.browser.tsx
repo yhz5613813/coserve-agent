@@ -804,6 +804,9 @@ async function testRoutes() {
     await reply(next(),{offers,warnings:[]});
     await pick('CATPart');
   };
+  await open({...enabled,catpartConfigured:true,catpartBundled:true,catpartKind:'solid',geometryOnly:true},[]);
+  check(!submit().disabled && !box() && has('按 STEP 实体重建') && has('未经 CATIA 复核') && !has('基础实体'),
+    'STEP-only reconstruction is actionable and explicit about no driving dimensions or CATIA check');
   await open({freecad:false,catpartConfigured:false},extra);
   check(submit().disabled && has('内置写入未配置') && ['coserve-catia:skeleton','coserve-catia:other','other:convert'].every(value=>[...format().options].some(o=>o.value===value)) && !panel().innerText.includes('新建骨架'),'no route, unrelated tools only in dropdown');
   await open({freecad:false,catpartConfigured:true},[{...part,token:undefined}]);

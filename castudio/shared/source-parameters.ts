@@ -12,7 +12,14 @@ export type SourceParameter = {
 /** `min` and `max` are the range the source declares for the value. */
 export type ParameterEdit = { name: string; label: string; from?: number; to: number; unit?: string; min?: number; max?: number; step?: number };
 
-const assignment = /^(\s*([A-Za-z_]\w*)\s*=\s*(?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=\s*(?:$|#|,|\)))(.*)$/;
+// Python normalizes identifiers in its AST. Keep offsets in the original UTF-16 text.
+const target = /^\s*([_\p{XID_Start}][\p{XID_Continue}]*)\s*=(?!=)\s*/u;
+export function assignmentName(line: string) {
+  const raw = target.exec(line)?.[1];
+  if (!raw || /[\u200c\u200d]/u.test(raw)) return;
+  return raw.normalize('NFKC');
+}
+const assignment = /^((?:cad\.var\(\s*(?:"[^"]*"|'[^']*')\s*,\s*)?)(-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(.*)$/;
 const option = (text: string, key: string) => new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([-+.\\deE]+))`).exec(text)?.slice(1).find(v => v !== undefined);
 const numeric = (text: string | undefined) => text === undefined || !text.trim() || !Number.isFinite(Number(text)) ? undefined : Number(text);
 const units: Record<string, string> = { mm: 'mm', 毫米: 'mm', cm: 'cm', m: 'm', '°': '°', deg: '°', 度: '°', n: 'N', kn: 'kN', mpa: 'MPa', kg: 'kg' };
@@ -29,12 +36,12 @@ function noteLabel(note: string) {
 /** Classify physical lines in their Python context, including computed assignments used by history. */
 export function* sourceDeclarationLines(text: string) {
   const tree = pythonLanguage.parser.parse(text);
-  let offset = 0;
+  let offset = 0, separated = false, lastWasControl = false;
   for (const [line, raw] of text.split('\n').entries()) {
     const content = raw.replace(/\r$/, '');
     const start = offset;
     offset += raw.length + 1;
-    let standaloneComment = false, definition = false;
+    let standaloneComment = false, definition = false, formulaBlock = false;
     let name: string | undefined, commentAt = content.length;
     if (/^\s*#/.test(content)) {
       const node = tree.resolveInner(start + content.indexOf('#'), 1);
@@ -43,12 +50,14 @@ export function* sourceDeclarationLines(text: string) {
       const node = tree.resolveInner(start, 1);
       definition = node.name === 'At' || node.name === 'def' || node.name === 'class';
     } else {
-      const target = /^\s*([A-Za-z_]\w*)\s*=(?!=)/.exec(content);
-      if (target) {
+      const identifier = assignmentName(content);
+      if (identifier) {
         const pos = start + content.search(/\S/);
         const node = tree.resolveInner(pos, 1);
         if (node.name === 'VariableName' && node.parent?.name === 'AssignStatement' && node.parent.from === pos) {
-          name = target[1];
+          name = identifier;
+          // A separated formula block after explicit controls can contain internal constants.
+          formulaBlock = lastWasControl && separated && node.parent.lastChild?.name === 'BinaryExpression';
           if (content.includes('#')) {
             const last = tree.resolveInner(start + content.length, -1);
             if (last.name === 'Comment') commentAt = last.from - start;
@@ -56,7 +65,10 @@ export function* sourceDeclarationLines(text: string) {
         }
       }
     }
-    yield { line, content, standaloneComment, definition, name, commentAt };
+    const marker = name && commentAt < content.length ? /#\s*ui:\s*(.+)$/.exec(content.slice(commentAt)) : undefined;
+    if (content.trim() && !standaloneComment) lastWasControl = !!marker;
+    if (!standaloneComment || /^\s*# ---- /.test(content)) separated = !content.trim();
+    yield { line, content, standaloneComment, definition, formulaBlock, name, commentAt, ui: marker?.[1], noteEnd: marker ? commentAt + marker.index : content.length };
   }
 }
 
@@ -65,23 +77,24 @@ export function sourceParameters(text: string): SourceParameter[] {
   const found: SourceParameter[] = [];
   if (!/# ---- params\b|#\s*ui:/.test(text)) return found;
   let inParams = false;
-  for (const { line, content, standaloneComment, definition, name, commentAt } of sourceDeclarationLines(text)) {
+  for (const { line, content, standaloneComment, definition, formulaBlock, name, commentAt, ui, noteEnd } of sourceDeclarationLines(text)) {
     if (standaloneComment) {
       const marker = /^\s*# ---- (params|feature)\b/.exec(content);
       if (marker) inParams = marker[1] === 'params';
     }
-    if (definition) inParams = false;
-    if (!name) continue;
-    const match = assignment.exec(content.slice(0, commentAt));
+    if (definition || formulaBlock) inParams = false;
+    if (!name || (!inParams && !ui)) continue;
+    const prefix = target.exec(content)![0].length;
+    const match = assignment.exec(content.slice(prefix, commentAt));
     if (!match) continue;
-    const [, head, , literal, rest] = match, comment = content.slice(commentAt + 1).trim();
-    const ui = /^ui:\s*(.+)$/.exec(comment)?.[1];
-    if (!inParams && !ui) continue;
+    const [, head, literal, rest] = match;
+    if (head ? !/^\s*(?:,.*)?\)\s*$/.test(rest) : rest.trim()) continue;
+    const start = prefix + head.length;
     const range = ui ? /^(?:slider|number)\(\s*([-+.\deE]+)\s*,\s*([-+.\deE]+)/.exec(ui) : null;
-    const note = !ui && comment ? noteLabel(comment) : undefined;
+    const note = noteLabel(content.slice(commentAt + 1, noteEnd).split('#')[0]);
     found.push({
-      name, label: (ui && option(ui, 'label')) || note?.label || name, value: Number(literal), unit: (ui && option(ui, 'unit')) || option(rest, 'unit') || note?.unit,
-      line, start: head.length, end: head.length + literal.length,
+      name, label: (ui && option(ui, 'label')) || note.label || name, value: Number(literal), unit: (ui && option(ui, 'unit')) || option(rest, 'unit') || note.unit,
+      line, start, end: start + literal.length,
       min: numeric(range?.[1] ?? (ui && option(ui, 'min'))), max: numeric(range?.[2] ?? (ui && option(ui, 'max'))), step: numeric(ui && option(ui, 'step')),
       integer: !/[.eE]/.test(literal),
     });
@@ -92,10 +105,18 @@ export function sourceParameters(text: string): SourceParameter[] {
 /** Replaces literals in place; every other character, including line endings, stays as it was. Integers stay integers and decimals stay decimals. */
 export function withSourceValues(text: string, values: Record<string, number>): string {
   const lines = text.split('\n');
+  const seen = new Set<string>();
   for (const p of sourceParameters(text)) {
+    if (!Object.hasOwn(values, p.name)) continue;
+    if (seen.has(p.name)) throw new Error(tr('参数名称重复', 'Duplicate parameter name'));
+    seen.add(p.name);
     const next = values[p.name];
     if (next === undefined || next === p.value) continue;
     if (!Number.isFinite(next)) throw new Error(tr(`${p.label}：请输入数值`, `${p.label}: enter a number`));
+    if (p.integer && (!Number.isSafeInteger(p.value) || !Number.isSafeInteger(next)))
+      throw new Error(tr('整数参数必须是安全整数', 'Integer parameters require safe integers'));
+    if ((p.min !== undefined && next < p.min) || (p.max !== undefined && next > p.max))
+      throw new Error(tr('目标值超出参数范围', 'Target value is outside the parameter range'));
     const literal = lines[p.line].slice(p.start, p.end), written = String(next);
     lines[p.line] = lines[p.line].slice(0, p.start) + (/[.eE]/.test(literal) && Number.isInteger(next) && !written.includes('e') ? `${written}.0` : written) + lines[p.line].slice(p.end);
   }

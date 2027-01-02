@@ -477,7 +477,7 @@ export type Config = LocalConfig
 ## `@deepseek-ai/dsh-castudio-context`
 
 - `inject`: `agents` · `sessionProjections`
-- `source`: [`packages/context/castudio-context/src/index.ts:48`](../packages/context/castudio-context/src/index.ts)
+- `source`: [`packages/context/castudio-context/src/index.ts:50`](../packages/context/castudio-context/src/index.ts)
 
 ```ts config-catalog
 /** CAStudio service scheduling and response bounds. Invalid values fail plugin load. */
@@ -490,6 +490,8 @@ export interface Config {
   refreshIntervalMs?: number
   /** Maximum projects listed in one reading; the remainder is summarized as a count. */
   maxProjects?: number
+  /** Maximum CAD stop reminders per user instruction. Defaults to eight. Zero disables reminders. */
+  continuationBudget?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-castudio-context -->
@@ -2013,7 +2015,7 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 
 - `inject`: `llm`
 - `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:251`](../packages/llm/llm-pi-ai/src/config.ts)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:258`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -2064,15 +2066,12 @@ export interface PiAiProviderProfile {
    */
   compat?: PiAiCompatProfile
   /**
-   * Context capacity for a model this route lists that neither the entry nor
-   * the installed catalog sizes (default 1,000,000). A guess by construction, so
-   * a deployment whose gateway serves smaller models corrects it here.
+   * Context budget when the model, catalog and gateway omit the window (default 128,000).
    */
   defaultContextWindow?: number
   /**
-   * Output capability for a model this route lists that neither the entry nor
-   * the installed catalog sizes (default 128,000). This sizes the model; it
-   * never becomes a per-request cap on its own.
+   * Output budget when no source lists a limit (default 32,768). When this capability exceeds
+   * half the context window, automatic replies reserve at most that half.
    */
   defaultMaxTokens?: number
   /**
@@ -2096,11 +2095,15 @@ export interface PiAiProviderProfile {
   cacheRetention?: CacheRetention
   /** Streaming transport preference. */
   transport?: Transport
+  /** Time allowed for a shared gateway capacity lookup. Zero disables lookup. */
+  capacityLookupMs?: number
+  /** Lifetime of a gateway capacity reply, including missing metadata. */
+  capacityCacheMs?: number
   /** HTTP/provider SDK timeout in milliseconds. */
   timeoutMs?: number
   /** WebSocket connection timeout in milliseconds. */
   websocketConnectTimeoutMs?: number
-  /** Maximum provider idle time while one stream read is outstanding. */
+  /** Maximum provider idle time during a pending read. On custom HTTP routes, response headers and nonempty SSE chunks count as activity. */
   streamIdleTimeoutMs?: number
   /**
    * Maximum base64-encoded image payload per request. When a request's
@@ -2128,7 +2131,7 @@ export interface PiAiProviderProfile {
    * the smallest quality-ladder output is used when no quality fits.
    */
   requestImageMaxBytes?: number
-  /** Provider-owned model-request retry policy; omission uses normal mode with five retries. */
+  /** Omission allows five retries per step, including at most one TIMEOUT retry. */
   retryPolicy?: RetryPolicyConfig
 }
 
@@ -2141,10 +2144,9 @@ export interface PiAiModelProfile {
   /** Maximum combined request and response context in tokens. */
   contextWindow?: number
   /**
-   * Maximum output tokens. Configuring one also makes it this model's
-   * per-request default; a value inherited from the installed catalog, or the
-   * route's fallback, is the model's capability and never becomes a request
-   * default on its own.
+   * Maximum output tokens. The automatic reply allowance is bounded by this
+   * value and half the resolved window. When omitted, the installed catalog
+   * or the route fallback supplies the model's output capability.
    */
   maxTokens?: number
   /**
@@ -2382,11 +2384,14 @@ export interface ReplayModelConfig {
 ## `@deepseek-ai/dsh-llm-retry`
 
 - `inject`: `agents` · `sessionProjections`
-- `source`: [`packages/llm/llm-retry/src/index.ts:25`](../packages/llm/llm-retry/src/index.ts)
+- `source`: [`packages/llm/llm-retry/src/index.ts:33`](../packages/llm/llm-retry/src/index.ts)
 
 ```ts config-catalog
-/** This policy executor has no config; providers own `retryPolicy`. */
-export type Config = Readonly<Record<string, never>>
+/** Provider retryPolicy governs failures separately from partial replies. */
+export interface Config {
+  /** Automatic follow-up steps after a cutoff in one turn. Zero disables the fallback. */
+  maxOutputContinuations?: number
+}
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-retry -->
 
@@ -2896,7 +2901,7 @@ export type LaunchConfig = {
 
 - `inject`: `subprocess`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/shell/pwsh-local/src/index.ts:58`](../packages/shell/pwsh-local/src/index.ts)
+- `source`: [`packages/shell/pwsh-local/src/index.ts:60`](../packages/shell/pwsh-local/src/index.ts)
 
 ```ts config-catalog
 /** Validated plugin configuration with live command budgets. */
@@ -2931,7 +2936,7 @@ export interface Config {
 
 - `inject`: `subprocess` · `sandbox` · `sandboxPolicy`
 - `refs`: [`LocalConfig`](#deepseek-aidsh-pwsh-local)
-- `source`: [`packages/shell/pwsh-sandbox/src/index.ts:40`](../packages/shell/pwsh-sandbox/src/index.ts)
+- `source`: [`packages/shell/pwsh-sandbox/src/index.ts:39`](../packages/shell/pwsh-sandbox/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -4164,7 +4169,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-tool-castudio`
 
 - `inject`: `tools`
-- `source`: [`packages/context/tool-castudio/src/index.ts:42`](../packages/context/tool-castudio/src/index.ts)
+- `source`: [`packages/context/tool-castudio/src/index.ts:211`](../packages/context/tool-castudio/src/index.ts)
 
 ```ts config-catalog
 /** CAStudio service scheduling bounds. Invalid values fail plugin load. */
@@ -4175,6 +4180,8 @@ export interface Config {
   stateTimeoutMs?: number
   /** Per-request timeout in milliseconds for viewport commands; the service answers within 10 seconds. */
   commandTimeoutMs?: number
+  /** Extra attempts per confirmed modeling turn, 0–5. Defaults to two. */
+  repairBudget?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-castudio -->

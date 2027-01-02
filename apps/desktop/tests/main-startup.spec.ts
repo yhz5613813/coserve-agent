@@ -707,6 +707,12 @@ describe('desktop main startup', () => {
     configureTestAuthPopup(false)
     const path = join(harness.app.getPath('userData'), 'desktop', 'settings.json')
     writeFileSync(path, '{broken')
+    harness.embeddedPolicy = { origin: 'https://policy.example.com', allowedPageOrigins: ['https://downloads.example.com'] }
+    const channels: (string | null)[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async (_url, options) => {
+      channels.push(new Headers(options?.headers).get('x-client-update-channel'))
+      return Response.json({ code: 0, data: { biz_code: 0 } })
+    }))
     await readyForUpdate()
     harness.dialog.showMessageBox.mockImplementationOnce(async (options: import('../src/update-dialog.ts').UpdateDialogOptions) => {
       expect(await options.action!.run()).toBe(false)
@@ -720,6 +726,11 @@ describe('desktop main startup', () => {
     await invoke(DESKTOP_IPC.updatesOpen, 'app')
     const state = await invoke(DESKTOP_IPC.updatesChannelGet, 'app')
     expect(state).toMatchObject({ channel: 'stable', changing: false })
+    const status = await invoke(DESKTOP_IPC.updatesStatus, 'app')
+    expect(status).not.toHaveProperty('configurationError')
+    const presentations = harness.windows[0]!.webContents.send.mock.calls.filter(([name]) => name === DESKTOP_IPC.updatesPresentation)
+    expect(presentations.at(-1)?.[1]).toEqual(status)
+    expect(channels).toEqual(['nightly', 'stable'])
     expect(state).not.toHaveProperty('error')
   })
 
@@ -1638,7 +1649,7 @@ describe('desktop main startup', () => {
     expect(restartStudio).toHaveBeenCalledOnce()
   })
 
-  it.each(['before', 'during'])('keeps the window and tray when a CAD plugin starts %s quit inspection', async (timing) => {
+  it.each(['before', 'during'])('keeps the window and tray when a CAD plugin starts %s quit inspection', async timing => {
     const host = await readyWorkspace()
     const window = harness.windows[0]!
     if (timing === 'before') {

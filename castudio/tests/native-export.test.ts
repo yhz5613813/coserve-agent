@@ -93,15 +93,17 @@ test('FreeCAD exports survive edits to one hole, pad and loft section', {skip:!p
 
 test('history limits, dependencies, signed axes and unsupported V5 graphs', async () => {
   const {validateTree}=await import('../server/native-export.js');
-
+  const {catiaHistory}=await import('../../plugins/coserve-catia/provider.js');
   const box={op:'box',dims:[8,9,10],base:[0,0,0],axis:[0,0,1]};
   const hole={op:'cylinder',dims:[1,20],base:[11,2,3],axis:[-2,0,0]};
   const cut={op:'cut',inputs:[0,1]};
   const parse=(...nodes:unknown[])=>validateTree({version:1,nodes});
   for(const bad of [parse(box,hole),parse(box,{...cut,inputs:[0,1]}),parse({...box,dims:[1,2,-3]}),
     parse({...hole,axis:[0,0,0]}),parse({...hole,base:[NaN,0,0]}),parse({op:'script'})]) assert.equal(bad,undefined);
-  assert.ok(parse(box,hole,cut));
-
+  const spec=catiaHistory(parse(box,hole,cut)!);
+  assert.deepEqual(spec?.features[1],{kind:'round',normal:0,cx:2,cy:3,offset:-9,LENGTH:2,WIDTH:2,THICKNESS:20,label:''});
+  assert.equal(catiaHistory(parse(box,hole,cut,{op:'union',inputs:[2,0]})!),undefined);
+  assert.equal(catiaHistory(parse({...hole,axis:[1,1,0]})!),undefined);
 });
 
 test('surface descriptions contain only bounded profile data', async () => {

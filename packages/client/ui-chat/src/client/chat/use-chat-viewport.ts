@@ -654,6 +654,11 @@ export class ChatViewport {
    * @returns a visible semantic anchor, or null when no anchor can be resolved.
    */
   capturePosition(): ChatScrollPosition | null {
+    return this.captureAnchor()?.position ?? null
+  }
+
+  /** Keep the hit row with its offsets so paging can retain it without searching the transcript again. */
+  private captureAnchor(): Pick<PagingPosition, 'row' | 'position'> | null {
     const elements = this.elements
     if (elements === null) return null
     const { list, scroller, composer } = elements
@@ -691,9 +696,12 @@ export class ChatViewport {
     }
     const key = anchor?.dataset.chatAnchorKey
     return anchor === null || key === undefined ? null : {
-      anchorKey: key,
-      anchorTop: anchor.getBoundingClientRect().top - viewport.top,
-      scrollTop: scroller.scrollTop,
+      row: anchor,
+      position: {
+        anchorKey: key,
+        anchorTop: anchor.getBoundingClientRect().top - viewport.top,
+        scrollTop: scroller.scrollTop,
+      },
     }
   }
 
@@ -782,8 +790,13 @@ export class ChatViewport {
    * Retain one old row and its inner/outer offsets for paging and later content growth.
    * @param position - an explicit landing to retain; omitted callers capture the current reading position.
    */
-  beginPreserving(position: ChatScrollPosition | null = this.capturePosition()): void {
+  beginPreserving(position?: ChatScrollPosition | null): void {
     this.stopPreserving()
+    if (position === undefined) {
+      const anchor = this.captureAnchor()
+      if (anchor !== null) this.retain(anchor.row, anchor.position)
+      return
+    }
     if (position === null) return
     const row = this.anchor(position.anchorKey)
     if (row === null) return

@@ -86,8 +86,8 @@ async function collect(api: Api, events: WireEvent[]) {
 }
 
 describe('completed tool-call arguments through the public runtime', () => {
-  it.each(['Qwen4-35B-A3B-test', 'Muse-Glimmer-1.5-30B-oQ4e'])(
-    'rejects the whole invalid argument batch before replay on %s', async (model) => {
+  it.each(['Qwen4-35B-A3B-CoServe-SFT', 'Muse-Glimmer-1.5-30B-oQ4e'])(
+    'rejects the whole invalid argument batch before replay on %s', async model => {
       const server = await mockServer([{ events: completionsEvents('{"value":"incomplete') }])
       const ctx = new Context()
       onTestFinished(() => ctx.fiber.dispose())
@@ -100,7 +100,7 @@ describe('completed tool-call arguments through the public runtime', () => {
     },
   )
 
-  it.each([400, 500])('recognizes the OpenAI-compatible HTTP %i parser envelope', async (status) => {
+  it.each([400, 500])('recognizes the OpenAI-compatible HTTP %i parser envelope', async status => {
     const message = 'Malformed Qwen4 tool call: a parameter has no value'
     const server = await mockServer([{ status, body: JSON.stringify({ error: { message, type: 'malformed_tool_call' } }) }])
     const ctx = new Context()
@@ -113,7 +113,7 @@ describe('completed tool-call arguments through the public runtime', () => {
   })
 
   it.each(['Malformed Qwen4 tool call: text outside a parameter', 'parse Glimmer call to shell: malformed ATEM parameter'])(
-    'routes an SSE parser failure to the recovery policy for %s', async (message) => {
+    'routes an SSE parser failure to the recovery policy for %s', async message => {
       const { assembler } = await collect('openai-completions', [JSON.stringify({ error: { message } }), '[DONE]'])
       expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
     },

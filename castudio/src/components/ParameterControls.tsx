@@ -1,16 +1,104 @@
-import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
+import type { ParameterEdits } from '../parameter-review';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { LoaderCircle, RotateCcw } from 'lucide-react';
 import { withParameterValues, type ParameterState } from '../../shared/parameters';
 import { sourceParameters, withSourceValues, type ParameterEdit } from '../../shared/source-parameters';
 import { parameterLabel } from './parameter-label';
-import { api } from '../api';
+import type { BuildRun, Part, Project } from '../../shared/types';
+import { api, request, RequestRejected } from '../api';
 import { editValue } from './ChangePill';
 import { useMorph } from '../scene/morph';
 import { tr } from '../../shared/i18n';
 
 type Control = { name: string; label: string; value: number; min?: number; max?: number; step?: number; unit?: string; integer?: boolean };
-/** A parameter change to build: a candidate source, or parameter-file values written before the build. */
-export type Rebuild = { source: string; text: string; candidate?: string; parameters?: { hash: string; values: Record<string, number> }; hash: string | null };
+/** A parameter change to build: a candidate source, or parameter-file values committed on publication. */
+// A committed version clears the editor even if refresh failed. A waiting
+// chat may proceed only when the publication is confirmed as the current one.
+export type RebuildResult = boolean | 'published-unconfirmed';
+export type Rebuild = { baseRevision: string | null; source: string; text: string; candidate?: string; parameters?: { hash: string; values: Record<string, number> }; hash: string | null };
+
+export function checkedRebuildScope(project: Pick<Project, 'id' | 'partId'>, row: Part | undefined, baseRevision: string | null) {
+  if (!row || row.id !== project.id || row.partId !== project.partId || (row.currentRevision ?? null) !== baseRevision)
+    throw new Error(tr('零件或修订已变化，请重新载入参数', 'The part or revision has changed. Reload the parameters'));
+  return { partId: project.partId, baseRevision };
+}
+
+export function startParameterBuild(id: string, scope: ReturnType<typeof checkedRebuildScope> & { parameterDraft?: { client: string; windowId: string } }, change: Rebuild) {
+  return api.startBuild(id, change.source, change.text, change.hash, scope, change.candidate, change.parameters?.values);
+}
+
+export class BuildStatusUnknown extends Error {
+  constructor(cause: unknown, readonly runId?: string) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+function validRun(run: BuildRun) {
+  return !!run?.id && ['preparing', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.state);
+}
+
+// Only GET can be retried. A lost POST response may mean the server is already committing.
+async function readBuildStatus(id: string, runId: string, requirePublication = false) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const run = await request<BuildRun>(`api/projects/${id}/builds/${runId}`, { signal: AbortSignal.timeout(10000) });
+      if (validRun(run) && run.id === runId && (!requirePublication || run.publishedRevision)) return run;
+      throw new Error(tr('未确认发布记录', 'Publication not confirmed'));
+    } catch (error) {
+      if (attempt === 2) throw new BuildStatusUnknown(error, runId);
+      await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+}
+
+export async function waitForBuild(id: string, start: () => Promise<BuildRun>) {
+  let run: BuildRun;
+  try { run = await start(); }
+  catch (error) {
+    if (error instanceof RequestRejected) throw error;
+    // No run ID: the newest build might belong to a different client.
+    throw new BuildStatusUnknown(error);
+  }
+  if (!validRun(run)) throw new BuildStatusUnknown(tr('未收到构建回执', 'Missing build receipt'));
+  while (run.state === 'preparing' || run.state === 'running') {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    run = await readBuildStatus(id, run.id);
+  }
+  if (run.state !== 'succeeded' && !run.publishedRevision)
+    throw new Error(run.error || tr('脚本没有执行完成', 'The script did not finish'));
+  return run;
+}
+
+// A failed read cannot undo a committed version.
+export async function publishAndRefresh(id: string, run: Pick<BuildRun, 'id' | 'publishedRevision'>, scope: Parameters<typeof api.publishBuild>[2], refresh: (path: string) => Promise<void>, warn: (error: unknown) => void) {
+  let path: string;
+  try {
+    const receipt = await api.publishBuild(id, run.id, scope);
+    if (!receipt?.path) throw new Error(tr('未收到发布回执', 'Missing publish receipt'));
+    path = receipt.path;
+  } catch (error) {
+    if (run.publishedRevision) { warn(error); return; }
+    if (error instanceof RequestRejected) throw error;
+    try {
+      const published = await readBuildStatus(id, run.id, true);
+      path = published.published ?? `builds/${run.id}`;
+    } catch {
+      throw new BuildStatusUnknown(error, run.id);
+    }
+  }
+  try { await refresh(path); } catch (error) { warn(error); }
+}
+
+export function ManualAdjustments({ edits }: { edits: ParameterEdit[] }) {
+  const labels = edits.map(parameterLabel);
+  return <div className="pi-note">
+    <strong>{tr('手动调参', 'Manual adjustments')}</strong>
+    {edits.map((e, i) => <div key={e.name}>
+      {labels[i]}{labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i]) && ` · ${e.name}`} {e.from !== undefined && `${e.from} → `}{e.to} {e.unit === 'unitless' ? '' : e.unit}
+    </div>)}
+  </div>;
+}
 
 const controlsOf = (text: string, state: ParameterState | null): Control[] => state?.document
   ? state.document.parameters.map(p => ({ ...p, step: p.step ?? (p.type === 'integer' ? 1 : undefined), unit: p.unit === 'unitless' ? undefined : p.unit }))
@@ -34,53 +122,74 @@ const invalid = (p: Control, typed: string) => {
 /**
  * Parameters of the part's current source as sliders. Changes stay local until 重建, so one rebuild makes one version.
  * `edits` are the values a running build is applying: their controls come first, mark the target and move there together with the model.
+ * A draft belongs to its original script and revision, even when a new model links identical source text.
  * `locked` keeps the controls read-only.
  */
-export function ParameterControls({ projectId, source, version, locked, edits, rebuild, onEdit, onCount }: {
-  projectId: string; source: string; version: string; locked: boolean; edits: ParameterEdit[];
-  rebuild: (request: Rebuild) => Promise<boolean>; onEdit: (state: { dirty: boolean; working: boolean }) => void; onCount: (count: number) => void;
+export function ParameterControls({ projectId, source, version, baseRevision = null, locked, edits, rebuild, onEdit, onCount }: {
+  projectId: string; source: string; version: string; baseRevision?: string | null; locked: boolean; edits: ParameterEdit[];
+  rebuild: (request: Rebuild) => Promise<RebuildResult>; onEdit: (state: ParameterEdits) => void; onCount: (count: number) => void;
 }) {
   const morph = useMorph();
   const [text, setText] = useState<string>(), [state, setState] = useState<ParameterState | null>(null);
-  const [base, setBase] = useState<{ text: string; hash?: string | null }>();
+  const [reload, setReload] = useState(0), [loaded, setLoaded] = useState<string>();
+  const readKey = JSON.stringify([projectId, source, baseRevision, version, reload]);
+  const [base, setBase] = useState<{ source: string; revision: string | null; text: string; hash?: string | null }>();
   const [draft, setDraft] = useState<Record<string, string>>({}), [error, setError] = useState(''), [working, setWorking] = useState(false);
   useEffect(() => {
     let live = true; setError('');
     if (!source) return;
     void Promise.all([api.source(projectId, source), /\.py$/i.test(source) ? api.parameters(projectId, source) : null])
-      .then(([next, parameters]) => { if (live) { setText(next); setState(parameters); } }, e => { if (live) setError((e as Error).message); });
+      .then(([next, parameters]) => { if (live) { setText(next); setState(parameters); setLoaded(readKey); } }, e => { if (live) setError((e as Error).message); });
     return () => { live = false; };
-  }, [projectId, source, version]);
+  }, [readKey]);
   // New dimensions arrive with the build event, before the first source file exists.
   const saved = text === undefined ? [] : controlsOf(text, state);
   const pending = edits.filter(e => !saved.some(p => p.name === e.name));
   const controls: Control[] = [...saved, ...pending.map(e => ({ ...e, value: e.to }))];
-  const stale = base && (base.text !== text || base.hash !== state?.hash) && Object.keys(draft).length > 0;
-  const disabled = stale || locked || working || !source || edits.length > 0;
-  const changed = controls.filter(p => draft[p.name] !== undefined && (!draft[p.name].trim() || Number(draft[p.name]) !== p.value)), dirty = changed.length > 0;
-  useEffect(() => { onEdit({ dirty, working }); return () => onEdit({ dirty: false, working: false }); }, [dirty, working, onEdit]);
+  const stale = base && (base.source !== source || base.revision !== baseRevision || base.text !== text || base.hash !== state?.hash) && Object.keys(draft).length > 0;
+  const disabled = loaded !== readKey || stale || locked || working || !source || edits.length > 0;
+  const changed = controls.filter(p => draft[p.name] !== undefined && (!draft[p.name].trim() || Number(draft[p.name]) !== p.value)), dirty = !!stale || changed.length > 0;
+  useLayoutEffect(() => () => onEdit({ dirty: false, working: false }), [onEdit]);
 
   const count = text === undefined ? undefined : saved.length;
   useEffect(() => { if (count !== undefined) onCount(count); }, [count, onCount]);
 
   const wrong = Object.fromEntries(changed.map(p => [p.name, invalid(p, draft[p.name])]));
   let problem = '', request: Rebuild | undefined;
-  if (dirty && !changed.some(p => wrong[p.name])) try {
+  if (dirty && !disabled && !changed.some(p => wrong[p.name])) try {
     const values = Object.fromEntries(controls.map(p => [p.name, draft[p.name] === undefined ? p.value : Number(draft[p.name])]));
-    if (state?.document && state.hash) { withParameterValues(state.document, values); request = { source, text: text!, parameters: { hash: state.hash, values }, hash: state.hash }; }
-    else request = { source, text: text!, candidate: withSourceValues(text!, values), hash: state?.hash ?? null };
+    if (state?.document && state.hash) { withParameterValues(state.document, values); request = { baseRevision, source, text: text!, parameters: { hash: state.hash, values }, hash: state.hash }; }
+    else request = { baseRevision, source, text: text!, candidate: withSourceValues(text!, values), hash: state?.hash ?? null };
   } catch (e) { problem = (e as Error).message; }
   const apply = async () => {
-    if (!request || disabled) return;
+    if (!request || disabled) return false;
     setWorking(true);
-    try { if (await rebuild(request)) setDraft({}); } finally { setWorking(false); }
+    let applied = false;
+    try {
+      const result = await rebuild(request);
+      applied = result !== false;
+      return result === true;
+    } finally {
+      // Publish the new draft guard before a pending chat can resume.
+      flushSync(() => { if (applied) setDraft({}); setReload(n => n + 1); setWorking(false); });
+    }
   };
-  if (stale && !working && !edits.length) return <div className="pc">
-    <p role="alert">{tr('参数版本已变化', 'The parameter version has changed')}</p>
-    <button onClick={() => setDraft({})}>{tr('载入最新值', 'Load latest values')}</button>
+  useLayoutEffect(() => {
+    onEdit({ dirty, working, review: request && !disabled ? {
+      snapshot: draft, apply,
+      details: changed.map(p => parameterLabel(p) + '  ' + p.value + ' → ' + draft[p.name] + (p.unit ? ' ' + p.unit : '')).join('\n'),
+    } : undefined });
+  });
+  if (error && !dirty && !edits.length) return <div className="pc"><p className="pi-note" role="alert">{error}</p>
+    <button onClick={() => setReload(n => n + 1)}>{tr('重试', 'Retry')}</button></div>;
+  if ((stale || (error && dirty)) && !working && !edits.length) return <div className="pc">
+    <p role="alert">{error || tr('参数版本已变化', 'The parameter version has changed')}</p>
+    {base && base.source !== source && <p>{base.source}</p>}
+    {error && <button onClick={() => setReload(n => n + 1)}>{tr('重试', 'Retry')}</button>}
+    {Object.entries(draft).map(([name, value]) => <div key={name}>{name} = {value}</div>)}
+    <button onClick={() => setDraft({})}>{error || !source ? tr('放弃修改', 'Discard changes') : tr('载入最新值', 'Load latest values')}</button>
   </div>;
-  if (error && !edits.length) return <p className="pi-note" role="alert">{error}</p>;
-  if (text === undefined && !edits.length) return <p>{tr('正在读取参数…', 'Reading parameters…')}</p>;
+  if (loaded !== readKey && !edits.length && !working) return <p>{tr('正在读取参数…', 'Reading parameters…')}</p>;
   if (!controls.length) return <p>{tr('暂无可调参数', 'No adjustable parameters')}</p>;
   const moving = (p: Control) => edits.some(e => e.name === p.name);
   const rows = [...controls.filter(moving), ...controls.filter(p => !moving(p))].map(p => ({ p, label: parameterLabel(p) }));
@@ -95,7 +204,7 @@ export function ParameterControls({ projectId, source, version, locked, edits, r
       const at = (value: number) => range ? `${Math.max(0, Math.min(1, (value - range.min) / (range.max - range.min))) * 100}%` : '0%';
       const set = (value: string) => {
         if (disabled || text === undefined) return;
-        setBase({ text, hash: state?.hash });
+        setBase({ source, revision: baseRevision, text, hash: state?.hash });
         setDraft(old => {
           const next = { ...old };
           if (value.trim() && Number(value) === p.value) delete next[p.name];

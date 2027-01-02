@@ -33,6 +33,11 @@ export type ModelDiscoveryOutcome =
 /** The Host operations the Models page and its cards invoke. */
 export interface ModelsOperations {
   /**
+   * @param ref - prospective key reference for a new connection.
+   * @returns whether it is writable and unused, without reading any key material.
+   */
+  credentialAvailable(ref: string): Promise<boolean>
+  /**
    * Store one credential literal under its reference.
    * @param ref - credential reference name.
    * @param value - the literal to store.
@@ -75,6 +80,12 @@ export interface ModelsOperations {
  */
 export function createModelsOperations(ctx: ClientContext): ModelsOperations {
   return {
+    credentialAvailable: async ref => {
+      const response = await ctx.remote.credentials.describe([ref])
+      const info = response.ok ? response.value[ref] : undefined
+      if (!info) throw new Error('Credential metadata unavailable')
+      return info.configured === false && info.writable === true
+    },
     storeCredential: async (ref, value) => {
       const response = await ctx.remote.credentials.set(ref, value)
       return response.ok ? undefined : response.error.message

@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { runProcess } from './process.js';
 import type { FileChange, Revision, RevisionComparison, RevisionFileDiff, RevisionKind } from '../shared/types.js';
 import { foreignTopLevel, HttpError, jsonRead, jsonWrite, safePath, Store } from './storage.js';
+import { parameterPath } from './parameters.js';
 import { checkStep, type RelationPin } from './relations.js';
 import { declarations, parameterFile, publicationDiff, publishedDesign, workspaceDiff } from './design-diff.js';
 import { DESIGN_INLINE_BYTES } from './design-storage.js';
@@ -15,6 +16,10 @@ import { tr } from '../shared/i18n.js';
 type Entry = { path: string; hash: string; size: number };
 type Snapshot = Revision & { entries: Entry[] };
 type Publication = {
+  manualEdits?: import('../shared/source-parameters').ParameterEdit[];
+  protectedParameters?: string[];
+  protectedSidecar?: string[];
+  reviewRows?: string[];
   id: string; requestId: string; primarySource: string; sources: string[]; formats: string[];
   createdAt: string; restoredFrom?: string; archive: string;
   inspection?: { run: string; sha256: string; count: number };
@@ -33,7 +38,7 @@ export function originalPublication(release: Publication, releases: Publication[
 }
 
 type SliderBackup = { key: string; previous: string | null };
-type Journal = { backup: string; paths?: string[]; requestId?: string; sliders?: SliderBackup };
+type Journal = { backup: string; paths?: string[]; writes?: [string, string | null][]; requestId?: string; sliders?: SliderBackup };
 async function sliderPath(key: string) {
   if (!/^[a-f0-9]{20}$/.test(key)) throw new HttpError(409, tr('笔记本参数路径无效', 'Invalid notebook parameter path'));
   return safePath(homedir(), `.castudio/sca/${key}/params.json`, false);
@@ -52,12 +57,15 @@ async function replaceSliders(file: string, bytes: Buffer | null) {
 }
 const ignored = new Set(['node_modules', '__pycache__', 'venv']);
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+async function diskHash(file: string) {
+  return fs.readFile(file).then(digest, error => { if (error.code === 'ENOENT') return null; throw error; });
+}
 const fingerprint = (entries: Entry[]) => digest(JSON.stringify(entries));
 const metadata = ({ entries, ...revision }: Snapshot): Revision => revision;
 
 // Revision data lives outside the Agent workspace. Blobs are immutable and deduplicated.
 export class History {
-  constructor(readonly store: Store, private readonly checkDrafts?: (id: string) => Promise<void>) {}
+  constructor(readonly store: Store, private readonly checkDrafts?: (id: string, submittingSlider?: string) => Promise<void>) {}
   private root(id: string) { return path.join(this.store.projectRoot(id), 'history'); }
   private blob(id: string, hash: string) {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new HttpError(400, '无效历史摘要');
@@ -250,10 +258,33 @@ export class History {
     }
     for (const entry of current) if (!targets.has(entry.path)) await fs.unlink(await safePath(root, entry.path));
   }
+  /** Undo only bytes installed by this publication. A later external save belongs to the editor. */
+  private async rollbackWrites(id: string, backup: Snapshot, writes: NonNullable<Journal['writes']>) {
+    const entries = new Map(backup.entries.map(entry => [entry.path, entry]));
+    for (const [name, installed] of writes) {
+      const entry = entries.get(name);
+      if ((entry?.hash ?? null) === installed) continue;
+      const file = await safePath(this.store.workspace(id), name, false);
+      if (await diskHash(file) !== installed) continue;
+      if (!entry) {
+        await fs.rm(file, {force: true});
+        continue;
+      }
+      const bytes = await this.bytes(id, entry);
+      await fs.mkdir(path.dirname(file), {recursive: true});
+      const tmp = path.join(path.dirname(file), '.studio-restore-' + randomUUID() + '.tmp');
+      try {
+        await fs.writeFile(tmp, bytes);
+        if (await diskHash(file) === installed) await fs.rename(tmp, file);
+      } finally { await fs.rm(tmp, {force: true}); }
+    }
+  }
   async recover(id: string) {
     const journal = path.join(this.root(id), 'pending.json');
     const pending = await jsonRead<Journal | null>(journal, null);
-    if (!pending) return;
+    if (pending) await this.finishJournal(id, journal, pending);
+  }
+  private async finishJournal(id: string, journal: string, pending: Journal) {
     if (!pending.requestId || !(await this.publications(id)).some(p => p.requestId === pending.requestId)) {
       if (pending.sliders) {
         const { key, previous } = pending.sliders;
@@ -261,7 +292,9 @@ export class History {
         if (await sliderBytes(file) !== previous)
           await replaceSliders(file, previous === null ? null : Buffer.from(previous, 'base64'));
       }
-      await this.apply(id, await this.read(id, pending.backup), pending.paths);
+      const backup = await this.read(id, pending.backup);
+      if (pending.writes) await this.rollbackWrites(id, backup, pending.writes);
+      else await this.apply(id, backup, pending.paths);
     }
     await fs.unlink(journal);
   }
@@ -271,27 +304,38 @@ export class History {
     return this.store.publicationIndex<Publication>(id);
   }
   /** Source annotations in the frozen revision, never inferred from imported STEP topology. */
-  async features(id: string, revision: string) {
+  async features(id: string, revision: string, includeExcerpts = false) {
     const publication = (await this.publications(id)).find(p => p.id === revision);
     if (!publication) throw new HttpError(404, tr('发布修订不存在', 'Published revision not found'));
-    type Node = { source: string; line: number; kind: string; name: string; inputs: string[]; parameters: string[]; constraints: string[] };
+    type Node = { source: string; line: number; kind: string; name: string; inputs: string[]; parameters: string[]; constraints: string[]; excerpt?: string };
     const nodes: Node[] = [];
     for (const source of publication.sources.filter(name => name.endsWith('.py'))) {
       const text = (await this.file(id, revision, source)).toString('utf8');
       const declared = new Set<string>();
-      let current: Node | undefined;
+      let current: Node | undefined, inline: Node | undefined;
       let previous = '';
-      for (const { line:index, content:line, standaloneComment, definition, name } of sourceDeclarationLines(text)) {
+      for (const { line:index, content:line, standaloneComment, definition, formulaBlock, name, ui } of sourceDeclarationLines(text)) {
         const prior = previous;
         previous = line;
         const marker = standaloneComment && line.match(/^\s*# ---- (params|feature)(?:: (.+?))? ----\s*$/);
+        // An inline UI declaration does not need a params heading. Keep it separate
+        // so following unannotated implementation constants do not become controls.
+        if (!current && name && ui) {
+          if (!inline) {
+            inline = {source,line:index+1,kind:'params',name:tr('设计参数','Design parameters'),inputs:[],parameters:[],constraints:[]};
+            nodes.push(inline);
+          }
+          inline.parameters.push(line.trim());
+          declared.add(name);
+        }
         if (marker) {
+          inline = undefined;
           if (marker[1] === 'feature' && !marker[2]) { current = undefined; continue; }
           const args = prior.match(/^def _\(([^)]*)\):/)?.[1];
           current = { source, line: index + 1, kind: marker[1], name: marker[2] ?? tr('设计参数', 'Design parameters'),
-            inputs: args ? args.split(',').map(s => s.trim()) : [], parameters: [], constraints: [] };
+            inputs: args ? args.split(',').map(s => s.trim().normalize('NFKC')) : [], parameters: [], constraints: [] };
           nodes.push(current);
-        } else if (definition) current = undefined;
+        } else if (definition || (formulaBlock && current?.kind === 'params')) current = undefined;
         else if (current) {
           const constraint = standaloneComment && line.match(/^\s*# constraint: (.+)/);
           if (constraint) current.constraints.push(constraint[1]);
@@ -301,9 +345,14 @@ export class History {
           }
           // Plain scripts can use module-level parameters without notebook cell arguments.
           if (current.kind === 'feature') {
+            // Read only the frozen operation and never the live editor buffer.
+            if (includeExcerpts && index < current.line + 12 && !standaloneComment && line.trim()) {
+              current.excerpt = (current.excerpt ? current.excerpt + '\n' + line : line).slice(0, 768);
+            }
             const code = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/g, '');
             // Skip attribute names and single '=' labels or targets. The edit checker verifies rebinding via the AST.
-            for (const token of code.match(/\b(?<!\.\s*)[A-Za-z_]\w*\b(?!\s*=(?!=))/g) ?? []) {
+            for (const raw of code.match(/(?<!\p{XID_Continue})(?<!\.\s*)[_\p{XID_Start}]\p{XID_Continue}*(?!\p{XID_Continue}|\s*=(?!=))/gu) ?? []) {
+              const token = raw.normalize('NFKC');
               if (declared.has(token) && !current.inputs.includes(token)) current.inputs.push(token);
             }
           }
@@ -369,8 +418,11 @@ export class History {
   }
   async publish(id: string, spec: Omit<Publication, 'id' | 'createdAt' | 'formats'>, outputs: Map<string, Buffer>,
     base: string | null, edits = new Map<string, Buffer>(), check?: () => Promise<void>, confirmation?: string, pin?: RelationPin,
-    archiveHashes?: ReadonlyMap<string,string>) {
+    archiveHashes?: ReadonlyMap<string,string>, submittingSlider?: string) {
     const list = await this.publications(id), previous = list[0];
+    if (spec.reviewRows !== undefined && (!Array.isArray(spec.reviewRows) || !spec.reviewRows.length ||
+        spec.reviewRows.length > 512 || spec.reviewRows.some(row => typeof row !== 'string' || !row.trim() || row.length > 4096)))
+      throw new HttpError(400, tr('确认清单无效', 'Invalid confirmed checklist'));
     const duplicate = list.find(p => p.requestId === spec.requestId);
     if (duplicate) {
       if (duplicate.archive !== spec.archive) throw new HttpError(409, '请求编号已用于其他发布');
@@ -381,34 +433,44 @@ export class History {
     const measurements = await checkStep(this.store, id, outputs, pin);
     const changes = new Map<string, Buffer | null>([...outputs, ...edits]);
     for (const old of previous?.formats ?? []) if (!outputs.has(old)) changes.set(old, null);
+    // Restoring an entry that predates its parameter file must also restore its absence.
+    if (spec.restoredFrom && spec.archive.startsWith('builds/') && previous?.primarySource === spec.primarySource) {
+      const sidecar = parameterPath(spec.primarySource);
+      if (previous.sources.includes(sidecar) && !spec.sources.includes(sidecar) &&
+          !(await this.revisionFiles(id, spec.restoredFrom)).hash(sidecar)) changes.set(sidecar, null);
+    }
     const backup = await this.snapshot(id, '切换修订前', 'before-restore');
     const before = await this.read(id, backup.id);
     await this.checkOutputs(id, formats, confirmation, before.entries);
     await check?.();
-    await this.checkDrafts?.(id);
-    // The editor can save while the asynchronous baseline checks are running.
-    for (const name of changes.keys()) {
-      const file = await safePath(this.store.workspace(id), name, false);
-      const actual = await fs.readFile(file).then(digest, error => { if (error.code === 'ENOENT') return undefined; throw error; });
-      if (actual !== before.entries.find(e => e.path === name)?.hash) throw new HttpError(409, '确认期间磁盘文件已变化，请重新检查 ' + name);
-    }
+    await this.checkDrafts?.(id, submittingSlider);
+    const originals = new Map(before.entries.map(entry => [entry.path, entry.hash]));
+    const writes = new Map([...changes].map(([name, bytes]) => [name, bytes && digest(bytes)]));
     const journal = path.join(this.root(id), 'pending.json');
-    const pending: Journal = { backup: backup.id, paths: [...changes.keys()], requestId: spec.requestId };
+    const pending: Journal = { backup: backup.id, paths: [...changes.keys()], writes: [...writes], requestId: spec.requestId };
     await jsonWrite(journal, pending);
+    // Restart recovery has only the intended hashes. Live rollback knows exactly which replacements succeeded.
+    const installed: NonNullable<Journal['writes']> = [];
     try {
       for (const [name, bytes] of changes) {
         const file = await safePath(this.store.workspace(id), name, false);
-        if (!bytes) { await fs.rm(file, { force: true }); continue; }
-        await fs.mkdir(path.dirname(file), { recursive: true });
         const tmp = path.join(path.dirname(file), '.studio-publish-' + randomUUID());
-        await fs.writeFile(tmp, bytes);
-        try { await fs.rename(tmp, file); } finally { await fs.rm(tmp, { force: true }); }
+        try {
+          if (bytes) {
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            await fs.writeFile(tmp, bytes);
+          }
+          if (await diskHash(file) !== (originals.get(name) ?? null))
+            throw new HttpError(409, tr('发布期间磁盘文件已变化，请重新检查 ', 'A file changed during publication. Review it again: ') + name);
+          if (bytes) await fs.rename(tmp, file);
+          else await fs.rm(file, { force: true });
+          installed.push([name, writes.get(name)!]);
+        } finally { if (bytes) await fs.rm(tmp, { force: true }); }
       }
-      const revision = await this.snapshot(id, '发布 · ' + spec.primarySource);
+      const revision = await this.snapshot(id, (spec.manualEdits?.length ? '手动调参 · ' : '发布 · ') + spec.primarySource);
       const saved = await this.read(id, revision.id);
       for (const name of [...spec.sources, ...changes.keys()]) {
-        const bytes = changes.get(name);
-        const expected = bytes === undefined ? before.entries.find(e => e.path === name)?.hash : bytes && digest(bytes);
+        const expected = writes.has(name) ? writes.get(name) : originals.get(name);
         if (saved.entries.find(e => e.path === name)?.hash !== (expected ?? undefined)) throw new HttpError(409, '发布中途文件变化 ' + name);
       }
       if (archiveHashes) for (const [name, expected] of archiveHashes) {
@@ -420,7 +482,7 @@ export class History {
         await this.restoreSliders(id, spec.primarySource, edits.get('parametric/published.json')!, journal, pending, before);
       await jsonWrite(path.join(this.root(id), 'publications.json'), [publication, ...list]);
       return publication;
-    } finally { await this.recover(id); }
+    } finally { await this.finishJournal(id, journal, { ...pending, writes: installed }); }
   }
   /** Restore only owned sources and outputs. Independent files and newer archives stay in place. */
   async restorePublication(id: string, revision: string, base: string, requestId: string, confirmation?: string) {
@@ -453,7 +515,7 @@ export class History {
           ? bytes : Buffer.from(JSON.stringify({ ...recorded, template, entry })));
       }
     }
-    return this.publish(id, { requestId, restoredFrom: revision, archive: target.archive, primarySource: target.primarySource, sources: target.sources }, outputs, base, edits, async () => {
+    return this.publish(id, { requestId, restoredFrom: revision, reviewRows: target.reviewRows, protectedParameters: target.protectedParameters, protectedSidecar: target.protectedSidecar, archive: target.archive, primarySource: target.primarySource, sources: target.sources }, outputs, base, edits, async () => {
       const { changes } = await this.compare(id, current.id);
       if (changes.some(c => current.sources.includes(c.path) || edits.has(c.path))) throw new HttpError(409, tr('存在未发布源码，请先保存并发布', 'There is unpublished source; save and publish it first'));
     }, confirmation);

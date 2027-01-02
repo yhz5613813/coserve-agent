@@ -74,6 +74,12 @@ export type GeometryObservations = {
   | {source: 'GraphSession'; sameOperandCount: number; equalMetricCount?: never; solidCountChangeCount?: never}
 );
 export type BuildRun = {
+  /** Published slider changes, and source names protected across subsequent builds. */
+  manualEdits?: import('./source-parameters').ParameterEdit[];
+  protectedParameters?: string[];
+  protectedSidecar?: string[];
+  /** Original sidecar digest for an unpublished manual adjustment staged beside the candidate. */
+  baseParameterHash?: string;
   geometryObservations?: GeometryObservations;
   /** Multiple STEP files have independent main bodies. Only listed files have observations. */
   geometryByStep?: {
@@ -84,7 +90,8 @@ export type BuildRun = {
   featurePreview?: string[]; featureRegions?: [string, number, number, number, number, number, number][]; baseRevision?: string | null; candidateHash?: string; /** Declared parameters the candidate changes, for live progress. */ edits?: import('./source-parameters').ParameterEdit[]; id: string; source: string; sourceHash: string; parameters?: import('./parameters').BuildParameters; executable: string; engine?: 'cadflow' | 'gmsh'; createdAt: string; finishedAt?: string; state: 'preparing' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; log: string; truncated: boolean; exitCode?: number | null; error?: string; revision?: string; artifacts: { path: string; size: number; hash: string }[]; published?: string; publishedRevision?: string };
 export type ArtifactCategory = 'cad' | 'source' | 'import' | 'simulation' | 'report' | 'system' | 'other';
 /** `detail` distinguishes same-named files: parent folder with run ids shortened to 8 characters, `导入 <id>` for imports, '' at the workspace root. */
-export type Artifact = { path: string; name: string; size: number; modified: number; kind: 'model' | 'source' | 'image' | 'file'; category: ArtifactCategory; detail: string };
+/** assemblyFingerprint tracks the assembly document and its live preview and STEP inputs independently of the edit etag. */
+export type Artifact = { constraintRevision?: string; assemblyFingerprint?: string; path: string; name: string; size: number; modified: number; kind: 'model' | 'source' | 'image' | 'file'; category: ArtifactCategory; detail: string };
 export type ReviewAnchor = { file: string; sourceHash: string; profile: string; meshKey: string; name: string; kind: 'component' | 'step-face' | 'triangle'; faceIndex?: number; triangleIndex?: number; nodeId?: string; definitionId?: string; bounds: number[]; units?: 'mm' };
 export type ReviewNote = { id: string; anchor: ReviewAnchor; text: string; intent: 'inspect' | 'dimension' | 'hole' | 'fillet' | 'assembly'; status: 'open' | 'resolved'; priority: 'normal' | 'important'; createdAt: string; updatedAt: string };
 export type ReviewDocument = { schemaVersion: 1; notes: ReviewNote[]; etag: string };

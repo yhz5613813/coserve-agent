@@ -1,0 +1,83 @@
+Language="VBSCRIPT"
+' Headless QA only. The control imports the STEP without using the offline
+' writer. The offline test starts with its own independently generated CATPart.
+Dim root, phase, fs
+
+Sub WriteLog(message)
+    Set logFile = fs.OpenTextFile(root & "\" & phase & ".txt", 8, True)
+    logFile.WriteLine message
+    logFile.Close
+End Sub
+
+Sub Require(ok, message)
+    If Not ok Then Err.Raise 513, "StepSolidValidation", message
+End Sub
+
+Sub CheckPart(key)
+    input = root & "\" & key
+    If phase = "control" Then
+        target = input & ".stp"
+    ElseIf phase = "write" Then
+        target = input & ".CATPart"
+    Else
+        target = input & "_saved.CATPart"
+    End If
+    saved = input & "_saved.CATPart"
+    exported = input & "_out.stp"
+    Require fs.FileExists(target), "Missing input"
+    If phase = "reopen" Then
+        Require Not fs.FileExists(exported), "Output exists"
+    Else
+        Require Not fs.FileExists(saved), "Saved file exists"
+    End If
+    WriteLog "OPEN " & key
+    Set doc = CATIA.Documents.Open(target)
+    WriteLog "OPENED " & TypeName(doc) & " docs=" & CATIA.Documents.Count
+    Require CATIA.Documents.Count = 1, "Unexpected document count"
+    ' STEP Open can return an untyped proxy. The empty session owns exactly one new document.
+    Set doc = CATIA.Documents.Item(1)
+    WriteLog "DOCUMENT " & doc.Name
+    Require LCase(Right(doc.Name, 8)) = ".catpart", "Not a part document"
+    Set part = doc.Part
+    WriteLog "UPDATING"
+    part.Update
+    Set body = part.MainBody
+    Set features = body.Shapes
+    WriteLog "FEATURES " & features.Count
+    Require features.Count > 0, "No solid result"
+    Require part.IsUpToDate(body), "Outdated result"
+    WriteLog "UPDATED " & key & " " & body.Name & " " & features.Count
+    If phase = "reopen" Then
+        doc.ExportData exported, "stp"
+        Require fs.FileExists(exported), "Export failed"
+    Else
+        doc.SaveAs saved
+        Require fs.FileExists(saved), "Save failed"
+    End If
+    doc.Close
+    Require CATIA.Documents.Count = 0, "Unexpected open document"
+    WriteLog "PASS " & key
+End Sub
+
+Sub RunTests()
+    Require CATIA.Documents.Count = 0, "Occupied session"
+    Require StrComp(CATIA.FullName, CATIA.SystemService.Environ("CS_OFFLINE_EXE"), 1) = 0, "Unexpected CATIA installation"
+    CATIA.DisplayFileAlerts = False
+    For Each key In Split(CATIA.SystemService.Environ("CS_OFFLINE_CASES"), ",")
+        CheckPart CStr(key)
+    Next
+    WriteLog "DONE"
+End Sub
+
+Sub CATMain()
+    root = CATIA.SystemService.Environ("CS_OFFLINE_DIR")
+    phase = CATIA.SystemService.Environ("CS_OFFLINE_PHASE")
+    If root = "" Or (phase <> "control" And phase <> "write" And phase <> "reopen") Then Exit Sub
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    On Error Resume Next
+    RunTests
+    If Err.Number <> 0 Then
+        detail = CStr(Err.Number) & " " & Err.Description
+        WriteLog "ERROR " & detail
+    End If
+End Sub

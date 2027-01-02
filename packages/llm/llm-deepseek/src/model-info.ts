@@ -1,5 +1,5 @@
 /** Protocol-independent model capabilities and reasoning choices. */
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { conversationOutputDefault, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { LlmModelBadge, LlmModelInfo, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type { DeepSeekCatalogModel, DeepSeekConnectionOptions } from './types.ts'
 
@@ -76,7 +76,7 @@ export function modelInfo(
       ? { provider, id: model, name: model, inputModalities: ['text' as const] }
       : catalogModelInfo(provider, configured),
     context: { contextWindow },
-    defaultMaxTokens: configured?.maxTokens ?? connection.maxTokens,
+    defaultMaxTokens: conversationOutputDefault(contextWindow, configured?.maxTokens ?? connection.maxTokens),
     ...configured?.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: configured.systemPromptUpdate },
     ...configured?.toolUpdate === undefined ? {} : { toolUpdate: configured.toolUpdate },
     ...connection.defaults.thinking === 'disabled'

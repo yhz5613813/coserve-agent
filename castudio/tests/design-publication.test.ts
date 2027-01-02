@@ -142,6 +142,29 @@ test('control analysis requires exact witnessed inputs and an independent matchi
   assert.equal(await verifiedCapture(receipt,model,payload,current,design,declared),undefined);
 });
 
+test('native assembly keeps occurrence names, explicit materials and finishes through publication', {skip:!python}, async t=>{
+  const {id, history, request, finish} = await studio(t);
+  const candidate = `import cadflow as cad
+with cad.Model() as m:
+    base = m.box(28, 18, 5)
+    cap = m.translate(m.box(24, 16, 3), 2, 1, 7)
+    stack = m.group({"base": base, "cap": cap}, materials={"base":"Alloy A"}, finishes={"cap":"Paint B"})
+    assert abs(m.measure_along(base, cap, [0, 0, 1])["signed_gap"] - 2) < 1e-5
+    stack.export_step("group.step", colors={"cap": (.9, .5, .1), "base": (.3, .4, .5)})
+`;
+  const run = await request('/builds',{source:'group.py',expectedSource:null,engine:'cadflow',candidate});
+  await finish('/builds/'+run.id);
+  await request('/builds/'+run.id+'/publish',{primaryModel:'group.step'});
+  const [release] = await history.publications(id);
+  const file = release.archive+'/studio-build-manifest.json';
+  const manifest = JSON.parse((await history.file(id,release.id,file)).toString());
+  const group = manifest.design_record?.nodes.at(-1);
+  assert.equal(group?.op, 'compound');
+  assert.deepEqual(group.params, { component_names: ['base','cap'],
+    component_materials:{base:'Alloy A'}, component_finishes:{cap:'Paint B'} });
+  assert.equal(group.inputs.length, 2);
+});
+
 test('real script capture follows the chosen nested export through Studio and ignores a copied STEP', {skip:!python}, async t=>{
   const {id,workspace,history,request,finish,inspect} = await studio(t);
   const run = await request('/builds',{source:'block.py',expectedSource:null,engine:'cadflow',candidate:script+'\nimport sys\nsys.exit(0)\n'});
@@ -375,6 +398,16 @@ test('real notebook capture survives renaming, a different publication, restore 
   assert.equal(result.control,2);
   assert.deepEqual(result.design,manifest.design_record);
   const spoof = await inspect(first.archive+'/blank.step');
-  assert.deepEqual(spoof.design,manifest.design_record);
+  // A workspace copy has the same geometry but no authenticated capture.
+  // Only the restored publication above can claim the dimensions drive it.
+  const expected = structuredClone(manifest.design_record);
+  assert.equal(expected.nodes.length,1);
+  const [body] = expected.nodes;
+  assert.deepEqual(body.direct_parameters,{width:'LENGTH',height:'WIDTH',depth:'HEIGHT'});
+  delete body.direct_parameters;
+  body.parameter_refs = {};
+  body.untraced_parameters = ['LENGTH','WIDTH','HEIGHT'];
+  assert.deepEqual(spoof.design,expected);
+  assert.equal(spoof.control,undefined);
   assert.equal(spoof.observed,undefined);
 });

@@ -116,6 +116,53 @@ async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[
 }
 
 describe('LlmRuntime', () => {
+  it('narrows only the failing model on this registration and only from explicit total context sizes', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    let message = ''
+    let code = 'CONTEXT_WINDOW_EXCEEDED'
+    const adapter = new class extends LlmAdapter {
+      override resolveModel(provider: string, model: string) {
+        return Promise.resolve({
+          provider, id: model, name: model, context: { contextWindow: 1_000_000 }, defaultMaxTokens: 256_000,
+        })
+      }
+
+      override async * stream(): AsyncIterable<StreamChunk> {
+        throw new LlmError(message, code)
+      }
+    }()
+    const registration = ctx.llm.registerAdapter(['a', 'b'], adapter)
+    const route = { provider: 'a', model: 'first' }
+    const send = async (detail: string) => {
+      message = detail
+      await collect(ctx.llm.stream({ ...route, messages: [] }))
+      return ctx.llm.resolveModelInfo(route.provider, route.model)
+    }
+    for (const ignored of [
+      '12888 tokens used, 8192 remaining, context_length_exceeded',
+      'maximum completion length is 8000 tokens',
+      'maximum context length is 900 tokens per minute',
+      'maximum context length is 6000 tokens remaining',
+      'maximum context length: 123 tokens used',
+      'maximum context length is 1024000 tokens',
+      'maximum context length is 8000 tokens or maximum context length is 8192 tokens',
+      'rate limit: maximum context length is 8888 tokens',
+    ]) expect((await send(ignored)).context?.contextWindow).toBe(1_000_000)
+    code = 'RATE_LIMIT'
+    expect((await send('maximum context window is 8192 tokens')).context?.contextWindow).toBe(1_000_000)
+    code = 'CONTEXT_WINDOW_EXCEEDED'
+    expect(await send('Maximum supported context window: 204,800 tokens. Requested 300000.')).toMatchObject({
+      context: { contextWindow: 204_800 }, defaultMaxTokens: 102_400,
+    })
+    expect((await send('maximum context length is 819200 tokens')).context?.contextWindow).toBe(204_800)
+    expect((await ctx.llm.prepareCall({ ...route, maxTokens: 129_000 })).config.maxTokens).toBe(129_000)
+    expect((await ctx.llm.resolveModelInfo('a', 'second')).context?.contextWindow).toBe(1_000_000)
+    expect((await ctx.llm.resolveModelInfo('b', 'first')).context?.contextWindow).toBe(1_000_000)
+    registration.replace(['a', 'b'])
+    expect((await ctx.llm.prepareCall(route)).config.maxTokens).toBe(256_000)
+  })
+
   it('recognizes structured and model-capacity context-window overflow details', () => {
     expect(isContextWindowExceededError('context_length_exceeded maximum context length')).toBe(true)
     expect(isContextWindowExceededError('context-window-overflowed')).toBe(true)

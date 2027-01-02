@@ -1,7 +1,7 @@
 /** Local export durations exclude the optional Save As dialog. */
 const storageKey = 'castudio.catpart.timing.v1';
 const methods = new Set([
-  'history','stock-prism','plate','round','drilled','extrude','revolve','multibody','solid-copy','multi-copy',
+  'history','stock-prism','plate','round','drilled','extrude','revolve','multibody','hybrid','solid-copy','multi-copy',
   'bored-solid','ruled','arc-travel','conic-blend','surface-native','surface-driven','surface-regions',
   'surface-edit','control-net','rebuild-net','reference-frames','record-frames',
 ]);

@@ -1,7 +1,7 @@
 """Inspect STEP geometry with the bundled cadflow and its OCCT kernel.
 
-The SDK supplies material unions and geometric properties. This adapter uses
-OCCT for directional cuts, normalizes STEP units, checks whether material values
+The SDK supplies topology indices and geometric properties. This adapter uses
+OCCT for material unions and cuts, normalizes STEP units, checks whether material values
 are usable, and exposes a small file-based contract to CAStudio. SDK license and
 copyright notices remain in resources/cadflow-wheel and THIRD_PARTY_NOTICES.md.
 """
@@ -20,7 +20,7 @@ import tempfile
 
 
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.BRepBndLib import BRepBndLib
@@ -31,12 +31,9 @@ from OCP.STEPControl import STEPControl_Reader, STEPControl_Writer, STEPControl_
 from OCP.TColStd import TColStd_SequenceOfAsciiString
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX
 from OCP.TopExp import TopExp
-from OCP.TopTools import TopTools_IndexedMapOfShape
+from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
 from OCP.TopoDS import TopoDS_Compound
-from cadflow.inspect.brep import (
-    compare_global_properties_rdescriptor,
-    index_shape_rbrepmodel,
-)
+from cadflow.inspect.brep import index_shape_rbrepmodel
 from cadflow.inspect.brep.io import measure_shape_mass_rtuple
 
 
@@ -115,8 +112,26 @@ def _body_record(model, index, body):
     }
 
 
-def summarize_model(model, *, units_confirmed=True):
-    """Return trusted material values only for valid, closed solid-only B-reps."""
+def _material_union(bodies):
+    """Intersect all operands once, keeping the original indexed faces intact for checks."""
+    if len(bodies) == 1:
+        return bodies[0]
+    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    arguments.Append(bodies[0])
+    for body in bodies[1:]:
+        tools.Append(body)
+    operation = BRepAlgoAPI_Fuse()
+    operation.SetArguments(arguments)
+    operation.SetTools(tools)
+    operation.SetNonDestructive(True)
+    operation.Build()
+    if not operation.IsDone():
+        raise ValueError("Material union failed")
+    return operation.Shape()
+
+
+def _inspect_material(model, *, units_confirmed):
+    """Return a validated material shape with its measurements for reuse in comparisons."""
     bodies = [_body_record(model, i, body) for i, body in enumerate(model.bodies)]
     area, _ = measure_shape_mass_rtuple(model.root, "area")
     result = {
@@ -141,13 +156,9 @@ def summarize_model(model, *, units_confirmed=True):
     if not units_confirmed:
         warnings.append("未读取到 STEP 长度单位；不确认材料体积或质量。")
     if warnings:
-        return result
+        return result, None
     try:
-        summary = model.summary()
-        # The bundled SDK's summary uses this cached union, but its 'valid'
-        # refers to the input root. Independently validate the actual union.
-        # This is the sole adapter dependency on that pinned SDK internal API.
-        material = model._material_union()
+        material = _material_union(model.bodies)
         merged_bodies = _shapes(material, TopAbs_SOLID)
         if (not BRepCheck_Analyzer(material).IsValid() or not merged_bodies
                 or any(not _closed(body) for body in merged_bodies)):
@@ -159,14 +170,20 @@ def summarize_model(model, *, units_confirmed=True):
             raise ValueError("Material union volume is inconsistent with its solids")
         result.update(material_valid=True, material_volume_mm3=volume,
                       overlap_volume_mm3=max(0.0, raw - volume),
-                      surface_area_mm2=_finite(summary["surface_area"]),
+                      surface_area_mm2=_finite(measure_shape_mass_rtuple(material, "area")[0]),
                       surface_area_basis="material-union",
                       centroid_mm=_vector(center), volume_relative_error=error,
-                      material_solid_count=int(summary["material_body_count"]))
+                      material_solid_count=len(merged_bodies))
     except Exception as error:
         print(f"CAD material validation failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         warnings.append(f"材料并集计算或校验失败（{type(error).__name__}）；不提供可信材料体积或质量。")
-    return result
+        return result, None
+    return result, material
+
+
+def summarize_model(model, *, units_confirmed=True):
+    """Return trusted material values only for valid, closed solid-only B-reps."""
+    return _inspect_material(model, units_confirmed=units_confirmed)[0]
 
 
 def load_step(source: str | Path):
@@ -211,7 +228,7 @@ def _cut_material(left, right, destination):
     return volume, error
 
 
-def compare_models(baseline, current, baseline_summary, current_summary, output):
+def compare_models(before, after, baseline_summary, current_summary, output):
     result = {"status": "unavailable", "missing_volume_mm3": None,
               "missing_bbox_mm": None, "excess_bbox_mm": None,
               "excess_volume_mm3": None, "volume_delta_mm3": None,
@@ -225,8 +242,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
     try:
         # CadFlow 76b1045 uses fixed integration for cuts. Thin curved walls
         # need the same adaptive quadrature for both operands and both cuts.
-        global_difference = compare_global_properties_rdescriptor(baseline, current)
-        before, after = baseline._material_union(), current._material_union()
+        before_size, after_size = _bbox(before)["size"], _bbox(after)["size"]
         staged = Path(temporary)
         missing, em = _cut_material(before, after, staged / "missing_material.step")
         excess, ee = _cut_material(after, before, staged / "excess_material.step")
@@ -240,8 +256,8 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
         result.update(status="succeeded", boolean_valid=True, volume_balance_valid=True,
                       missing_volume_mm3=missing, excess_volume_mm3=excess, volume_delta_mm3=delta,
                       centroid_distance_mm=math.dist(baseline_summary["centroid_mm"], current_summary["centroid_mm"]),
-                      surface_area_delta_mm2=_finite(global_difference["surface_area"]["absolute_delta"]),
-                      bbox_size_delta_mm=_vector(global_difference["bounding_box"]["size_delta"]),
+                      surface_area_delta_mm2=_finite(current_summary["surface_area_mm2"] - baseline_summary["surface_area_mm2"]),
+                      bbox_size_delta_mm=_vector(a - b for a, b in zip(after_size, before_size)),
                       volume_integration={"method": "adaptive_gauss", "maximum_estimated_relative_error":
                                           max(em, ee, baseline_summary["volume_relative_error"], current_summary["volume_relative_error"])},
                       volume_balance_error_mm3=balance, volume_balance_tolerance_mm3=tolerance)
@@ -296,7 +312,7 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
            ("inspection.json", "missing_material.step", "excess_material.step")):
         raise FileExistsError("Inspection output already exists; use a new output directory")
     metadata, model = load_step(source)
-    summary = summarize_model(model, units_confirmed=bool(metadata["input_units"]))
+    summary, material = _inspect_material(model, units_confirmed=bool(metadata["input_units"]))
     if anchors is not None:
         from feature_checks import locate_anchors
         if not summary["material_valid"] or not metadata["input_units"]:
@@ -312,9 +328,9 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
                                               summary["material_valid"] and bool(metadata["input_units"]), model.root)
     if baseline is not None:
         baseline_metadata, baseline_model = load_step(baseline)
-        baseline_summary = summarize_model(baseline_model, units_confirmed=bool(baseline_metadata["input_units"]))
+        baseline_summary, before = _inspect_material(baseline_model, units_confirmed=bool(baseline_metadata["input_units"]))
         result["baseline"] = {**baseline_metadata, "summary": baseline_summary}
-        result["comparison"] = compare_models(baseline_model, model, baseline_summary, summary, output)
+        result["comparison"] = compare_models(before, material, baseline_summary, summary, output)
     disk_path(output / "inspection.json").write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return result
 

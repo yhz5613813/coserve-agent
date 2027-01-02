@@ -108,13 +108,13 @@ it('aligns the header and cards inside the Settings scrollbar gutter', async () 
       await openPlugins(page)
       await page.locator('[data-plugin-bar]').getByRole('tablist').waitFor()
       const pane = page.locator(options)
-      await pane.evaluate((element) => { element.style.scrollbarGutter = 'stable' })
-      const layout = await pane.evaluate((element) => {
+      await pane.evaluate(element => { element.style.scrollbarGutter = 'stable' })
+      const layout = await pane.evaluate(element => {
         const box = element.getBoundingClientRect()
         const style = getComputedStyle(element)
         const left = box.left + parseFloat(style.paddingLeft)
         const right = box.left + element.clientWidth - parseFloat(style.paddingRight)
-        const aligned = ['[data-plugin-bar]', '[data-plugin-group] li'].every((selector) => {
+        const aligned = ['[data-plugin-bar]', '[data-plugin-group] li'].every(selector => {
           const rect = element.querySelector(selector)!.getBoundingClientRect()
           return Math.abs(rect.left - left) < 1 && Math.abs(rect.right - right) < 1
         })

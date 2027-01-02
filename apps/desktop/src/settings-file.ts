@@ -81,7 +81,7 @@ export class DesktopSettingsFile {
   /** @param userData - Electron userData, independent of Host and COSERVE_HOME. */
   constructor(userData: string) { this.path = desktopSettingsPath(userData) }
 
-  /** @returns Fresh file and field states; performs no creation or repair. */
+  /** @returns Fresh file and field states, accepting a single leading UTF-8 BOM without rewriting the file. */
   async read(): Promise<DesktopSettingsRead> {
     let raw: string
     try { raw = await readFile(this.path, 'utf8') } catch (error) {
@@ -89,7 +89,7 @@ export class DesktopSettingsFile {
       return { kind: 'error', error: new DesktopSettingsFileError({ kind: 'read' }, this.path, { cause: error }) }
     }
     let value: unknown
-    try { value = JSON.parse(raw) } catch (_error) {
+    try { value = JSON.parse(raw.replace(/^\uFEFF/, '')) } catch (_error) {
       // SyntaxError can quote user content; diagnostics expose only the file and failure category.
       return { kind: 'error', error: new DesktopSettingsFileError({ kind: 'invalid', reason: 'json' }, this.path) }
     }

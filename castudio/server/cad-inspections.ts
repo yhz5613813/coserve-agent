@@ -17,7 +17,7 @@ const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const isHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const pending = (job: CadInspectionJob) => ['queued', 'running'].includes(job.state);
-type Options = { process?: typeof runProcess; changed?: (id: string) => void; builds?: Pick<Builds, 'file'> };
+type Options = { process?: typeof runProcess; changed?: (id: string) => void; builds?: Pick<Builds, 'file'>; headerCapacity?: number };
 type Active = { job: CadInspectionJob; abort: AbortController; done: Promise<void> };
 
 function reference(value: unknown): CadInspectionSource {
@@ -141,16 +141,21 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
       return invalid;
     }
   }
-  async function persisted(project: string, run: string): Promise<CadInspectionJob> {
-    const file = await location(project, run, 'job.json');
+  async function readRecord(file: string, run: string): Promise<CadInspectionJob> {
     const job = await jsonRead<CadInspectionJob | null>(file, null);
     if (!job) throw new HttpError(404, tr('检查记录不存在', 'Check record not found'));
     if (job.id !== run || job.outputPath !== relativeOutput(run) || !isHash(job.source?.sha256) || (job.baseline && !isHash(job.baseline.sha256))) throw new HttpError(409, tr('检查记录损坏', 'The check record is corrupted'));
     reference(job.source); if (job.baseline) reference(job.baseline);
     return job;
   }
+  async function persisted(project: string, run: string) {
+    return readRecord(await location(project, run, 'job.json'), run);
+  }
   async function read(project: string, run: string, cache?: Map<string, Promise<string | null>>) {
     await store.project(project);
+    return readInProject(project, run, cache);
+  }
+  async function readInProject(project: string, run: string, cache?: Map<string, Promise<string | null>>) {
     let job = active.get(key(project, run))?.job ?? await persisted(project, run);
     if (pending(job) && !active.has(key(project, run))) {
       job = active.get(key(project, run))?.job ?? await persisted(project, run);
@@ -163,26 +168,69 @@ export function cadInspectionRoutes(app: Express, store: Store, history: History
     return freshness(project, await verified(project, job), cache);
   }
 
-  async function recordsFor(project: string) {
+  // Keep only routing metadata. Never serve inspection results or judged evidence from this index.
+  type Header = { id: string; createdAt: string; build?: string };
+  const headers = new Map<string, { stamp: string; header: Header }>();
+  const headerCapacity = options.headerCapacity ?? 4096;
+  async function stampFor(file: string) {
+    const s = await fs.stat(file, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.birthtimeNs].join(':');
+  }
+  async function scan(project: string, build?: string) {
     await store.project(project);
     const root = await safePath(store.workspace(project), 'studio/cad-inspections', false);
     const entries = await fs.readdir(root, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    const records: CadInspectionJob[] = [];
+    const listing: Header[] = [], matches: CadInspectionJob[] = [];
+    // Defer replacements so a miss cannot evict the next hit in the same scan.
+    const updates = new Map<string, { stamp: string; header: Header }>();
     for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && uuid.test(entry.name)) {
-      try { records.push(active.get(key(project, entry.name))?.job ?? await persisted(project, entry.name)); }
+      try {
+        const id = entry.name;
+        let job = active.get(key(project, id))?.job;
+        if (!job) {
+          const file = await location(project, id, 'job.json');
+          const stamp = await stampFor(file), cached = headers.get(file);
+          if (cached?.stamp === stamp && (build === undefined || cached.header.build !== build)) {
+            if (build === undefined) listing.push(cached.header);
+            continue;
+          }
+          job = await readRecord(file, id);
+          // A vanished file prevents caching, but must not discard a blocker we already read.
+          if (updates.size < headerCapacity && await stampFor(file).catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          }) === stamp) {
+            updates.set(file, { stamp, header: { id, createdAt: job.createdAt, build: job.source.build } });
+          }
+        }
+        if (build === undefined) listing.push({ id, createdAt: job.createdAt });
+        else if (job.source.build === build) matches.push(job);
+      }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
-    return records;
+    for (const [file, update] of updates) {
+      headers.set(file, update);
+      if (headers.size > headerCapacity) headers.delete(headers.keys().next().value!);
+    }
+    return { listing, matches };
+  }
+  async function recordsFor(project: string, build: string) {
+    return (await scan(project, build)).matches;
   }
   app.get(base, async (q, r) => {
-    const project = String(q.params.id), records = await recordsFor(project);
+    const project = String(q.params.id), { listing: records } = await scan(project);
     const cache = new Map<string, Promise<string | null>>();
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     const result: CadInspectionJob[] = [];
-    for (const job of records.slice(0, 50)) result.push(await read(project, job.id, cache));
+    for (const job of records.slice(0, 50)) result.push(await readInProject(project, job.id, cache));
     r.json(result);
   });
-  app.get(base + '/:run', async (q, r) => r.json(await read(String(q.params.id), String(q.params.run))));
+  app.get(base + '/:run', async (q, r) => {
+    const project = String(q.params.id), run = String(q.params.run), wait = Number(q.query.waitMs);
+    if (Number.isSafeInteger(wait) && wait > 0 && active.has(key(project, run)))
+      await store.waitForWriter(project, AbortSignal.timeout(Math.min(wait, 8000)));
+    r.json(await read(project, run));
+  });
   app.post(base, async (q, r) => {
     checkOpen(); const project = String(q.params.id); await store.project(project);
     const source = reference(q.body?.source), baseline = q.body?.baseline === undefined ? undefined : reference(q.body.baseline);

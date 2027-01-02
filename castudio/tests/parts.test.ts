@@ -94,10 +94,17 @@ test('session targets reject foreign identities, stale revisions and retargeting
     const root = await f.store.createProject('assy'), a = await f.store.createPart(root.id, 'PLATE'), b = await f.store.createPart(root.id, 'B');
     const url = root.id + '/target';
     const pin = { sessionId: 'first', part: a.slug, partId: a.partId, revision: null };
+    const proposed = { ...pin, expectedVersion: null, confirmedName: a.name };
+    assert.equal((await f.send(url, 'POST', { ...proposed, confirmedName: 'Before rename' })).status, 409);
+    await f.send(a.id + '/draft', 'PUT', { client: 'second', dirty: true });
+    assert.equal((await f.send(url, 'POST', proposed)).status, 409);
+    assert.equal(await (await f.send(url + '?client=first', 'GET')).json(), null);
+    await f.send(a.id + '/draft', 'PUT', { client: 'second', dirty: false });
     assert.equal((await f.send(url, 'POST', { ...pin, partId: b.partId })).status, 409);
     assert.equal((await f.send(url, 'POST', { ...pin, revision: 'old' })).status, 409);
     assert.equal((await f.send(url, 'POST', pin)).status, 200);
     assert.equal((await f.send(url, 'POST', { ...pin, partId: b.partId, part: b.slug })).status, 409);
+    assert.deepEqual(f.emitted.filter(event => event.endsWith(':target_changed')), [root.id + ':target_changed']);
     assert.equal(await (await f.send(url + '?client=second', 'GET')).json(), null);
     for (const dirty of [true, false]) {
       await f.send(a.id + '/draft', 'PUT', { client: 'second', dirty });
@@ -116,7 +123,8 @@ test('session targets reject foreign identities, stale revisions and retargeting
     for (const segment of ['parts.', 'parts ']) assert.equal((await f.send(root.id + '/file', 'PUT', { path: segment + '/x/a.py', text: 'no' })).status, 400);
     await f.store.deletePart(root.id, a.slug);
     await f.store.createPart(root.id, 'PLATE');
-    assert.equal((await f.send(url + '?client=first', 'GET')).status, 409);
+    assert.equal(await (await f.send(url + '?client=first', 'GET')).json(), null);
+    assert.equal(await (await f.send(url + '?client=first&selection=1', 'GET')).json(), null);
   } finally { await f.cleanup(); }
 });
 
@@ -168,7 +176,10 @@ test('directed offsets survive target refresh, reject contradictory drawings and
     assert.equal((await save(-90)).status, 409);
     assert.equal((await save(90)).status, 200);
     const switchTo = { sessionId, partId: part.partId, part: part.slug, revision: release.id, expectedVersion: 2 };
+    const signals = () => f.emitted.filter(event => event === root.id + ':target_changed').length;
+    const previous = signals();
     assert.equal((await f.send(root.id + '/target', 'POST', switchTo)).status, 200);
+    assert.equal(signals(), previous + 1);
     const other = await (await f.send(root.id + '/target?client=' + sessionId, 'GET')).json();
     assert.equal(other.relations, undefined);
     assert.equal(other.relationVersion, 3);
@@ -303,6 +314,61 @@ test('renaming a part changes only its display name and keeps names unique', asy
   } finally { await f.cleanup(); }
 });
 
+test('deleted targets release only their sessions and never lend pins, constraints or drafts to a reused slug', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('Housing'), old = await f.store.createPart(root.id, 'Cover');
+    const url = root.id + '/target';
+    const read = async (client: string, selection = '') => {
+      const response = await f.send(url + '?client=' + client + selection, 'GET');
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const pin = { part: old.slug, partId: old.partId, revision: null };
+    for (const sessionId of ['create', 'choose']) assert.equal((await f.send(url, 'POST', { ...pin, sessionId })).status, 200);
+    const base = { part: 'default', partId: root.partId, revision: null };
+    assert.equal((await f.send(url, 'POST', { ...base, sessionId: 'keep' })).status, 200);
+    const anchors = ['A', 'B'].map((name, i) => ({ name, point: [i, 20, 0], direction: [0, -1, 0] }));
+    const offsets = [{ a: 'A', b: 'B', axis: 'y', mm: 2, tolerance: 0.01, evidence: 'fixture', toleranceSource: 'fixture' }];
+    const save = (id: string, partId: string | undefined, sessionId: string) => f.send(id + '/relations', 'POST',
+      { sessionId, partId, version: 0, baseRevision: null, relations: { anchors, offsets } });
+    assert.equal((await save(old.id, old.partId, 'create')).status, 200);
+    assert.equal((await save(root.id, root.partId, 'keep')).status, 200);
+    const draft = { client: 'editor', partId: old.partId, dirty: true };
+    assert.equal((await f.send(old.id + '/draft', 'PUT', draft)).status, 200);
+    assert.equal((await read('choose')).dirty, true);
+    const kept = await read('keep');
+    const remove = root.id + '/parts/' + old.slug;
+    assert.equal((await f.send(remove, 'DELETE', { partId: old.partId })).status, 200);
+    for (const client of ['create', 'choose']) {
+      assert.equal(await read(client), null);
+      assert.equal(await read(client, '&selection=1'), null);
+    }
+    const response = await f.send(url + '/new', 'POST', { sessionId: 'create', name: old.name });
+    assert.equal(response.status, 201);
+    const replacement = await response.json();
+    assert.equal(replacement.slug, old.slug);
+    assert.notEqual(replacement.partId, old.partId);
+    assert.equal((await f.send(remove, 'DELETE', { partId: old.partId })).status, 409);
+    assert.equal((await f.send(old.id + '/draft', 'PUT', draft)).status, 409);
+    const created = await read('create');
+    assert.equal(created.partId, replacement.partId);
+    assert.equal(created.relationVersion, 2);
+    assert.equal(created.relations, undefined);
+    assert.deepEqual(created.draftWindows, []);
+    assert.equal(await read('choose'), null);
+    assert.equal((await f.send(url, 'POST', { ...pin, sessionId: 'choose', expectedVersion: null })).status, 409);
+    const choose = { ...base, sessionId: 'choose', confirmedName: kept.name };
+    assert.equal((await f.send(url, 'POST', { ...choose, expectedVersion: 1 })).status, 409);
+    assert.equal((await f.send(url, 'POST', { ...choose, expectedVersion: null })).status, 200);
+    assert.equal((await read('choose')).relationVersion, 2);
+    assert.deepEqual((await read('choose')).relations, kept.relations);
+    assert.deepEqual(await read('keep', '&selection=1'), { partId: root.partId, relationVersion: 1 });
+    assert.equal((await f.send(url + '/new', 'POST', { sessionId: 'keep', name: 'Other' })).status, 409);
+    assert.equal((await f.send(url, 'POST', { ...pin, partId: replacement.partId, sessionId: 'choose', expectedVersion: 1 })).status, 409);
+  } finally { await f.cleanup(); }
+});
+
 test('deleting a part moves only its folder and record to trash, where it can be restored', async () => {
   const f = await appFixture();
   try {
@@ -326,7 +392,7 @@ test('deleting a part moves only its folder and record to trash, where it can be
     const response = await f.send(`${root.id}/parts/shaft`, 'DELETE');
     assert.equal(response.status, 200);
     const { trash } = await response.json();
-    assert.deepEqual(f.emitted, [`${root.id}:parts_changed`]);
+    assert.deepEqual(f.emitted, [`${root.id}:target_changed`, `${root.id}:parts_changed`]);
     assert.deepEqual((await f.store.parts(root.id)).map(p => p.slug), ['default', 'gear']);
     await assert.rejects(fs.access(aWs));
     await assert.rejects(f.store.project(a.id));
@@ -393,6 +459,20 @@ test('part relations survive session changes, guard unpinned publication and cle
   } finally { await f.cleanup() }
 })
 
+test('explicit workbench creation never opens a same-name part, even on concurrent submissions', async () => {
+  const f = await appFixture();
+  try {
+    const root = await f.store.createProject('brackets');
+    const create = (name: string) => f.send(root.id + '/parts', 'POST', { name, fresh: true });
+    const results = await Promise.all([create('Plate'), create('plate')]);
+    assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+    const part = await results.find(r => r.status === 201)!.json();
+    const existing = await f.send(root.id + '/parts', 'POST', { name: 'Plate' });
+    assert.equal((await existing.json()).partId, part.partId);
+    assert.equal((await f.store.parts(root.id)).length, 2);
+  } finally { await f.cleanup(); }
+});
+
 test('new target is exclusive, never reuses a reference and cannot replace a binding', async () => {
   const f = await appFixture();
   try {
@@ -408,7 +488,56 @@ test('new target is exclusive, never reuses a reference and cannot replace a bin
     assert.notEqual(part.partId, old.partId);
     assert.equal((await read()).partId, part.partId);
     assert.equal((await create('Another')).status, 409);
+    assert.deepEqual(f.emitted.filter(event => event.endsWith(':target_changed')), [root.id + ':target_changed']);
     assert.equal((await f.store.parts(root.id)).length, 3);
+  } finally { await f.cleanup(); }
+});
+
+test('export waits for measured checks and explicit feedback on the exact revision', async () => {
+  const f = await appFixture();
+  try {
+    const part = await f.store.createProject('Approval'), id = part.id, history = new History(f.store);
+    await fs.writeFile(path.join(f.store.workspace(id), 'body.py'), 'source');
+    const step = await fs.readFile(new URL('./fixtures/stepped-boss.step', import.meta.url));
+    const publish = (requestId:string, base:string|null, reviewRows?:string[]) => history.publish(id,
+      {requestId,archive:'builds/'+requestId,primarySource:'body.py',sources:['body.py'],reviewRows},new Map([['body.step',step]]),base);
+    const review = (requestId:string,rows:string[])=>f.send(id+'/constraint-review','POST',{partId:part.partId,requestId,rows});
+    const approve = (revision:string,etag:string,votes:string[])=>f.send(id+'/constraint-feedback','POST',{revision,etag,votes});
+    const file = ()=>f.send(id+'/export-step?path=body.step','GET');
+    const rows=['中心孔 · 贯通直径 12 mm','四周采用围框','【参考】同心'];
+    const first = await publish('initial',null,rows);
+    assert.equal((await file()).status,409);
+    assert.equal((await review('initial',rows.slice(0,1))).status,409);
+    const measured = await (await review('initial',rows)).json();
+    assert.equal(measured.passed,1);
+    assert.deepEqual(measured.references,rows.slice(1));
+    assert.equal((await file()).status,409);
+    const gate = async (revision:string)=>(await f.send(id+'/constraint-review/'+revision,'GET')).json();
+    const state = await gate(first.id);
+    const rejected = await (await approve(first.id,state.etag,['revise','resolved'])).json();
+    assert.equal(rejected.accepted,false);
+    assert.equal((await file()).status,409);
+    assert.equal((await approve(first.id,state.etag,['resolved','resolved'])).status,409);
+    assert.equal((await approve(first.id,rejected.etag,['resolved'])).status,400);
+    assert.equal((await (await approve(first.id,rejected.etag,['resolved','resolved'])).json()).accepted,true);
+    assert.equal((await file()).status,200);
+    const next = ['中心孔 · 直径 13 mm','贴合连接'];
+    const second = await publish('second',first.id,next);
+    assert.equal((await file()).status,409);
+    assert.equal((await approve(first.id,rejected.etag,['resolved','resolved'])).status,409);
+    await review('second',next);
+    const blocked = await gate(second.id);
+    assert.equal((await (await approve(second.id,blocked.etag,['resolved'])).json()).accepted,false);
+    assert.equal((await file()).status,409);
+    const ordinary = await publish('ordinary',second.id);
+    assert.equal((await file()).status,200);
+    const restored = await f.send(id+'/publications/'+first.id+'/restore','POST',
+      {partId:part.partId,baseRevision:ordinary.id,requestId:'restore-checked'});
+    assert.equal(restored.status,200);
+    const again = await gate((await restored.json()).id);
+    assert.deepEqual(again.votes,[null,null]);
+    assert.equal(again.checks[0].status,'pass');
+    assert.equal((await file()).status,409);
   } finally { await f.cleanup(); }
 });
 

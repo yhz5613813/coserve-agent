@@ -3,18 +3,18 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
-    - button "Agent 预设"
+    - button "插件"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
   - list:
     - listitem:
       - text: minimax-cn
       - img "API 密钥已配置"
       - button "编辑 minimax-cn": 编辑
       - button "删除 minimax-cn": 删除
+      - text: API 密钥
+      - code: ••••••••
     - listitem:
       - text: openai
       - button "编辑 openai": 编辑
@@ -43,11 +43,11 @@
             - text: GPT-6 Astra
           - text: 上下文窗口
           - textbox "上下文窗口 1":
-            - /placeholder: 1M
+            - /placeholder: 自动识别
             - text: 272K
           - text: 最大输出 token 数
           - textbox "最大输出 token 数 1":
-            - /placeholder: 128K
+            - /placeholder: 自动识别
             - text: 128K
           - group "输入类型 1":
             - text: 输入类型

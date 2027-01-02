@@ -2,7 +2,7 @@
  * Saves client-generated exports (mesh files from the viewer, copies of STEP files) into the current part.
  *
  * POST /api/projects/:id/exports?format=glb|stl|obj|step&name=<base name>   body: application/octet-stream
- *   -> 201 { path: 'exports/<format>/<timestamp>/<name>.<format>', name, size }
+ *   -> 201 { path: 'exports/<format>/<timestamp>/<name>.<format>', name, size, historyWarning? }
  * Native providers publish project files through the same history and event flow.
  * A source-backed CATIA part can report samplingTolerance and boundaryVerification independently.
  * The JSON receipt and response retain only reported evidence. Sampling limits do not measure error.
@@ -17,7 +17,10 @@ import { tr } from '../shared/i18n.js';
 import { knownDimensionTarget } from '../shared/native-history.js';
 import { isNativeBoundaryVerification, isNativeSamplingTolerance, type NativeAssemblySummary, type NativeBoundaryVerification, type NativeSamplingTolerance } from '../shared/types.js';
 import type { History } from './history.js';
+import { requireAcceptance } from './constraint-acceptance.js';
 import { frozenPublication } from './design-context.js';
+import { activeBinding } from './relations.js';
+import { interactiveCommand } from './interactive-command.js';
 import { checkSurfaceUses, publishNativeReceipt } from './native-receipt.js';
 import { ASSEMBLY_FILE, foreignTopLevel, HttpError, rootOf, safePath, type Store } from './storage.js';
 import { publication } from './assembly.js';
@@ -25,7 +28,7 @@ import { checkSelection, selectedRecord, NativePlugins, type AssemblyReads, type
   type NativeParameterLinks, type NativeReferenceFrame, type NativeSurfacePoints, type NativeSurfaceUse, type NativeWorkplane } from './native-plugins.js';
 import { manifestReader, nativeExport, nativeStatus } from './native-export.js';
 import { referenceFileRoute } from './reference-file.js';
-import { catpartSource, experimentalCatpart, labConfig, profileRefusal } from './experimental-catpart.js';
+import { catpartSource, experimentalCatpart, labConfig, profileRefusal, stepSolidMenu } from './experimental-catpart.js';
 
 export const exportFormats = ['glb', 'stl', 'obj', 'step'] as const;
 export const maxExportBytes = 128 * 1024 * 1024;
@@ -35,7 +38,9 @@ const signatures: Record<string, (bytes: Buffer) => boolean> = {
 };
 
 type Modify = <T>(id: string, action: () => Promise<T>) => Promise<T>;
-export function exportRoutes(app: Express, store: Store, history: History, modify: Modify, events: Events, options: { maxBytes?: number; settingsToken?: string } = {}) {
+export function exportRoutes(app: Express, store: Store, history: History, modify: Modify, events: Events, options: {
+  maxBytes?: number; settingsToken?: string; draftWindows?:(partId:string)=>string[];
+} = {}) {
   const limit = options.maxBytes ?? maxExportBytes;
   const plugins = new NativePlugins(store.root);
   referenceFileRoute(app, store, plugins, limit);
@@ -45,6 +50,64 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
   let pendingStatus:ReturnType<typeof nativeStatus>|undefined;
   app.get('/api/native-plugins', async (_req,res) => { res.json(await plugins.list()); });
   app.get('/api/native-plugins/:id', async (req,res) => { res.json(await plugins.describe(req.params.id)); });
+  // Only immutable bytes saved through this chat can become newly linked parts.
+  const interactiveParts=new Map<string,{hash:string;partNumber:string}>();
+  app.post('/api/projects/:id/catia-tools', async (req,res) => {
+    const project=await store.project(req.params.id);
+    const {sessionId,command}=interactiveCommand(req.body);
+    const {provider}=await plugins.load('coserve-catia');
+    if (!provider.interactive) throw new HttpError(409,tr('请更新 CATIA Use 以支持独立建模窗口。','Update CATIA Use for interactive modeling.'));
+    const owner=JSON.stringify([project.id,sessionId]);
+    const run=provider.interactive;
+    if (command.action==='insert_component') {
+      const {partPath,...placement}=command;
+      const expected=interactiveParts.get(JSON.stringify([owner,partPath]));
+      const stale=()=>new HttpError(409,tr('请用当前会话重新保存零件，再使用返回的文件路径装配。','Save the part in this session and use the returned path.'));
+      if (!expected || typeof partPath!=='string') throw stale();
+      const sourceFile=await safePath(store.workspace(project.id),partPath);
+      if (createHash('sha256').update(await fs.readFile(sourceFile)).digest('hex')!==expected.hash) throw stale();
+      res.json(await run(owner,{...placement,sourceFile,sourceNumber:expected.partNumber}));
+      return;
+    }
+    if (command.action!=='save') {
+      res.json(await run(owner,command));
+      return;
+    }
+    const status=await run(owner,{action:'status'});
+    const current='windows' in status && Array.isArray(status.windows)
+      ? status.windows.find(item=>item.windowId===command.windowId) : undefined;
+    if (!current || !['part','product'].includes(current.kind)) throw new HttpError(409,tr('请重新核对保存窗口。','Check the CATIA window before saving.'));
+    const format=current.kind==='product' ? 'CATProduct' : 'CATPart';
+    // SaveAs makes this new path the live document, so each save needs a fresh folder.
+    const saved=await modify(project.id,async()=>{
+      const root=store.workspace(project.id);
+      const parent=await safePath(root,'exports/'+format,false);
+      await fs.mkdir(parent,{recursive:true});
+      const directory=await fs.mkdtemp(path.join(parent,'interactive-'));
+      const filename=command.name+'.'+format;
+      const relative='exports/'+format+'/'+path.basename(directory)+'/'+filename;
+      const destination=await safePath(root,relative,false);
+      const result=await run(owner,{action:'save',windowId:command.windowId,destination});
+      const file=await fs.lstat(destination).catch((error:NodeJS.ErrnoException)=>{
+        if (error.code!=='ENOENT') throw error;
+        return undefined;
+      });
+      if (!('saved' in result) || result.saved!==true || !('windowId' in result) || result.windowId!==command.windowId ||
+          !file?.isFile() || !file.size)
+        throw new HttpError(502,tr('保存结果未确认，请先检查项目文件。','Save unconfirmed. Check the project files before retrying.'));
+      if (format==='CATPart') {
+        if (!('partNumber' in result) || typeof result.partNumber!=='string' || !result.partNumber)
+          throw new HttpError(502,tr('零件号未确认，请核对保存结果。','Part number unconfirmed. Check the saved part.'));
+        const hash=createHash('sha256').update(await fs.readFile(destination)).digest('hex');
+        interactiveParts.set(JSON.stringify([owner,relative]),{hash,partNumber:result.partNumber});
+      }
+      const {savedHistory,historyWarning}=await recordExport(project.id,filename);
+      return {savedHistory,details:{saved:true,windowId:command.windowId,path:relative,size:file.size,historyWarning}};
+    });
+    events.emit(project.id,'artifacts_changed',{});
+    if (saved.savedHistory) events.emit(project.id,'history_changed',{});
+    res.status(201).json(saved.details);
+  });
   app.post('/api/native-plugins/:id/:action', async (req,res) => {
     const {id,action} = req.params;
     const desktop = !!options.settingsToken && req.get('x-studio-settings') === options.settingsToken;
@@ -89,7 +152,11 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
       // profileRefusal replaces interpreter diagnostics with a localized message.
       return {code:'preflight-unavailable',message:error.message,alternatives:['STEP']};
     }) : undefined;
-    return {part:catpartRefusal ? undefined : candidate,catpartRefusal};
+    const replay = catpartRefusal?.code==='axis-profile' || catpartRefusal?.code==='primitive-profile';
+    const geometry = (!candidate || replay) && input && lab
+      ? await stepSolidMenu(lab,store.projectsDir,input,pendingProfiles) : undefined;
+    if (geometry) return {part:undefined,catpartRefusal:undefined,geometry};
+    return {part:catpartRefusal ? undefined : candidate,catpartRefusal,geometry};
   }
   app.get('/api/projects/:id/native-export', async (req,res) => {
     const {id} = req.params;
@@ -97,11 +164,11 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     const source = String(req.query.path || '');
     if (!/\.(step|stp)$/i.test(source)) throw new HttpError(400,tr('请选择 STEP 源文件', 'Choose a STEP source file'));
     // stepInput already checks the path. Without a writer we still require a safe selection.
-    const input = lab ? await stepInput(id,source) : undefined;
+    const input = lab ? await builtinInput(id,source) : undefined;
     if (!input) await safePath(store.workspace(id),source);
     pendingStatus ??= nativeStatus().finally(()=>{pendingStatus=undefined;});
-    const [status,{part,catpartRefusal}] = await Promise.all([pendingStatus,catpartMenu(input)]);
-    res.json({...status,experimentalCatpart:part?.token,catpartKind:part?.kind,catpartRefusal,
+    const [status,{part,catpartRefusal,geometry}] = await Promise.all([pendingStatus,catpartMenu(input)]);
+    res.json({...status,experimentalCatpart:part?.token,catpartKind:part?.kind,catpartRefusal,...geometry,
       sheetCount:part?.sheetPaths?.length,
       unsupportedProfile:catpartRefusal && catpartRefusal.code!=='preflight-unavailable' ? true : undefined,
       catpartLinksWithheld:part?.kind==='solid' && part.legacyCapture && part.parameters.length ? true : undefined,
@@ -123,6 +190,12 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
   // Published selections pin a revision. For unpublished documents undo can
   // restore the same bytes, so also bind the last history transition.
   const lastRestore = async (project:string) => (await history.list(project)).find(r=>r.kind==='before-restore')?.id;
+  async function builtinInput(id:string, source:unknown) {
+    const {partId}=await store.project(id);
+    const input=await stepInput(id,source);
+    if (partId) input.componentIdentity={partId,restore:input.revision ? undefined : await lastRestore(id)};
+    return input;
+  }
   async function inputFor(id:string, source:unknown):Promise<NativeInput|undefined> {
     if (source === undefined) return;
     if (source !== ASSEMBLY_FILE) return stepInput(id,source);
@@ -156,9 +229,68 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     await store.project(id);
     res.json(await plugins.menu(()=>inputFor(id,req.query.path)));
   });
+  // Chat can only export the bound publication. The desktop menu also accepts workspace files.
+  async function checkChatTarget(id:string, pin:unknown, input:NativeInput|undefined) {
+    if (!pin || typeof pin!=='object' || !('sessionId' in pin) || typeof pin.sessionId!=='string' || !pin.sessionId ||
+        !('partId' in pin) || typeof pin.partId!=='string' || !('baseRevision' in pin) || typeof pin.baseRevision!=='string' ||
+        !('version' in pin) || !Number.isSafeInteger(pin.version))
+      throw new HttpError(400,tr('缺少会话、零件或修订。','Missing session, part or revision.'));
+    const binding=await activeBinding(store,rootOf(id),pin.sessionId);
+    if (!input?.revision || input.revision!==pin.baseRevision || input.resolveComponent ||
+        (await store.project(id)).partId!==pin.partId ||
+        binding?.partId!==pin.partId || binding.relationVersion!==pin.version ||
+        (await history.revisionFiles(id,input.revision)).hash(input.source)!==createHash('sha256').update(input.bytes).digest('hex') ||
+        options.draftWindows?.(pin.partId).length)
+      throw new HttpError(409,tr('目标、草稿或 STEP 与当前发布不一致。请核对后重新查询 CATIA 操作。',
+        'Target, draft or STEP differs from the current publication. Review it and list CATIA actions again.'));
+  }
+  app.post('/api/projects/:id/native-export/catia-actions', async (req,res) => {
+    const {id}=req.params;
+    const input=await stepInput(id,req.body?.path);
+    await checkChatTarget(id,req.body?.chatTarget,input);
+    const menu=await plugins.menu(async()=>input,'coserve-catia');
+    res.json({...menu,offers:menu.offers.filter(item=>item.id!=='rebuild-net')});
+  });
+  async function recordExport(id:string,name:string) {
+    let savedHistory=false;
+    // The file (and any receipt) is already published. Neither bookkeeping failure
+    // can roll it back, and retrying the export would create another file.
+    const warnings:string[]=[];
+    try {
+      await history.snapshot(id,'导出后 · '+name,'after-save');
+      savedHistory=true;
+    } catch (error) {
+      console.warn('Could not snapshot the published export',error);
+      warnings.push(tr('未能记录导出后的历史版本。','Could not save the export history snapshot.'));
+    }
+    try { await store.touch(id); }
+    catch (error) {
+      console.warn('Could not update the project timestamp after export',error);
+      warnings.push(tr('未能更新项目修改时间。','Could not update the project modification time.'));
+    }
+    return {savedHistory,historyWarning:warnings.length ? warnings.join(' ') : undefined};
+  }
+
+  // FCStd reads the workspace under the project lock. Compare both the selected
+  // STEP and its displayed sibling before conversion and again before publication.
+  async function checkFreecadFiles(root:string,source:string,selection:unknown) {
+    if (!Array.isArray(selection) || !selection.length || selection.length>2 || selection[0]?.path!==source)
+      throw new HttpError(400,tr('无效的导出请求','Invalid export request'));
+    return Promise.all(selection.map(async file=>{
+      if (typeof file?.path!=='string' || !Number.isFinite(file.modified) || !Number.isSafeInteger(file.size))
+        throw new HttpError(400,tr('无效的导出请求','Invalid export request'));
+      const stat=await fs.stat(await safePath(root,file.path));
+      if (!stat.isFile() || stat.size!==file.size || stat.mtimeMs!==file.modified)
+        throw new HttpError(409,tr('模型已更改，请刷新预览后再导出。','The model changed. Refresh the preview before exporting.'));
+      return {ino:stat.ino,ctime:stat.ctimeMs};
+    }));
+  }
   app.post('/api/projects/:id/native-export', async (req,res) => {
     const {id} = req.params;
     const {path:source,provider,action,parameters={},format:requested,token,referenceSkeleton} = req.body ?? {};
+    const {chatTarget}=req.body ?? {};
+    if (chatTarget!==undefined && (provider!=='coserve-catia' || typeof token!=='string' || typeof source!=='string' || !/\.st(?:e)?p$/i.test(source)))
+      throw new HttpError(400,tr('请选择已发布的 STEP。','Choose a published STEP.'));
     const experimental = provider === undefined && requested === 'experimental-catpart';
     if (referenceSkeleton !== undefined && (!experimental || typeof referenceSkeleton !== 'boolean'))
       throw new HttpError(400,tr('无效的参考骨架选项。','Invalid reference skeleton option.'));
@@ -169,6 +301,8 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
       throw new HttpError(400,tr('无效的导出请求','Invalid export request'));
     const {partId} = await store.project(id);
     const plugin = provider === undefined ? undefined : await plugins.load(provider);
+    if (chatTarget!==undefined && (!plugin?.provider.isolatedExport || action==='rebuild-net'))
+      throw new HttpError(409,tr('静默导出需要支持独立后台进程的 CATIA Use。请更新插件并重新选择。','Silent export requires isolated CATIA Use. Update the plugin and select again.'));
     const format = plugin ? plugin.actionFormats.get(action) ?? plugin.format : experimental ? 'CATPart' : 'FCStd';
     const name = (source ? path.parse(source).name : action)+(experimental && lab?.bundled!==true ? '.experimental.' : '.')+format;
     const relative = 'exports/'+format+'/'+Date.now()+'/'+name;
@@ -236,10 +370,11 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
       },
     } : undefined;
     const pendingExport = await modify(id,async () => {
+      await requireAcceptance(history,id);
       let bytes:Buffer, selectedToken:string|undefined;
       if (experimental && lab) {
         const config = {...lab,skeleton:referenceSkeleton ?? lab.skeleton};
-        const {bytes:part,...receipt} = await experimentalCatpart(store.projectsDir,config,()=>stepInput(id,source),token,limit);
+        const {bytes:part,...receipt} = await experimentalCatpart(store.projectsDir,config,()=>builtinInput(id,source),token,limit);
         bytes = part;
         evidence = receipt;
         historyFeatures = receipt.historyFeatures;
@@ -247,6 +382,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
       } else if (plugin) {
         const read = ()=>inputFor(id,source);
         const selection = source===undefined && token===undefined ? undefined : await checkSelection(read,token,assembly);
+        if (chatTarget!==undefined) await checkChatTarget(id,chatTarget,selection?.input);
         if (selection?.input.resolveComponent && format==='zip') {
           selection.input.reportAssembly = summary=>{
             if (!summary) return;
@@ -345,8 +481,15 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
         bytes = await convert();
         selectedToken = selection?.token;
       } else {
+        // Legacy callers without a preview selection export the current file.
+        const {selection} = req.body;
+        const before = selection===undefined ? undefined : await checkFreecadFiles(root,source,selection);
         const {archive,readPublished} = await publishedInput(id,source);
         bytes = await nativeExport(root,source,'FCStd',archive,readPublished);
+        if (before) {
+          const after = await checkFreecadFiles(root,source,selection);
+          if (after.some((stat,i)=>stat.ino!==before[i].ino || stat.ctime!==before[i].ctime)) throw changed();
+        }
       }
       await publish(bytes,selectedToken);
     });
@@ -363,6 +506,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
         try {
           for (const writer of writers) if (writer!==id) releases.push(store.acquire(writer));
           return await modify(id,async () => {
+            await requireAcceptance(history,id);
             if ((await store.project(id)).partId!==partId ||
                 (!pendingExport.revision && await lastRestore(id)!==pendingExport.restore)) throw changed();
             if (!assembly) return publish(bytes,pendingExport.token,true);
@@ -383,6 +527,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
       if (bytes.length > limit) throw new HttpError(413, tr('导出文件过大', 'Export file is too large'));
       const target = await safePath(root,relative,false);
       const checked = selectedToken ? await checkSelection(()=>inputFor(id,source),selectedToken) : undefined;
+      if (chatTarget!==undefined) await checkChatTarget(id,chatTarget,checked?.input);
       if (catia && (action==='stock-prism' || method==='stock-prism' || historyFeatures?.some(row=>row.kind==='stock'))) {
         const first=historyFeatures?.[0], input=checked?.input;
         const stock=input?.revision && !input.resolveComponent
@@ -459,22 +604,7 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
         await fs.mkdir(path.dirname(target),{recursive:true});
         await fs.writeFile(target,bytes,{flag:'wx'});
       }
-      // The file (and any receipt) is already published. Neither bookkeeping failure
-      // can roll it back, and retrying the export would create another file.
-      const warnings:string[]=[];
-      try {
-        await history.snapshot(id,'导出后 · '+name,'after-save');
-        savedHistory=true;
-      } catch (error) {
-        console.warn('Could not snapshot the published export',error);
-        warnings.push(tr('未能记录导出后的历史版本。','Could not save the export history snapshot.'));
-      }
-      try { await store.touch(id); }
-      catch (error) {
-        console.warn('Could not update the project timestamp after export',error);
-        warnings.push(tr('未能更新项目修改时间。','Could not update the project modification time.'));
-      }
-      if (warnings.length) historyWarning=warnings.join(' ');
+      ({savedHistory,historyWarning} = await recordExport(id,name));
       return true;
     }
     events.emit(id,'artifacts_changed',{});
@@ -493,14 +623,16 @@ export function exportRoutes(app: Express, store: Store, history: History, modif
     const stem = path.basename(String(req.query.name || '')).replace(new RegExp(`\\.${format}$`, 'i'), '').replace(/[^\p{L}\p{N}._ -]/gu, '_').replace(/^[. ]+/, '').slice(0, 100) || 'model';
     const name = `${stem}.${format}`, relative = `exports/${format}/${new Date().toISOString().replace(/[-:.]/g, '')}/${name}`;
     await store.project(id);
-    await modify(id, async () => {
+    const {savedHistory,historyWarning} = await modify(id, async () => {
+      await requireAcceptance(history,id);
       const target = await safePath(store.workspace(id), relative, false);
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, bytes, { flag: 'wx' });
-      await history.snapshot(id, `导出后 · ${name}`, 'after-save');
-      await store.touch(id);
+      return recordExport(id,name);
     });
-    events.emit(id, 'artifacts_changed', {}); events.emit(id, 'history_changed', {});
-    res.status(201).json({ path: relative, name, size: bytes.length });
+    events.emit(id, 'artifacts_changed', {});
+    if (savedHistory) events.emit(id, 'history_changed', {});
+    res.status(201).json({ path: relative, name, size: bytes.length, historyWarning });
   });
+  return plugins;
 }

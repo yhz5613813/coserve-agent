@@ -98,6 +98,42 @@ def _full_inward_sweep(parts):
                for (start, span), (next_start, _) in zip(arcs, following))
 
 
+def _mixed_profiles(faces):
+    """Sample actual planar trim edges in wire order, keeping holes distinct from outer contours."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+    from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line, GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_WIRE
+
+    for index, shape in enumerate(faces[:128]):
+        face = TopoDS.Face_s(shape)
+        if BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane:
+            continue
+        outer = BRepTools.OuterWire_s(face)
+        for wire in cad._shapes(face, TopAbs_WIRE)[:32]:
+            explorer = BRepTools_WireExplorer(TopoDS.Wire_s(wire), face)
+            segments = []
+            kinds = set()
+            while explorer.More() and len(segments) < 32:
+                edge = explorer.Current()
+                curve = BRepAdaptor_Curve(edge)
+                kind = curve.GetType()
+                span = curve.LastParameter() - curve.FirstParameter()
+                if kind == GeomAbs_Line:
+                    segments.append({"line_mm": round(span, 7)})
+                elif kind == GeomAbs_Circle:
+                    arc = curve.Circle()
+                    segments.append({"radius_mm": round(arc.Radius(), 7), "sweep_deg": round(math.degrees(span), 7),
+                                     "center_mm": [round(t, 7) for t in arc.Location().Coord()]})
+                else:
+                    break
+                kinds.add(kind)
+                explorer.Next()
+            if not explorer.More() and len(kinds) == 2:
+                yield {"face": index, "inner": not wire.IsSame(outer), "segments": segments}
+
+
+
 def analyze_step(source):
     """Return JSON geometry without retaining the transferred shape."""
     return analyze_reference_step(source)[0]
@@ -224,6 +260,17 @@ def analyze_reference_step(source):
         bodies.pop()
         if "bodies" not in truncated:
             truncated.append("bodies")
+    # Keep the report bounded. A semicircular trim may be split at a periodic seam.
+    # These are per-face measurements, never inferred through-hole counts.
+    if single and any(span < math.tau - 1e-8 for parts in groups.values() for *_, span in parts):
+        profiles = []
+        for profile_row in _mixed_profiles(faces):
+            topology["mixed_planar_profiles"] = profiles
+            profiles.append(profile_row)
+            if len(profiles) > 8 or len(json.dumps(result, allow_nan=False)) > 6400:
+                profiles.pop()
+                truncated.append("mixed_planar_profiles")
+                break
     # Reserve space for truncation markers and retain individual face evidence.
     for key in ordered:
         owner, radius, axis, origin, limits = key

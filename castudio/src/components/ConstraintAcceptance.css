@@ -1,0 +1,9 @@
+.acceptance{display:grid;gap:8px;white-space:normal;padding:10px;line-height:1.45;font-size:13px;overflow-wrap:anywhere}
+.acceptance p{margin:0;color:var(--embed-muted,var(--muted,#64666a))}
+.acceptance-list{max-height:min(40vh,340px);overflow:auto}
+.acceptance-item,.acceptance-list>p{padding:8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 13%,transparent)}
+.acceptance-item>div{display:flex;gap:6px;margin-top:6px}
+.acceptance button{border-radius:6px;border:1px solid color-mix(in srgb,currentColor 24%,transparent);padding:5px 9px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.acceptance button:hover,.acceptance button[aria-pressed=true]{background:color-mix(in srgb,currentColor 9%,transparent)}
+.acceptance button[data-vote=resolved][aria-pressed=true]{color:var(--cad-pass,#26845b)}
+.acceptance button[data-vote=revise][aria-pressed=true]{color:var(--cad-fail,#c24632)}

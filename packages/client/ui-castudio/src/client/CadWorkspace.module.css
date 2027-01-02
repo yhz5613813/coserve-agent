@@ -28,3 +28,23 @@
 @media (hover: hover) {
   .open:hover { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
 }
+
+.parameterReview {
+  width: min(400px, calc(100vw - 48px));
+  padding: 22px;
+  margin: auto;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.parameterReview::backdrop { background: rgb(0 0 0 / 32%); }
+.parameterReview strong { font-size: 16px; }
+.parameterReview p { margin: 6px 0 14px; }
+.parameterReview > div { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28vh; overflow: auto; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); font-variant-numeric: tabular-nums; }
+.parameterReview footer { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+.parameterReview button { font: inherit; cursor: pointer; padding: 6px 14px; color: inherit; background: transparent; border-radius: var(--dsw-radius-sm); border: 0.5px solid var(--dsw-alias-border-l2); }
+.parameterReview button:last-child { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); }
+.parameterReview button:disabled { opacity: .6; cursor: progress; }

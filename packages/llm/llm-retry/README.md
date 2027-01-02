@@ -25,11 +25,13 @@ Mount `@deepseek-ai/dsh-llm-retry` to retry failed model requests at durable age
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount this plugin when agent runs should recover from transient model-request failures — rate limits, server errors, timeouts, transport errors — instead of ending the turn. It is the executor: the retry policy itself lives on each provider adapter's configuration, and this package has no configuration of its own.
+Mount this plugin when agent runs should recover from transient model-request failures — rate limits, server errors, timeouts, transport errors — instead of ending the turn. Each provider adapter owns the retry policy for failed requests.
 
 ### When to choose it
 
-Choose it when a composition runs the agent loop and wants durable request recovery. The plugin is a function plugin with no config; provider adapters such as `dsh-llm-deepseek` and `dsh-llm-pi-ai` own the `retryPolicy` for their routes, and multi-provider adapters place it inside each provider profile. Skip it when calls go through `ctx.llm.stream()` directly without the agent loop: those consumers remain single-attempt because a raw stream cannot separate already-emitted chunks durably.
+Choose it when a composition runs the agent loop and wants durable request recovery. Provider adapters such as `dsh-llm-deepseek` and `dsh-llm-pi-ai` own the `retryPolicy` for their routes, and multi-provider adapters place it inside each provider profile. Skip it when calls go through `ctx.llm.stream()` directly without the agent loop: those consumers remain single-attempt because a raw stream cannot separate already-emitted chunks durably.
+
+When a provider reports a length cutoff, `maxOutputContinuations` permits five additional steps per turn by default. Set it to zero on this plugin to disable the fallback. Each admitted continuation adds a logged notice to the model history and may incur another request charge. A specialized policy can take precedence or veto recovery. Cancellation and pending input prevent automatic continuation. The original output stays in the conversation and partial tool calls are discarded.
 
 ### Minimal configuration
 
@@ -47,7 +49,7 @@ Choose it when a composition runs the agent loop and wants durable request recov
 - name: '@deepseek-ai/dsh-llm-retry'
 ```
 
-Omitting `retryPolicy` selects normal mode with five retries for `TOOL_CALL_FORMAT`, `EMPTY_RESPONSE`, `RATE_LIMIT`, `SERVER`, `TIMEOUT`, and `TRANSPORT`, exponential backoff from 500 ms to 10 seconds, and 10 percent jitter. Normal mode can change its finite budget, eligible codes, and backoff. Always mode asks downstream recovery first and imposes no retry limit of its own. In either mode, the [agent loop](../../core/agent-loop/README.md#understand-the-implementation) offers only the first empty response in a step for recovery.
+Omitting `retryPolicy` gives `TOOL_CALL_FORMAT`, `EMPTY_RESPONSE`, `RATE_LIMIT`, `SERVER`, `TIMEOUT`, and `TRANSPORT` a shared budget of five retries per step. On pi-ai routes, at most one of those retries may follow a `TIMEOUT`. An explicit normal policy uses its configured budget and eligible codes without that extra limit. Backoff defaults to 500 ms doubling up to 10 seconds with 10 percent jitter. Always mode asks downstream recovery first and imposes no retry limit of its own. In either mode, the [agent loop](../../core/agent-loop/README.md#understand-the-implementation) offers only the first empty response in a step for recovery.
 
 The adapter maps explicit Qwen4 and Glimmer tool parser failures to `TOOL_CALL_FORMAT`. For recognized Qwen4 and Muse Glimmer models it also rejects invalid completed argument objects and leading unparsed call markup when tools are available. Transport failures, cancellation and length limits retain their own handling. The default policy allows up to three regenerations with progressively more specific syntax checks in the same step within the provider retry budget. The loop records a format hint in runtime context, retains completed tool results and discards every call from the failed attempt. The next step refreshes the context and clears the hint.
 

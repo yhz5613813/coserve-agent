@@ -83,3 +83,15 @@ describe('cadPart projection', () => {
       [], SessionLogOffset(suffix.seq + 1), session.header, session.inheritedEventCount)).toThrow()
   })
 })
+
+it('keeps a historical reference separate before and after creating an independent target', async () => {
+  const { ctx, session } = await harness()
+  const reference = '<cad-reference>' + JSON.stringify({
+    projectId: 'root', part: 'z-bracket', partId: 'Z', name: 'z_bracket', folder: 'parts/z-bracket/', revision: 'old',
+  }) + '</cad-reference>'
+  say(session, reference + ' 请创建独立的 L 支架')
+  expect(partOf(ctx, session)).toBeNull()
+  session.append('cad/created-target', { projectId: 'root', slug: 'l-bracket', name: 'L 支架', partId: 'L' })
+  say(session, reference)
+  expect(partOf(ctx, session)).toEqual({ projectId: 'root', slug: 'l-bracket', name: 'L 支架' })
+})

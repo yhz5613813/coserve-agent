@@ -29,12 +29,13 @@ def offset_part(path, radius=8):
 
 
 class CandidateViewsTest(unittest.TestCase):
-    def detail(self, root, name, camera, error=None):
+    def detail(self, root, name, camera, error=None, bodies=None, extra=()):
         job = root / name
         job.mkdir()
         (job / "source.step").write_bytes((root / "source.step").read_bytes())
         (job / "camera.json").write_text(json.dumps(camera), encoding="utf-8")
-        result = subprocess.run([sys.executable, "-B", str(WORKER), "--candidate-views", "detail"],
+        selection = [] if bodies is None else ["--include-bodies", *map(str, bodies)]
+        result = subprocess.run([sys.executable, "-B", str(WORKER), "--candidate-views", "detail", *selection, *extra],
                                 cwd=job, capture_output=True, text=True)
         self.assertFalse((job / "geometry.json").exists())
         if error:
@@ -46,6 +47,36 @@ class CandidateViewsTest(unittest.TestCase):
         with Image.open(job / "views.png") as image:
             self.assertEqual((image.format, image.size), ("PNG", (1600, 1200)))
             return image.convert("L")
+
+    def test_isolate_occluded_bodies_in_model_coordinates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            writer = STEPControl_Writer()
+            # A foreground plate covers two blocks centered at X=94 and X=106.
+            for x, y, width in [(80, -10, 40), (92, 0, 4), (104, 0, 4)]:
+                box = BRepPrimAPI_MakeBox(gp_Pnt(x, y, 48), width, 2, 4).Shape()
+                self.assertEqual(writer.Transfer(box, STEPControl_AsIs), IFSelect_RetDone)
+            self.assertEqual(writer.Write(str(root / "source.step")), IFSelect_RetDone)
+            camera = dict(position=[100, -30, 50], target=[100, 0, 50], up=[0, 0, 1], height=24)
+            full = self.detail(root, "full", camera)
+            pair = self.detail(root, "pair", camera, bodies=[3, 2])
+            single = self.detail(root, "single", camera, bodies=[3])
+            for view, expected in [(full, [True, True, True]), (pair, [True, False, True]), (single, [False, False, True])]:
+                background = view.getpixel((800, 100))
+                self.assertEqual([view.getpixel((x, 600)) < background - 10 for x in (500, 800, 1100)], expected)
+            self.detail(root, "missing", camera, "outside this STEP", bodies=[2, 4])
+            filtered = self.detail(root, "filtered", camera, extra=["--exclude-bodies", "1"])
+            self.assertIsNone(ImageChops.difference(pair, filtered).getbbox())
+            marked = self.detail(root, "marked", camera, extra=["--exclude-bodies", "1", "--label-bodies", "3"])
+            changed = ImageChops.difference(filtered, marked)
+            self.assertIsNotNone(changed.crop((1090, 590, 1110, 610)).getbbox())
+            self.assertIsNone(changed.crop((0, 0, 1000, 1200)).getbbox())
+            self.detail(root, "covered", camera, "not visible", extra=["--label-bodies", "1", "3"])
+            self.detail(root, "none", camera, "No bodies left", extra=["--exclude-bodies", "1", "2", "3"])
+            self.detail(root, "wrong", camera, "outside this STEP", extra=["--label-bodies", "4"])
+            self.detail(root, "excluded", camera, "within the selected", extra=["--exclude-bodies", "1", "--label-bodies", "1"])
+            self.detail(root, "duplicate", camera, "unique positive", extra=["--label-bodies", "2", "2"])
+            self.detail(root, "negative", camera, "unique positive", extra=["--exclude-bodies", "-1"])
 
     def test_detail(self):
         with tempfile.TemporaryDirectory() as folder:

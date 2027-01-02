@@ -97,7 +97,7 @@ export function validateTree(tree:any): Node[] | undefined {
 type ModelRecord = {
   manifest?:Buffer;
   /** Small facts from these same bytes. No capture authority is implied. */
-  manifestInfo?:{engine:unknown;geometry_kind:unknown;design_status:unknown;hasCapture:boolean};
+  manifestInfo?:{engine:unknown;geometry_kind:unknown;design_status:unknown;hasCapture:boolean;notebookSolid?:boolean};
   legacyCapture?:true;
   observedAnalysis?:number;
   observedParameters?:string[];
@@ -162,7 +162,10 @@ export async function modelRecord(root:string,source:string,bytes:Buffer,archive
       if (includeManifest) {
         result.manifest=contents;
         result.manifestInfo={engine:record.engine,geometry_kind:record.geometry_kind,
-          design_status:record.design_status,hasCapture:record.design_capture!==undefined};
+          design_status:record.design_status,hasCapture:record.design_capture!==undefined,
+          notebookSolid:record.schema_version===1 && record.geometry_kind==='solid' && !!design &&
+            typeof record.template==='string' && !!record.template.trim() && record.design_status===undefined &&
+            typeof record.engine==='string' && /^cadflow [0-9]+\.[0-9]+\.[0-9]+$/.test(record.engine)};
       }
       // Only the frozen source can distinguish pre-capture scripts with
       // sliders from deliberate symbolic graphs that have no capture.

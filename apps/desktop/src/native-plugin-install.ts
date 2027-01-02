@@ -65,7 +65,7 @@ export async function installNativePlugin(
     const title = zh ? '从本机安装 CAD 插件' : 'Install a CAD plugin from this computer'
     const pick = await dialog.showOpenDialog(owner, { title, properties: ['openFile'], filters: [{ name: 'ZIP', extensions: ['zip'] }] })
     if (pick.canceled || pick.filePaths.length !== 1 || !valid()) return { state: 'cancelled' }
-    const filename = pick.filePaths[0] as string
+    const filename = pick.filePaths[0]!
     const file = await open(filename, 'r')
     let bytes: Buffer
     try {

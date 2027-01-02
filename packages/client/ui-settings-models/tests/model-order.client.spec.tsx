@@ -27,7 +27,7 @@ function Editor(props: {
     ? <DeepSeekModelsEditor {...shared} defaultContextWindow={undefined} defaultMaxTokens={undefined} />
     : <ModelListEditor
       {...shared} probe={{ settingsNs: 'llm-pi-ai' }} onBusyChange={() => {}}
-      operations={{ discoverModels: vi.fn(), storeCredential: vi.fn(), removeCredential: vi.fn(), writeSettings: vi.fn() }}
+      operations={{ discoverModels: vi.fn(), credentialAvailable: vi.fn(), storeCredential: vi.fn(), removeCredential: vi.fn(), writeSettings: vi.fn() }}
     />
 }
 
@@ -114,6 +114,7 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
     render(<Editor family={family} initial={[{ id: 'first' }, { id: 'second' }]} changed={changed} />)
     const source = handle(1)
     expect(source.getAttribute('aria-description')).toBe(en.reorderModelHelp)
+    source.scrollIntoView = vi.fn()
     source.focus()
     fireEvent.keyDown(source, { key: 'ArrowUp' })
     fireEvent.keyDown(source, { key: 'Enter' })
@@ -121,6 +122,7 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
     fireEvent.keyDown(source, { key: 'ArrowDown' })
     expect(handle(2)).toBe(source)
     expect(document.activeElement).toBe(source)
+    expect(source.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
     fireEvent.keyDown(source, { key: 'ArrowDown' })
     expect(changed).toHaveBeenCalledExactlyOnceWith([{ id: 'second' }, { id: 'first' }])
     fireEvent.keyDown(source, { key: 'ArrowUp' })

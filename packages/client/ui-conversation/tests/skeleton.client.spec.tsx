@@ -135,6 +135,7 @@ function mount(
     omitSummaryRow?: boolean
     /** Classify the selected child as a subagent instead of an ordinary fork. */
     summaryOrigin?: 'subagent'
+    displayTitle?: string
     /** Insert a first-level subagent between the root and selected child. */
     nestedSubagent?: boolean
     /** A composer block another plugin raised for this session. */
@@ -158,7 +159,7 @@ function mount(
     running: false, retainedBy: {}, blank: false, updatedAt: 2,
   }
   const childRow = {
-    id: SID, displayTitle: 'Child', parentId: options.nestedSubagent === true ? parent : root,
+    id: SID, displayTitle: options.displayTitle ?? 'Child', parentId: options.nestedSubagent === true ? parent : root,
     cwd: '/projects/one', running: false, retainedBy: { mainView: 1 }, blank: options.summaryBlank ?? false, updatedAt: 3,
     ...(options.summaryOrigin === undefined ? {} : { origin: options.summaryOrigin }),
   }
@@ -523,6 +524,14 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByText('Child').tagName).toBe('SPAN')
     fireEvent.click(root)
     expect(b.open).toHaveBeenCalledWith(sid('root'))
+  })
+
+  it('uses the workspace breadcrumb when a title begins with a read-only CAD reference', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, {
+      displayTitle: '  <cad-reference> {"name":"Bearing"}</cad-reference>',
+    })
+    expect(b.view.getByText('one')).toBeTruthy()
+    expect(b.view.queryByText(/Bearing/)).toBeNull()
   })
 
   it('keeps intermediate subagent breadcrumbs navigable and the current crumb read-only', () => {

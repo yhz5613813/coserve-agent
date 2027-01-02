@@ -13,11 +13,7 @@ import * as ToolCastudio from '@deepseek-ai/dsh-tool-castudio'
 const fixture = '../../../../castudio/tests/notebook-feedback-fixture.ts'
 const { notebookServer } = await import(fixture) as {
   notebookServer(firstTrim:boolean, mode:'legacy'|'oversized'): Promise<{
-    url: string
-    project: string
-    dir: string
-    done: Promise<void>
-    close(): Promise<void>
+    url: string; project: string; dir: string; done: Promise<void>; close(): Promise<void>
     target: { id: string; partId: string; slug: string; name: string; revision: null; dirty: boolean }
   }>
 }

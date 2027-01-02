@@ -157,7 +157,7 @@ it('opens a single turn disclosure on demand, labels independent views and reset
 it('asks for the picture once the card is in view', () => {
   const face = mount(revision)
   expect(screen.getByRole('status').textContent).toBe(zh.drawing)
-  expect(face.draw).toHaveBeenCalledWith('root', { ...revision, cacheScope: JSON.stringify(['s','root',1]) }, false)
+  expect(face.draw).toHaveBeenCalledWith('root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, false)
   expect(screen.queryByRole('button')).toBeNull()
 })
 
@@ -169,12 +169,12 @@ it('shows both versions, counts every edit and opens their comparison', () => {
   expect(screen.getAllByRole('listitem').map(item => [item.textContent, item.hasAttribute('data-unplaced')]))
     .toEqual([['宽度 80 → 95 mm', false], ['圆角 2 → 3 mm', true]])
   fireEvent.click(screen.getByRole('button', { name: zh.openComparison }))
-  expect(face.openResult).toHaveBeenCalledWith('s', 'root', { ...revision, cacheScope: JSON.stringify(['s','root',1]) }, drawing)
+  expect(face.openResult).toHaveBeenCalledWith('s', 'root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, drawing)
 })
 
 it('separates references from nominal checks and preserves drawing evidence', async () => {
-  mount(revision, { drawing: { ...drawing, checks: [{ title:'外径',status:'pass',actual:'165 mm' }],
-    references:[{ title:'轮廓随图',evidence:{ image:1,x:10,y:30 } }] } })
+  mount(revision, { drawing: { ...drawing, checks: [{title:'外径',status:'pass',actual:'165 mm'}],
+    references:[{title:'轮廓随图',evidence:{image:1,x:10,y:30}}] } })
   const list=screen.getByText('约束 · 2 项 · 1 参考 · 数值全部吻合').closest('details')!
   expect(list.open).toBe(true)
   expect([...list.querySelectorAll('i')].map(el=>el.textContent)).toEqual(['参考','数值'])
@@ -182,7 +182,7 @@ it('separates references from nominal checks and preserves drawing evidence', as
 })
 
 it('expands a reference-only result without requiring a measurement', () => {
-  mount(revision, { drawing: { ...drawing, checks: [], references:[{ title:'开口朝外' }] } })
+  mount(revision, { drawing: { ...drawing, checks: [], references:[{title:'开口朝外'}] } })
   expect(screen.getByText('已生成，参考项待核对')).toBeTruthy()
   expect(screen.getByText('开口朝外').closest('details')?.open).toBe(true)
 })
@@ -240,7 +240,7 @@ it('marks a cached pass as historical and suppresses the pass headline when the 
   expect(screen.queryByText(zh.checksPassed)).toBeNull()
 })
 
-it.each([zh, en])('shows a signed side reading as unresolved without a numeric pass ($checkSide)', (messages) => {
+it.each([zh, en])('shows a signed side reading as unresolved without a numeric pass ($checkSide)', messages => {
   mount({ kind: 'check', request: 'job' }, { drawing: {
     ...drawing, snapshot: { run: 'job', sourceHash: 'new' }, images: ['data:a'], notes: [],
     loose: [{ tone: 'plain', label: '', to: -2, unit: 'mm', check: { kind: 'side' } }],
@@ -250,7 +250,7 @@ it.each([zh, en])('shows a signed side reading as unresolved without a numeric p
   expect(screen.queryByText(messages.checksPassed)).toBeNull()
 })
 
-it.each([zh, en])('shows surface samples as measurements only ($checkSurfaceSample)', (messages) => {
+it.each([zh, en])('shows surface samples as measurements only ($checkSurfaceSample)', messages => {
   mount({ kind: 'check', request: 'job' }, { drawing: {
     ...drawing, snapshot: { run: 'job', sourceHash: 'new' }, images: ['data:a'], notes: [], loose: [
       { tone: 'plain', label: '', to: 3.5, unit: 'mm', check: { kind: 'surface_sample', evidence: 'Rim' } },
@@ -281,7 +281,7 @@ it('reports a failed drawing with its reason and draws it again on request', () 
   const face = mount(revision, { error: '模型文件读取失败' })
   expect(screen.getByRole('status').textContent).toContain('模型文件读取失败')
   fireEvent.click(screen.getByRole('button', { name: zh.retry }))
-  expect(face.redraw).toHaveBeenCalledWith('root', { ...revision, cacheScope: JSON.stringify(['s','root',1]) }, false)
+  expect(face.redraw).toHaveBeenCalledWith('root', {...revision, cacheScope: JSON.stringify(['s','root',1])}, false)
 })
 
 it('omits the geometry check card of a Turn that published a model', () => {

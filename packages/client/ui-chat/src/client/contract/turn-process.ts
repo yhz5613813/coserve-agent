@@ -1,4 +1,4 @@
-import type { ChatNode } from './chat-nodes.ts'
+import type { TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 /** Current process range and finalized answer boundary derived from one Turn. */
 export interface TurnProcessSpec {
@@ -46,13 +46,10 @@ export function isSubagentDelegationTool(name: string): boolean {
 }
 
 /**
- * Keep live, stopped, and failed Turns open.
- * @param node - Node carrying the owning Turn.
+ * Only a completed Turn may hide its process behind the summary.
+ * @param turn - owning Turn, if available.
  * @returns whether whole-Turn collapse is unavailable.
  */
-export function turnProcessAlwaysOpen(node: ChatNode | undefined): boolean {
-  const location = node?.location
-  if (location?.kind !== 'turn' && location?.kind !== 'step') return false
-  const reason = location.turn.end?.data.reason.kind
-  return location.turn.status === 'open' || reason === 'aborted' || reason === 'interrupted' || reason === 'error'
+export function turnProcessAlwaysOpen(turn: TurnLocation | undefined): boolean {
+  return turn !== undefined && (turn.status === 'open' || turn.end?.data.reason.kind !== 'completed')
 }

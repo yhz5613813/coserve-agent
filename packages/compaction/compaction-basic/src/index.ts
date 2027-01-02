@@ -343,11 +343,14 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold.
+    // Results the model has not read yet are shortened only if the read ones do not relieve enough.
     if (prune !== undefined) {
-      prune.pruneSession(agent.session)
-      measurement = meter.measure(agent.session, header)
+      for (const keepUnread of [true, false]) {
+        prune.pruneSession(agent.session, { keepUnread })
+        measurement = meter.measure(agent.session, header)
+        if (measurement.totalTokens < spec.thresholdTokens) return null
+      }
     }
-    if (measurement.totalTokens < spec.thresholdTokens) return null
 
     let result: CompactionResult | null = null
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {

@@ -77,7 +77,7 @@ CAD 图片随当前请求发送到所选模型，支持云端和本地服务。�
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-deepseek-api-key)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
-启用[主动压缩](../../compaction/compaction-basic/README.zh.md#use-this-package)时，`models[].contextWindow`（未声明时使用 `defaultContextWindow`）必须大于生效请求的 `maxTokens` 与压缩策略 `headroomTokens` 之和。请求未覆盖输出上限时，使用模型的 `maxTokens` 或适配器默认值。小窗口部署应在容量范围内配置余量；降低 `thresholdRatio` 可以提早压缩。
+启用[主动压缩](../../compaction/compaction-basic/README.zh.md#use-this-package)时，模型元数据和请求正文共用同一输出预算。模型或路由设置的输出上限默认至多占上下文窗口的一半。调用方显式传入的 `maxTokens` 优先。
 
 <a id="endpoint-and-wire-format"></a>
 ### 端点与协议格式

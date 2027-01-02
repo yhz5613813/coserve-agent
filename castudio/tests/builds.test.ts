@@ -43,7 +43,7 @@ test('first build advertises controls before publication and rebuilds the edited
     assert.equal(first.edits?.[0].step, 0.5);
     const entry = path.join(f.workspace, 'body.py');
     await assert.rejects(fs.access(entry), { code: 'ENOENT' });
-    assert.equal((await finish(f.builds, f.id, first.id)).state, 'succeeded');
+    assert.equal((await f.builds.read(f.id, first.id, 8000)).state, 'succeeded');
     await f.builds.publish(f.id, first.id);
     const saved = await fs.readFile(entry, 'utf8');
     const candidate = withSourceValues(saved, { WIDTH: 32.5, HEIGHT: 8 });
@@ -55,6 +55,49 @@ test('first build advertises controls before publication and rebuilds the edited
     assert.deepEqual(sourceParameters(await fs.readFile(entry, 'utf8')).map(p => [p.name,p.value,p.step]),
       [['WIDTH',32.5,0.5], ['HEIGHT',8,undefined]]);
     assert.equal((await f.history.publications(f.id)).length, 2);
+  } finally { await f.cleanup(); }
+});
+test('build and publication identify an unread editable literal without changing it or claiming geometric effect', async () => {
+  const f = await fixture();
+  try {
+    const source = [
+      'from pathlib import Path', '# ---- params: dimensions ----',
+      '偏移 = -3.5 # ui: number(label="width")', 'width = 12.0 # ui: number(label="偏移")',
+      'pitch = 2', 'shadow = 7', 'scale = 3', 'count = 4',
+      '# ---- feature: first ----', 'alias = width', 'half = alias / 2', 'scale = scale * 2',
+      'count += 1', 'first = half + pitch', 'def local(shadow): return shadow',
+      '# ---- feature: second ----', 'second = pitch + scale + count',
+      'note = "偏移" # 偏移', 'internal = 99',
+      'Path("part.step").write_text("#1=MANIFOLD_SOLID_BREP(%s)" % (first + second))', '',
+    ].join('\n');
+    const first = await f.builds.start(f.id, 'part.py', null, undefined, 'cadflow', source);
+    const run = await finish(f.builds, f.id, first.id);
+    assert.equal(run.state, 'succeeded', run.log);
+    assert.deepEqual(run.unreferencedParameters, {count: 1, examples: [{name: '偏移', line: 3}]});
+    assert.match(run.log, /未被引用.*偏移.*第 3 行/);
+    const receipt = await f.builds.publish(f.id, run.id);
+    assert.deepEqual(receipt.unreferencedParameters, run.unreferencedParameters);
+    const entry = path.join(f.workspace, 'part.py');
+    assert.equal(await fs.readFile(entry, 'utf8'), source);
+    const edited = withSourceValues(source, {偏移: -4.5}).replace('half + pitch', 'half + pitch + 偏移');
+    const next = await f.builds.start(f.id, 'part.py', source, undefined, 'cadflow', edited);
+    const rebuilt = await finish(f.builds, f.id, next.id);
+    assert.equal(rebuilt.state, 'succeeded', rebuilt.log);
+    assert.equal(rebuilt.unreferencedParameters, undefined);
+    await f.builds.publish(f.id, next.id);
+    assert.equal(await fs.readFile(entry, 'utf8'), edited);
+  } finally { await f.cleanup(); }
+});
+test('dynamic lookup and ambiguous bindings do not produce unused parameter warnings', async () => {
+  const f = await fixture();
+  try {
+    for (const use of ['print(globals()["size"])', 'size = 5', 'def read(size): return size', 'import math as size']) {
+      const source = 'size = 4 # ui: number()\n' + use + '\n';
+      const started = await f.builds.start(f.id, 'part.py', null, undefined, 'cadflow', source);
+      const run = await finish(f.builds, f.id, started.id);
+      assert.equal(run.state, 'succeeded', run.log);
+      assert.equal(run.unreferencedParameters, undefined, use);
+    }
   } finally { await f.cleanup(); }
 });
 test('local edits build only the verified input and reject stale, shared and out-of-range edits', async () => {
@@ -77,6 +120,39 @@ test('local edits build only the verified input and reject stale, shared and out
     assert.deepEqual(run.edits?.map(e => [e.name,e.from,e.to]), [['R',5,6]]);
     assert.equal((await f.builds.file(f.id, run.id, 'dims.txt')).toString(), '((6.0, 4), 4)');
     assert.equal(await fs.readFile(path.join(f.workspace,'plate.py'),'utf8'), source);
+  } finally { await f.cleanup(); }
+});
+test('Unicode parameter bindings survive manual publication, protected candidates and feature edits', async () => {
+  const f = await fixture();
+  try {
+    const source = 'plate.py', file = path.join(f.workspace,source);
+    const code = ['from pathlib import Path','# ---- params: inputs ----',
+      '净宽 = 20.0 # note # more # ui: slider(10, 40, step=2, unit="mm", label="开口宽度")',
+      '数量 = 2 # ui: number(1, 4)', '# ---- feature: cut ----', 'area = 净宽 * 数量',
+      '# ---- feature: finish ----', '外净宽 = 0 # 净宽', 'Path("plate.step").write_text(f"#1=MANIFOLD_SOLID_BREP({area})")'].join('\r\n');
+    const publish = async (start: {id:string}) => {
+      const run = await finish(f.builds,f.id,start.id);
+      assert.equal(run.state,'succeeded',run.log);
+      const {revision} = await f.builds.publish(f.id,run.id);
+      assert.ok(revision);
+      return revision;
+    };
+    const baseRevision = await publish(await f.builds.start(f.id,source,null,null,'cadflow',code));
+    const partId = (await f.store.project(f.id)).partId;
+    const manual = (candidate:string) => f.builds.start(f.id,source,code,null,'cadflow',candidate,{partId,baseRevision,manualRebuild:true});
+    for (const invalid of [code.replace('20.0','44.0'),code.replace('= 2 #','= 2.5 #'),code.replace('20.0','22.0')+'\nprint(1)'])
+      await assert.rejects(manual(invalid));
+    const edited = withSourceValues(code,{净宽:22});
+    const revision = await publish(await manual(edited));
+    const view = await f.history.features(f.id,revision);
+    assert.deepEqual(view.parameterLinks[0],{source,name:'净宽',label:'开口宽度',value:22,unit:'mm',features:[{name:'cut',line:5}]});
+    assert.equal(await fs.readFile(file,'utf8'),edited);
+    const target = {partId,baseRevision:revision,expectedSourceHash:createHash('sha256').update(edited).digest('hex')};
+    for (const candidate of [code,edited.replace('净宽 *','22 *'),edited.replace('area =','净宽 = 22.0\narea ='),edited.replace('unit="mm"','unit="cm"')])
+      await assert.rejects(f.builds.start(f.id,source,undefined,null,'cadflow',candidate,target),/净宽/);
+    const parameterEdit = {revision,line:5,name:'净宽',from:22,to:24};
+    await publish(await f.builds.start(f.id,source,undefined,null,'cadflow',undefined,{...target,parameterEdit}));
+    assert.equal(await fs.readFile(file,'utf8'),edited.replace('22.0','24.0'));
   } finally { await f.cleanup(); }
 });
 test('shared parameter edits require the exact published feature lines and change only the pinned candidate', async () => {
@@ -603,6 +679,22 @@ test('failed and cancelled processes cannot replace project outputs; project loc
     const other = await f.store.createProject('另一个项目'); await assert.rejects(() => f.builds.read(other.id, running.id), /不存在/);
   } finally { await f.cleanup(); }
 });
+test('build history validates the project once and omits private archive metadata', async t => {
+  const f = await fixture();
+  try {
+    for (let i = 0; i < 20; i++) {
+      const id = String(i).padStart(36, '0');
+      await jsonWrite(path.join(f.store.projectRoot(f.id), 'builds', id, 'run.json'),
+        { id, createdAt: new Date(i * 1000).toISOString(), state: 'succeeded', archivedDesign: { manifestHash: 'private' } });
+    }
+    const project = t.mock.method(f.store, 'project');
+    const runs = await f.builds.list(f.id);
+    assert.equal(project.mock.callCount(), 1);
+    assert.equal(runs.length, 20);
+    assert.ok(runs[0].createdAt > runs[19].createdAt);
+    assert.ok(runs.every(run => !('archivedDesign' in run)));
+  } finally { await f.cleanup(); }
+});
 test('interrupted records are recovered without publishing partial workspace files', async () => {
   const f = await fixture();
   try {
@@ -666,4 +758,272 @@ test('cancel terminates a Python process tree before a background child can writ
     await assert.rejects(fs.access(path.join(f.root, 'late.txt')));
     const probe = await f.builds.runtime.probe(python); assert(!probe.message.includes('\uFFFD')); assert.match(probe.message, /CadFlow/);
   } finally { await f.cleanup(); }
+});
+
+test('manual rebuild survives stale AI feature code, later publications and restore', async () => {
+  const f = await fixture();
+  try {
+    const source = 'part.py', file = path.join(f.workspace, source);
+    const original = ['from pathlib import Path', '# ---- params ----', 'W = 25.0 # ui: slider(1,80,unit="mm")', 'H = 4',
+      '# ---- feature: body ----', 'body = W * H', 'Path("part.step").write_text(f"#1=MANIFOLD_SOLID_BREP({body})")', ''].join('\r\n');
+    const edited = withSourceValues(original, { W: 32.5, H: 8 });
+    const publish = async (run: {id:string}) => {
+      const result = await finish(f.builds, f.id, run.id);
+      assert.equal(result.state,'succeeded',result.log);
+      await f.builds.publish(f.id,run.id);
+      return (await f.history.publications(f.id))[0];
+    };
+    const ai = async (candidate:string) => f.builds.start(f.id,source,undefined,null,'cadflow',candidate,{
+      partId:(await f.store.project(f.id)).partId,baseRevision:(await f.history.publications(f.id))[0].id,
+      expectedSourceHash:createHash('sha256').update(await fs.readFile(file)).digest('hex'),
+    });
+    await publish(await f.builds.start(f.id,source,null,null,'cadflow',original));
+    const manual = await publish(await f.builds.start(f.id,source,original,null,'cadflow',edited));
+    const bevel = (s:string) => s.replace('body = W * H','body = W * H - 1');
+    await assert.rejects(ai(bevel(original)), /W.*32\.5/);
+    assert.deepEqual(manual.manualEdits?.map(e=>[e.name,e.from,e.to]), [['W',25,32.5],['H',4,8]]);
+    assert.equal(await fs.readFile(file,'utf8'),edited);
+    assert.equal((await f.history.publications(f.id)).length,2);
+    const change = await publish(await ai(bevel(edited)));
+    assert.match(await fs.readFile(path.join(f.workspace,'part.step'),'utf8'),/259.0/);
+    await assert.rejects(ai(original), /32\.5/);
+    await assert.rejects(ai(edited.replace('W = 32.5','W = 65 / 2')), /W/);
+    await assert.rejects(ai(edited.replace('body = W * H','body = 25 * H # W')), /W/);
+    await assert.rejects(ai(edited.replace('body = W * H','W = 25\nbody = W * H')), /W/);
+    await assert.rejects(ai(edited.replace('unit="mm"','unit="cm"')), /W/);
+    await f.history.restorePublication(f.id,manual.id,change.id,'restore-edited');
+    await assert.rejects(ai(bevel(original)), /32\.5/);
+    assert.equal(await fs.readFile(file,'utf8'),edited);
+  } finally { await f.cleanup(); }
+});
+
+test('OCCT round trip keeps manual dimensions when adding a chamfer', {skip: !process.env.STUDIO_TEST_OCP}, async () => {
+  const f = await fixture();
+  try {
+    const source = 'plate.py', file = path.join(f.workspace,source);
+    const original = `# ---- params ----
+W = 25.0
+H = 4.0
+# ---- feature: plate ----
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+solid = BRepPrimAPI_MakeBox(W,20.,H).Shape()
+writer = STEPControl_Writer()
+writer.Transfer(solid,STEPControl_AsIs)
+writer.Write("plate.step")
+`;
+    const bevel = (code:string) => code.replace('writer =',`from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopoDS import TopoDS
+edges = TopExp_Explorer(solid,TopAbs_EDGE)
+cut = BRepFilletAPI_MakeChamfer(solid)
+cut.Add(1.,TopoDS.Edge_s(edges.Current()))
+solid = cut.Shape()
+writer =`);
+    const publish = async (run:{id:string}) => {
+      const result = await finish(f.builds,f.id,run.id);
+      assert.equal(result.state,'succeeded',result.log);
+      await f.builds.publish(f.id,run.id);
+    };
+    await publish(await f.builds.start(f.id,source,null,null,'cadflow',original));
+    const adjusted = withSourceValues(original,{W:32.5,H:8});
+    await publish(await f.builds.start(f.id,source,original,null,'cadflow',adjusted));
+    const base = {partId:(await f.store.project(f.id)).partId,baseRevision:(await f.history.publications(f.id))[0].id,
+      expectedSourceHash:createHash('sha256').update(await fs.readFile(file)).digest('hex')};
+    await assert.rejects(f.builds.start(f.id,source,undefined,null,'cadflow',bevel(original),base),/32\.5/);
+    await publish(await f.builds.start(f.id,source,undefined,null,'cadflow',bevel(adjusted),base));
+    execFileSync(python,['-c',`from OCP.STEPControl import STEPControl_Reader
+from OCP.BRepBndLib import BRepBndLib
+from OCP.Bnd import Bnd_Box
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+r=STEPControl_Reader()
+r.ReadFile("plate.step")
+assert r.TransferRoots()==1
+s=r.OneShape()
+b=Bnd_Box()
+BRepBndLib.AddOptimal_s(s,b,False,False)
+assert all(abs(a-v)<1e-6 for a,v in zip(b.Get(),[0,0,0,32.5,20,8])),b.Get()
+g=GProp_GProps()
+BRepGProp.VolumeProperties_s(s,g)
+assert 5180 < g.Mass() < 5200,g.Mass()`],{cwd:f.workspace});
+  } finally { await f.cleanup(); }
+});
+
+test('right-hand manual rebuild commits under the build lock, then AI preserves the new version', async () => {
+  const f = await fixture(), {app,builds}=await createApp(f.root), server=createServer(app);
+  await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));
+  const url='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/projects/'+f.id+'/builds';
+  const post=(body:object, suffix='')=>fetch(url+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  try {
+    const source='part.py', partId=(await f.store.project(f.id)).partId;
+    const code='# ---- params ----\nW = 25.0 # ui: slider(1,100)\nH = 4\n# ---- feature: plate ----\narea = W * H\nfrom pathlib import Path\nPath("part.step").write_text(f"#1=MANIFOLD_SOLID_BREP({area})")\n';
+    const initial=await builds.start(f.id,source,null,null,'cadflow',code);
+    await finish(builds,f.id,initial.id);
+    const baseRevision=(await builds.publish(f.id,initial.id)).revision;
+    const changed=withSourceValues(code,{W:32.5,H:8});
+    const owner = { client: 'chat', windowId: 'window-1' };
+    const draft = async (windowId: string, dirty: boolean, kind = 'slider') => {
+      const status = await fetch(url.replace(/builds$/, 'draft'), {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ partId, client: owner.client, windowId, dirty, kind }),
+      });
+      assert.equal(status.status, 200);
+    };
+    const request={partId,baseRevision,source,expectedSource:code,candidate:changed,manualRebuild:true,parameterDraft:owner};
+    // A source edit in this window and a slider in another window both veto an automatic publication.
+    await draft(owner.windowId, true, 'source');
+    for (const other of [false, true]) {
+      if (other) { await draft(owner.windowId, true); await draft('window-2', true); }
+      const attempted = await post(request);
+      assert.equal(attempted.status, 202);
+      const blocked = await finish(builds, f.id, (await attempted.json()).id);
+      assert.equal(blocked.state, 'succeeded', blocked.error);
+      assert.equal(blocked.publishedRevision, undefined);
+      assert.equal((await f.history.publications(f.id)).length, 1);
+      assert.equal((await post({ partId, baseRevision, parameterDraft: owner }, '/' + blocked.id + '/publish')).status, 409);
+    }
+    await draft('window-2', false);
+    const res=await post(request);
+    assert.equal(res.status,202);
+    const run=await finish(builds,f.id,(await res.json()).id);
+    assert.equal(run.state,'succeeded',run.error);
+    const [manual]=await f.history.publications(f.id);
+    assert.ok(run.publishedRevision);
+    assert.equal(manual.id,run.publishedRevision);
+    assert.deepEqual(manual.protectedParameters,['W','H']);
+    assert.ok(!JSON.stringify(run).includes(owner.windowId));
+    assert.equal((await post({partId,baseRevision},'/'+run.id+'/publish')).status,200);
+    await draft(owner.windowId, false);
+    assert.equal((await f.history.publications(f.id)).length,2);
+    assert.equal((await post(request)).status,409);
+    const args={source,partId,baseRevision:manual.id,expectedSourceHash:createHash('sha256').update(changed).digest('hex')};
+    for (const candidate of [code,changed.replace('W * H','25 * H')+'print(W)\n',changed.replace('area =','W -= 7.5\narea =')])
+      assert.equal((await post({...args,candidate})).status,409);
+    assert.equal((await post({source,partId,baseRevision:manual.id,expectedSource:changed,candidate:code})).status,409);
+    const candidate=withSourceValues(changed,{W:35})+'def unrelated():\n    W = 1\n    return W\n';
+    const change={name:'W',from:32.5,to:35};
+    for (const parameterChanges of [[],[change,change],[{...change,from:20}],[{...change,to:2}]])
+      assert.ok((await post({...args,candidate,parameterChanges})).status>=400);
+    assert.equal((await post({...args,candidate:withSourceValues(candidate,{H:4}),parameterChanges:[change]})).status,409);
+    const valid=await post({...args,candidate,parameterChanges:[change]});
+    assert.equal(valid.status,202);
+    const allowed=await finish(builds,f.id,(await valid.json()).id);
+    assert.equal(allowed.state,'succeeded');
+    assert.equal(allowed.publishedRevision,undefined);
+    await builds.publish(f.id,allowed.id);
+    assert.equal(await fs.readFile(path.join(f.workspace,source),'utf8'),candidate);
+    assert.equal((await f.history.publications(f.id)).length,3);
+  } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(ok=>server.close(()=>ok())); await f.cleanup(); }
+});
+
+test('older releases protect successive edits without run files and ignore the abandoned branch', async () => {
+  const f=await fixture();
+  try {
+    const source='legacy.py', file=path.join(f.workspace,source), partId=(await f.store.project(f.id)).partId;
+    const first='# ---- params ----\nW = 25\nH = 4\nT = 3\n# ---- feature: shape ----\nbody = box(W,H,T)\n';
+    let base:string|null=null;
+    const old=async (code:string)=>{
+      await fs.writeFile(file,code);
+      const requestId=crypto.randomUUID();
+      const p=await f.history.publish(f.id,{requestId,primarySource:source,sources:[source],archive:'builds/'+requestId},
+        new Map([['legacy.step',Buffer.from('legacy')]]),base);
+      base=p.id;
+      return p;
+    };
+    const adjusted=withSourceValues(first,{W:33,H:8});
+    await old(first); await old(withSourceValues(first,{W:33})); const both=await old(adjusted);
+    const other=await old(withSourceValues(adjusted,{T:7}));
+    const restored=await f.history.restorePublication(f.id,both.id,other.id,'reset');
+    const target={partId,baseRevision:restored.id,expectedSourceHash:createHash('sha256').update(adjusted).digest('hex')};
+    await assert.rejects(f.builds.start(f.id,source,undefined,null,undefined,first,target),/W=33.*H=8|H=8.*W=33/);
+    const run=await f.builds.start(f.id,source,undefined,null,undefined,adjusted+'body = bevel(body)\n',target);
+    assert.deepEqual(run.protectedParameters?.sort(),['H','W']);
+    await finish(f.builds,f.id,run.id);
+  } finally {await f.cleanup();}
+});
+
+const manualPlate = '# ---- params ----\nW = 25.0 # ui: slider(1,100)\nH = 4\n# ---- feature: plate ----\narea = W * H\nfrom pathlib import Path\nPath("part.step").write_text(f"#1=MANIFOLD_SOLID_BREP({area})")\n';
+for (const scenario of ['multiple STEP files','modified STEP','late notification failure','late run persistence failure','saved drawer edit'] as const) {
+  test('manual publication preserves the rebuild after '+scenario, async () => {
+    const f=await fixture();
+    try {
+      const source='part.py', file=path.join(f.workspace,source);
+      const original=manualPlate+(scenario==='multiple STEP files'?'Path("other.step").write_text("#1=MANIFOLD_SOLID_BREP(2)")\n':'');
+      const first=await f.builds.start(f.id,source,null,null,'cadflow',original);
+      await finish(f.builds,f.id,first.id);
+      const baseRevision=(await f.builds.publish(f.id,first.id,false,{primaryModel:'part.step'})).revision;
+      const scope={partId:(await f.store.project(f.id)).partId,baseRevision};
+      let saved=original;
+      if (scenario==='modified STEP') await fs.appendFile(path.join(f.workspace,'part.step'),'external');
+      if (scenario==='saved drawer edit') {
+        saved=withSourceValues(original,{W:32.5});
+        await fs.writeFile(file,saved);
+        await assert.rejects(f.builds.start(f.id,source,undefined,null,'cadflow',original+'# add chamfer\n',
+          {...scope,expectedSourceHash:createHash('sha256').update(saved).digest('hex')}),/32\.5/);
+      }
+      let persisted=false;
+      if (scenario==='late run persistence failure') {
+        const service=f.builds as unknown as { persist:(project:string,run:import('../shared/types').BuildRun)=>Promise<void> };
+        const persist=service.persist.bind(service);
+        service.persist=async (project,run)=>{
+          if (run.publishedRevision && !persisted) { persisted=true; throw Object.assign(new Error('simulated write error'),{code:'EPERM'}); }
+          return persist(project,run);
+        };
+      }
+      let notifications=0;
+      const automatic={recordsFor:async()=>[],changed:()=>{
+        notifications++;
+        if (scenario==='late notification failure') throw new Error('notification failed');
+      }};
+      const adjusted=withSourceValues(saved,{W:32.5,H:8});
+      const start=await f.builds.start(f.id,source,saved,null,'cadflow',adjusted,{...scope,manualRebuild:true},automatic);
+      const run=await finish(f.builds,f.id,start.id);
+      assert.equal(run.state,'succeeded',run.error);
+      assert.ok(run.artifacts.length);
+      if (scenario==='multiple STEP files' || scenario==='modified STEP') {
+        assert.equal(run.publishedRevision,undefined);
+        assert.equal(await fs.readFile(file,'utf8'),original);
+        let confirmation: {primaryModel?:string; confirmFiles?:string}={};
+        await assert.rejects(f.builds.publish(f.id,run.id,false,scope),(error:Error & {models?:string[];confirmFiles?:string})=>{
+          if (scenario==='multiple STEP files') {
+            if (!error.models?.includes('part.step')) return false;
+            confirmation={primaryModel:'part.step'};
+          } else {
+            if (!error.confirmFiles) return false;
+            confirmation={confirmFiles:error.confirmFiles};
+          }
+          return true;
+        });
+        await f.builds.publish(f.id,run.id,false,{...scope,...confirmation});
+      } else {
+        assert.ok(run.publishedRevision);
+        assert.equal(notifications,1);
+        if (scenario==='late run persistence failure') assert.equal(persisted,true);
+      }
+      const receipt=await f.builds.publish(f.id,run.id,false,scope);
+      const releases=await f.history.publications(f.id);
+      assert.equal(releases.length,2);
+      assert.equal(releases[0].id,receipt.revision);
+      assert.equal(await fs.readFile(file,'utf8'),adjusted);
+      assert.deepEqual(releases[0].manualEdits?.map(e=>[e.name,e.from,e.to]),[['W',25,32.5],['H',4,8]]);
+      assert.deepEqual(releases[0].protectedParameters,['W','H']);
+    } finally { await f.cleanup(); }
+  });
+}
+
+test('a first legacy release retains its recorded manual edit after restore without a predecessor', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const source = 'plate.py', adjusted = withSourceValues(manualPlate, {W: 33});
+  await fs.writeFile(path.join(f.workspace, source), adjusted);
+  const first = await f.history.publish(f.id, {
+    requestId: 'legacy', primarySource: source, sources: [source], archive: 'builds/legacy',
+    manualEdits: [{name: 'W', label: 'Width', from: 25, to: 33}],
+  }, new Map([['part.step', Buffer.from('model')]]), null);
+  const restored = await f.history.restorePublication(f.id, first.id, first.id, 'restore');
+  const target = {partId: (await f.store.project(f.id)).partId, baseRevision: restored.id,
+    expectedSourceHash: createHash('sha256').update(adjusted).digest('hex')};
+  await assert.rejects(f.builds.start(f.id, source, undefined, null, 'cadflow', manualPlate, target), /W=33/);
 });

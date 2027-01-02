@@ -49,6 +49,18 @@ test('a mixed local region reports only direct inputs with shared usage and no i
   assert.equal(context.groups[1].parameters.length, 0);
 });
 
+test('a sampled surface group includes later occurrences without assigning them a source feature', () => {
+  const faces = Array.from({ length: 15 }, (_, face) => ({ mesh: face === 14 ? 2 : 0, face }));
+  const rows = featureTree([], new Map([['surface', faces]]));
+  const context = localFeatures(rows, [], new Set(faces.map(f => f.mesh + ':' + f.face)));
+  assert.equal(context.truncated, true);
+  assert.equal(context.groups[0].selected, 15);
+  assert.equal(context.groups[0].meshCount, 2);
+  assert.equal(context.groups[0].faces.length, 12);
+  assert.equal(context.groups[0].faces[1].mesh, 2);
+  assert.equal(context.groups[0].source, undefined);
+});
+
 test('feature groups use surviving geometry, not STEP order or ambiguous assignments', () => {
   const faces = readFaces(plate(20, 16, 5, 4)).reverse();
   const groups = featureRegions(faces, [['bore', -2, -2, 0, 2, 2, 5]]);
@@ -58,6 +70,14 @@ test('feature groups use surviving geometry, not STEP order or ambiguous assignm
   const rows = featureTree([{ ...node, name: 'stock', line: 2 }, node], groups);
   assert.equal(rows[1].faces[0].diameterMm, 4);
   assert.equal(rows[1].faces[0].radiusMm, 2);
+  const focused = localFeatures(featureTree([{ ...node, excerpt: 'plate = cut(plate, bore)' }], groups), [], new Set(['0:6', '0:2']), 'frozen');
+  assert.equal(focused.groups[0].excerpt, 'plate = cut(plate, bore)');
+  assert.equal(focused.groups[0].faces[0].surface, 'cylinder');
+  assert.equal(focused.groups[0].faces[0].inward, true);
+  assert.equal(focused.groups[0].faces[0].boundsMm?.length, 6);
+  assert.equal(focused.groups[1].faces[0].surface, 'plane');
+  assert.equal(focused.groups[1].faces[0].normal?.length, 3);
+  assert.equal(focused.groups[1].excerpt, undefined);
   assert.deepEqual(rows[1].faces[0].centerMm, [0, 0, 2.5]);
   assert.deepEqual(rows.map(r => [r.name, r.order, r.faces.length]), [['stock', 1, 0], ['bore', 2, 1], ['平面', null, 6]]);
   const duplicates = featureTree([node, { ...node, line: 12 }], groups);

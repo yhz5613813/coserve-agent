@@ -41,7 +41,7 @@ import { derivePresentationPolicy, type CollapseTiming, type FoldedReplies } fro
 import { CHAT_FLOW_INJECT, CHAT_NODE_INJECT } from '../src/client/apply.ts'
 import { ChatView } from '../src/client/chat/ChatView.tsx'
 import { ChatFlow } from '../src/client/chat/ChatFlow.tsx'
-import { en, zh, pt } from '../src/client/locale.ts'
+import { de, en, es, fr, ja, pt, ru, zh } from '../src/client/locale.ts'
 import { AssistantNodeView } from '../src/client/chat/AssistantNodeView.tsx'
 import { CommandNodeView, ManualCompactionNodeView } from '../src/client/chat/CommandNodeView.tsx'
 import {
@@ -384,6 +384,7 @@ function makeHarness(
   init: HarnessUpdate = {},
   sessionOverrides: Partial<TestSessionSnapshot> = {},
   chatSnapshot?: ChatSnapshot,
+  t = makeTranslate(zh, commonZh),
 ) {
   const {
     chat: initialChat, nodes, partial, runningCalls, turnTimings, turnEnds, turnUsages,
@@ -440,7 +441,6 @@ function makeHarness(
   const foldedReplies = createSnapshotStore<FoldedReplies>('all')
   const performanceUsage = createSnapshotStore<'compact' | 'detailed'>('detailed')
   const originRenderer = createSnapshotStore<UserChainState>({ renderer: undefined })
-  const t = makeTranslate(zh, commonZh)
   const toolOwners: ToolOwner[] = []
   const usePerformanceUsage = bindSnapshotSelector(performanceUsage)
   const useOriginRenderer = bindSnapshotSelector(originRenderer)
@@ -2633,7 +2633,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
     expect(statuses.map(status => status.textContent)).toEqual([
-      '已达到输出 token 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
+      '回复未完成本次输出已达模型上限，已有内容已保留。可让模型分段完成剩余部分，或换用支持更长输出的模型。',
     ])
     expect(view.queryByText('本轮运行失败')).toBeNull()
   })
@@ -3584,7 +3584,28 @@ describe('ChatView', () => {
     expect(view.container.textContent).not.toMatch(/已完成|EMPTY_RESPONSE|private diagnostic/)
   })
 
-  it.each(['max-tokens', 'blocked'] as const)('does not announce a %s turn as completed', (kind) => {
+  it.each(Object.entries({ zh, en, ja, es, fr, de, ru, pt }))('keeps partial output and announces truncation in %s', (_locale, dict) => {
+    const snapshot = chatSnapshotFixture({
+      nodes: [user(1, 'go'), toolResult(2, 'read-api', 'read'), assistant(3, '先检查并创建'), turnMaxTokens(4)],
+      turnTimings: new Map([[1, { startTime: 1_000, endTime: 758_000 }]]),
+      turnEnds: new Map([[1, 4]]),
+      turnEndReasons: new Map([[1, { kind: 'max-tokens' }]]),
+    })
+    const h = makeHarness({}, {}, snapshot, makeTranslate(dict, commonEn))
+    const view = render(<h.ChatView {...h.props} />)
+    const control = turnProcessControl(view.container)
+    expect(control?.textContent).toBe(dict['message.turnProcess.truncated'])
+    expect(control?.disabled).toBe(true)
+    const announcements = view.getAllByRole('status').map(row => row.textContent)
+    expect(announcements).toContain(dict['message.turnProcess.truncated'])
+    expect(announcements).not.toContain(dict['message.turnProcess.worked'])
+    expect(announcements).toContain(dict['message.maxTokens'] + dict['message.maxTokens.hint'])
+    expect(view.getByText('先检查并创建')).toBeTruthy()
+    expect(view.container.querySelector('[data-turn-process-hidden]')).toBeNull()
+    expect(view.container.textContent).not.toContain(dict['message.turnProcess.took'])
+  })
+
+  it.each(['forked', 'blocked'] as const)('does not announce a %s turn as completed', (kind) => {
     const h = makeHarness({ chat: chatSnapshotFixture({
       nodes: [user(1, 'go'), assistant(2, 'partial')],
       turnEnds: new Map([[1, 3]]),

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent } from 'electron'
 import type { DesktopLocale } from './locale.ts'
-import { WELCOME_IPC, type WelcomeFolderResult, type WelcomeMode, type WelcomeOperations } from './welcome-api.ts'
+import { isWelcomeProfile, WELCOME_IPC, type WelcomeFolderResult, type WelcomeMode, type WelcomeOperations } from './welcome-api.ts'
 
 /** Host-side welcome operations; the welcome window owns the native folder picker and hands its selection to the Host. */
 export type WelcomeHostOperations = Omit<WelcomeOperations, 'chooseProjectsFolder'> & {
@@ -117,11 +117,11 @@ export async function openWelcomeWindow(
     } else throw new Error('desktop welcome: invalid analytics event')
   })
   ipcMain.handle(WELCOME_IPC.takeNotice, async (event) => { assertSender(event); return operations.takeNotice() })
-  ipcMain.handle(WELCOME_IPC.saveApiKey, async (event, value: unknown, baseURL: unknown) => {
+  ipcMain.handle(WELCOME_IPC.saveApiKey, async (event, value: unknown, profile: unknown) => {
     assertSender(event)
     if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value)) return { ok: false }
-    if (baseURL !== undefined && (typeof baseURL !== 'string' || !/^https?:\/\/[\x21-\x7e]+$/.test(baseURL))) return { ok: false }
-    return operations.saveApiKey(value, baseURL)
+    if (!isWelcomeProfile(profile)) return { ok: false }
+    return operations.saveApiKey(value, profile)
   })
   ipcMain.handle(WELCOME_IPC.projectsFolder, async (event) => { assertSender(event); return operations.projectsFolder() })
   ipcMain.handle(WELCOME_IPC.chooseProjectsFolder, async (event): Promise<WelcomeFolderResult> => {

@@ -1,0 +1,209 @@
+Language="VBSCRIPT"
+' Staged research parts only. The launcher supplies an isolated directory and phase.
+Dim root, phase, fs
+
+Sub WriteLog(message)
+    Set logFile = fs.OpenTextFile(root & "\" & phase & ".txt", 8, True)
+    logFile.WriteLine message
+    logFile.Close
+End Sub
+
+Sub Require(ok, message)
+    If Not ok Then Err.Raise 513, "OfflineValidation", message
+End Sub
+
+Sub Change(parameter, label, initial, target)
+    WriteLog label & " observed=" & parameter.Value
+    If phase = "edit" Then
+        Require Abs(parameter.Value - initial) < 0.000001, "Unexpected initial " & label
+        parameter.Value = target
+    End If
+    Require Abs(parameter.Value - target) < 0.000001, "Unexpected edited " & label
+End Sub
+
+Sub Drive(sketch, kind, label, initial, target)
+    Set chosen = Nothing
+    expected = initial
+    If phase = "reopen" Then expected = target
+    For Each item In sketch.Constraints
+        WriteLog sketch.Name & " constraint=" & item.Name & " type=" & item.Type
+        If item.Type = kind Then
+            WriteLog "dimension=" & item.Dimension.Value & " mode=" & item.Mode
+            If Abs(item.Dimension.Value - expected) < 0.000001 Then
+                Require (chosen Is Nothing), "Ambiguous " & label
+                Set chosen = item
+            End If
+        End If
+    Next
+    Require Not (chosen Is Nothing), "Missing " & label
+    Require chosen.Mode = 0, "Expected driving dimension"
+    Change chosen.Dimension, label, initial, target
+End Sub
+
+Function NumberMM(text)
+    NumberMM = CDbl(Replace(text, ".", Mid(CStr(1.5), 2, 1)))
+End Function
+
+' Apply the changed native dimensions independently. This does not test a shared root formula.
+Sub EditPockets(key, sketches, shapes)
+    Set file = fs.OpenTextFile(fs.GetParentFolderName(root) & "\" & key & ".changes", 1)
+    Require shapes.Count = CInt(file.ReadLine)+1 And sketches.Count = shapes.Count, "Pocket count"
+    Require Not file.AtEndOfStream, "No requested edits"
+    Do Until file.AtEndOfStream
+        fields = Split(file.ReadLine, " ")
+        Require UBound(fields) = 3, "Invalid change"
+        index = CInt(fields(0))
+        Set pocket = shapes.Item("Cut_" & index)
+        Set circle = sketches.Item("Circle_" & index)
+        Require TypeName(pocket) = "Pocket" And pocket.Sketch.Name = circle.Name, "Unexpected profile"
+        initial = NumberMM(fields(2))
+        target = NumberMM(fields(3))
+        Select Case fields(1)
+            Case "radius"
+                Drive circle, 14, "radius", initial, target
+            Case "position"
+                Drive circle, 1, "offset", initial, target
+            Case "floor"
+                Change pocket.SecondLimit.Dimension, "floor", -initial, -target
+            Case "end"
+                Change pocket.FirstLimit.Dimension, "end", initial, target
+            Case Else
+                Err.Raise 514, "OfflineValidation", "Unsupported edit"
+        End Select
+    Loop
+    file.Close
+End Sub
+
+Sub CheckPart(key)
+    Require CATIA.Documents.Count = 0, "Occupied session"
+    source = root & "\" & key & ".CATPart"
+    edited = root & "\" & key & "_edited.CATPart"
+    If phase = "edit" Then
+        Require Not fs.FileExists(edited), "Existing SaveAs target"
+        exported = root & "\" & key & "_before.stp"
+    Else
+        source = edited
+        exported = root & "\" & key & "_after.stp"
+    End If
+    Require fs.FileExists(source) And Not fs.FileExists(exported), "Invalid staging files"
+    WriteLog "OPEN " & key
+    Set doc = CATIA.Documents.Open(source)
+    Require CATIA.Documents.Count = 1, "Unexpected open documents"
+    Set part = doc.Part
+    Set shapes = part.MainBody.Shapes
+    Set sketches = part.MainBody.Sketches
+    WriteLog "bodies=" & part.Bodies.Count & " shapes=" & shapes.Count & " sketches=" & sketches.Count
+    Require part.Bodies.Count = 1, "Expected one body"
+    bindingFile = fs.GetParentFolderName(root) & "\" & key & ".driver"
+    If fs.FileExists(bindingFile) And phase = "edit" Then
+        doc.ExportData root & "\" & key & "_stored.stp", "stp"
+    End If
+    part.Update
+    If phase = "edit" Then doc.ExportData exported, "stp"
+    If fs.FileExists(bindingFile) Then
+        Set file = fs.OpenTextFile(bindingFile, 1)
+        Require Not file.AtEndOfStream, "Missing parameter plan"
+        WriteLog "relations=" & part.Relations.Count
+        Do Until file.AtEndOfStream
+            fields = Split(file.ReadLine, " ")
+            Require UBound(fields) = 3, "Invalid parameter plan"
+            Require part.Relations.Count = CInt(fields(3)), "Formula count"
+            Set driver = part.Parameters.Item(fields(0))
+            Set relation = driver.OptionalRelation
+            Require (relation Is Nothing), "Root must be editable"
+            Change driver, fields(0), NumberMM(fields(1)), NumberMM(fields(2))
+        Loop
+        file.Close
+    ElseIf fs.FileExists(fs.GetParentFolderName(root) & "\" & key & ".changes") Then
+        EditPockets key, sketches, shapes
+    Else
+    Select Case key
+        Case "pattern4"
+            Require shapes.Count = 5 And sketches.Count = 5, "Four Pocket history"
+            Drive sketches.Item("Circle_1"), 14, "radius", 5, 6.25
+            Drive sketches.Item("Circle_1"), 1, "X offset", 48, 44
+        Case "mounting"
+            Require shapes.Count = 5 And sketches.Count = 5, "Mounting history"
+            Drive sketches.Item("Sketch_Circle_2"), 14, "radius", 5, 6
+        Case "boss"
+            Require shapes.Count = 2, "Boss history"
+            Change shapes.Item("Pad_Boss").FirstLimit.Dimension, "boss height", 14, 21
+            WriteLog "base-current=" & part.IsUpToDate(shapes.Item("Pad_Block")) & " sketch-current=" & part.IsUpToDate(sketches.Item("Sketch_Boss"))
+            WriteLog "boss-current=" & part.IsUpToDate(shapes.Item("Pad_Boss"))
+        Case "counterbore"
+            Require shapes.Count = 2, "Counterbore history"
+            Change shapes.Item("Bore_Counterbored").HeadDepth, "head depth", 4.5, 6
+        Case "blind"
+            Change shapes.Item("Bore_Blind").Diameter, "diameter", 14, 16
+        Case "through"
+            Change shapes.Item("Bore_Through").Diameter, "diameter", 9, 12
+        Case "paired"
+            Change shapes.Item("Bore_Blind").Diameter, "diameter", 10, 13
+        Case "positioned"
+            Change shapes.Item("Bore_Through").Diameter, "diameter", 12, 15
+        Case "recess"
+            Change shapes.Item("Pocket_Rect").FirstLimit.Dimension, "recess depth", 5, 9
+        Case "mixed", "reverse"
+            Change shapes.Item("Pocket_Rect").FirstLimit.Dimension, "window depth", 19, 11
+        Case Else
+            Require Left(key, 7) = "series_", "Unrecognized research case"
+            Set planFile = fs.OpenTextFile(fs.GetParentFolderName(root) & "\" & key & ".edit", 1)
+            plan = Split(planFile.ReadLine, " ")
+            planFile.Close
+            Require shapes.Count = CInt(plan(0))+1 And sketches.Count = shapes.Count, "Pocket count"
+            For index = 1 To CInt(plan(0))
+                Require shapes.Item(index+1).Name = "Cut_" & index, "Pocket order"
+                Require TypeName(shapes.Item(index+1)) = "Pocket", "Unexpected feature type"
+                Require sketches.Item("Circle_" & index).Constraints.Count = 3, "Missing constraints"
+            Next
+            If CInt(plan(0)) = 0 Then
+                Change shapes.Item("Pad_Block").FirstLimit.Dimension, "Pad limit", CDbl(plan(2)), CDbl(plan(3))
+            Else
+                Set circle = sketches.Item("Circle_" & plan(1))
+                Drive circle, 14, "radius", CDbl(plan(2)), CDbl(plan(3))
+                If CDbl(plan(4)) > 0 Then Drive circle, 1, "X offset", CDbl(plan(4)), CDbl(plan(5))
+            End If
+            If UBound(plan) = 7 Then
+                Set upperCut = shapes.Item("Cut_" & plan(1))
+                Change upperCut.SecondLimit.Dimension, "upper start", -CDbl(plan(6)), -CDbl(plan(7))
+            End If
+    End Select
+    End If
+    part.Update
+    Require part.IsUpToDate(shapes.Item(shapes.Count)), "Stale final shape"
+    WriteLog "UPDATED " & key
+    If phase = "edit" Then
+        doc.SaveAs edited
+        Require fs.FileExists(edited), "SaveAs failed"
+    Else
+        doc.ExportData exported, "stp"
+    End If
+    Require fs.FileExists(exported), "Missing STEP"
+    doc.Close
+    Require CATIA.Documents.Count = 0, "Document left open"
+    WriteLog "PASS " & key
+End Sub
+
+Sub RunTests()
+    Require CATIA.Documents.Count = 0, "Occupied session at entry"
+    Require StrComp(CATIA.FullName, CATIA.SystemService.Environ("CS_OFFLINE_EXE"), 1) = 0, "Unexpected CATIA installation"
+    WriteLog "EMPTY"
+    CATIA.DisplayFileAlerts = False
+    For Each key In Split(CATIA.SystemService.Environ("CS_OFFLINE_CASES"), ",")
+        CheckPart CStr(key)
+    Next
+    WriteLog "DONE"
+End Sub
+
+Sub CATMain()
+    root = CATIA.SystemService.Environ("CS_OFFLINE_DIR")
+    phase = CATIA.SystemService.Environ("CS_OFFLINE_PHASE")
+    If root = "" Or (phase <> "edit" And phase <> "reopen") Then Exit Sub
+    Set fs = CreateObject("Scripting.FileSystemObject")
+    On Error Resume Next
+    RunTests
+    If Err.Number <> 0 Then
+        detail = CStr(Err.Number) & " " & Err.Description
+        WriteLog "ERROR " & detail
+    End If
+End Sub

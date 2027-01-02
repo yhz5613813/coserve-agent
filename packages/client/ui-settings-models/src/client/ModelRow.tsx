@@ -1,6 +1,6 @@
 /** Shared model fields and actions for both adapter catalog editors. */
 
-import type { DragEvent, ReactNode } from 'react'
+import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconDragHandleOutlineRegular,
   IconTrashOutlineRegular, Tooltip, useRowDragPreview,
@@ -55,6 +55,12 @@ function rowHalf(event: DragEvent<HTMLElement>): 'before' | 'after' {
  */
 export function ModelRow(props: ModelRowProps): ReactNode {
   const { model, position, t, disabled } = props
+  const handle = useRef<HTMLButtonElement>(null)
+  // Keep keyboard moves visible before AnimatedRows starts the transition.
+  useLayoutEffect(() => {
+    const button = handle.current
+    if (button && button === button.ownerDocument.activeElement) button.scrollIntoView({ block: 'nearest' })
+  }, [position])
   const preview = useRowDragPreview(styles['modelDragPreview'] as string)
   const modelField = (field: 'id' | 'name') => (
     <label className={`${styles['modelField']} ${field === 'name' ? styles['modelName'] : ''}`}>
@@ -104,6 +110,7 @@ export function ModelRow(props: ModelRowProps): ReactNode {
           <button
             type="button"
             className={`${styles['iconButton']} ${styles['modelDragHandle']}`}
+            ref={handle}
             aria-label={`${t('reorderModel')} ${String(position)}`}
             aria-keyshortcuts="ArrowUp ArrowDown"
             aria-description={t('reorderModelHelp')}
@@ -171,14 +178,14 @@ export function ModelRow(props: ModelRowProps): ReactNode {
                 model={model} field={props.inputField} position={position}
                 fallback={props.inputFallback} disabled={disabled || props.inputLoading === true} t={t} onChange={props.onChange}
               />
-              {props.reasoningLevels !== undefined && props.reasoningLevels.length > 0
-                ? (
-                  <ModelReasoningEfforts
-                    model={model} levels={props.reasoningLevels} position={position} disabled={disabled} t={t} onChange={props.onChange}
-                  />
-                )
-                : null}
             </div>
+          )
+          : null}
+        {props.reasoningLevels !== undefined && props.reasoningLevels.length > 0
+          ? (
+            <ModelReasoningEfforts
+              model={model} levels={props.reasoningLevels} position={position} disabled={disabled} t={t} onChange={props.onChange}
+            />
           )
           : null}
       </div>

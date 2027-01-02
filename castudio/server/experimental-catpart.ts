@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { referenceWeightInputs, verifiedReferenceInputs } from '../shared/design-record.js';
+import { type DesignRecord, referenceWeightInputs, verifiedReferenceInputs } from '../shared/design-record.js';
 import { tr } from '../shared/i18n.js';
 import { indexHistoryDrivers } from '../shared/native-history.js';
 import { modelRecord } from './native-export.js';
@@ -149,7 +149,9 @@ export async function catpartSource(input:NativeInput, projects=input.root) {
   // of capture authority between selection and writing invalidates the menu.
   const headingIds=kind==='solid' && record.observedHeadingIds?.length ? record.observedHeadingIds : undefined;
   const legacyCapture=kind==='solid' && record.legacyCapture===true;
-  const token = createHash('sha256').update(record.manifest)
+  const token = createHash('sha256')
+    .update(JSON.stringify([root,source,archive,input.revision,input.componentIdentity]))
+    .update('\0').update(record.manifest)
     .update(legacyCapture || headingIds ? '\0solid-evidence:'+JSON.stringify({legacyCapture,headingIds}) : '')
     .update(referenceInputs.size ? '\0reference-poles:'+JSON.stringify([...referenceInputs]) : '').digest('hex');
   const operations=new Set(nodes.map(n=>n.op));
@@ -160,6 +162,8 @@ export async function catpartSource(input:NativeInput, projects=input.root) {
     !['cut','make_cut_rsolid','box','make_box_rsolid'].some(op=>operations.has(op)) &&
     nodes.some(n=>n.op.includes('circle') || n.op.includes('cylinder')));
   return {token,kind,manifest:record.manifest,parameters:design.parameters.map(p=>p.name),fixedHistory,
+    checkPlacement:kind==='solid' && nodes.some(n=>n.op==='rotate' || n.op==='make_rotate_rshape' ||
+      [n.frame.x_axis,n.frame.y_axis,n.frame.z_axis].some(a=>a.some(v=>v!==0 && Math.abs(v)!==1))),
     hasBoolean:kind==='solid' && ['cut','union','make_cut_rsolid','make_union_rsolid'].some(op=>operations.has(op)),
     referenceInputs, sheetPaths,
     referenceWeightNode:referenceInputs.size && Array.isArray(nodes[i].params.weights) ? nodes[i] : undefined,
@@ -305,6 +309,10 @@ async function checkedRuntime(config:WriterConfig, root:string, env:NodeJS.Proce
 function refusal(code:string) {
   let message:string;
   switch (code) {
+    case 'axis-profile': message=tr('此方向无法保留原始特征，且未通过静态实体核对。',
+      'The original features cannot be preserved in this orientation and a static solid was not verified.'); break;
+    case 'primitive-profile': message=tr('此特征组合无法保留建模历史，且未通过静态实体核对。可导出 STEP。',
+      'This combination of features cannot retain its history and a static solid was not verified. Export STEP instead.'); break;
     case 'history-limit': message=tr('历史已超出内置回放容量（最多 2,048 次展开、256 层）。',
       'This history exceeds the built-in replay limit of 2,048 expanded nodes or 256 levels.'); break;
     case 'upper-rectangular-pocket': message=tr('内置写入暂不支持从顶面切入的矩形盲槽。',
@@ -349,7 +357,7 @@ print(runpy.run_path(sys.argv[0])['check_profile'](design, checkout, sys.argv[2]
 /** With a route's pending map, share only concurrent compiler output for the same
  * manifest and evidence. Standalone callers always run their own check. */
 export async function profileRefusal(config:WriterConfig, part:Part, pending?:Map<string,Promise<string>>) {
-  if (!part.hasExtrusion && !part.hasCircles && !part.hasBoolean && !part.fixedHistory &&
+  if (!(config.bundled && part.checkPlacement) && !part.hasExtrusion && !part.hasCircles && !part.hasBoolean && !part.fixedHistory &&
       (part.kind!=='solid' || part.featureIds.size<=256)) return;
   const failure = new HttpError(503,config.bundled ? tr('无法检查 CATPart 轮廓。','Could not check the CATPart profile.')
     : tr('内置写入轮廓检查失败，请检查独立 Python 环境。',
@@ -360,7 +368,7 @@ export async function profileRefusal(config:WriterConfig, part:Part, pending?:Ma
       || inside(root,await fs.realpath(writer))) throw failure;
     const env:NodeJS.ProcessEnv = {};
     if (process.platform==='win32') env.SystemRoot=process.env.SystemRoot;
-    const checkout = part.hasCircles || part.hasBoolean || part.fixedHistory
+    const checkout = (config.bundled && part.checkPlacement) || part.hasCircles || part.hasBoolean || part.fixedHistory
       ? await checkedRuntime(config,root,env,path.dirname(writer),failure) : '';
     let result=pending?.get(part.token);
     if (!result) {
@@ -381,15 +389,184 @@ export async function profileRefusal(config:WriterConfig, part:Part, pending?:Ma
   throw failure;
 }
 
-export async function canWriteProfile(config:WriterConfig, part:Part):Promise<boolean> {
-  return !await profileRefusal(config,part);
+// This path deliberately has no source parameter bindings. A stale or invalid
+// publication is never an invitation to bypass the publication checks.
+const stepPrefix = 'step-solid:';
+// Keep in sync with independent_step_solid._screen. Reject before spawning OCCT.
+const maxInferredStep = 2_000_000;
+const stepRefusal=(code:string,message:string)=>({catpartRefusal:{code,message,alternatives:['STEP']}});
+async function stepIdentity(input:NativeInput) {
+  const {root,source,archive,revision,bytes,componentIdentity}=input;
+  if (bytes.length>maxInferredStep) return stepRefusal('step-size-limit',
+    tr('按 STEP 重建仅支持不超过 2 MB 的文件。','STEP reconstruction is limited to files up to 2 MB.'));
+  if (!bytes.subarray(0,512).includes('ISO-10303-21')) return;
+  const record=await modelRecord(root,source,bytes,archive,input.readPublished,true);
+  // An archive file may be selected directly, outside the current publication.
+  const managed=archive || /^(?:builds|parametric\/exports)\//i.test(source);
+  if (record?.issue || (managed && !record?.manifest) || (record?.manifestInfo?.design_status==='captured' && !record.design))
+    return stepRefusal('invalid-step-record',tr('STEP 与建模记录不符或记录缺失，请重新构建。','STEP and build record do not match or the record is missing. Rebuild the part.'));
+  if (record?.manifestInfo?.geometry_kind!==undefined && record.manifestInfo.geometry_kind!=='solid') return;
+  let axisDesign:DesignRecord|undefined;
+  if (record?.design && !record.capture) {
+    const {nodes,engine}=record.design;
+    if (nodes.some(node=>splineOps.has(node.op))) return;
+    if (!record.manifestInfo || (!record.manifestInfo.notebookSolid && record.manifestInfo.design_status!=='captured')) return;
+    if (nodes.every(node=>solidOps[engine].has(node.op))) {
+      // The isolated worker must independently confirm the feature layout
+      // refusal and replay the captured solid against the exact input bytes.
+      // Older publications omit geometry_kind. Require verified primitives,
+      // a single closed STEP solid and complete replay even for those records.
+      if ((!record.manifestInfo.notebookSolid && record.manifestInfo.engine!=='cadflow') ||
+          !nodes.some(n=>['cylinder','make_cylinder_rsolid','box','make_box_rsolid',
+            'polyline','make_polyline_wire','make_wire_from_edges_rwire','circle_profile',
+            'make_rectangle_wire','make_rectangle_face','make_circle_wire','make_circle_face','make_circle_redge'].includes(n.op))) return;
+      axisDesign=record.design;
+    }
+  }
+  const token=stepPrefix+createHash('sha256').update(JSON.stringify([root,source,archive,revision,componentIdentity]))
+    .update('\0').update(record?.manifest ?? '').update('\0').update(bytes).digest('hex');
+  return {token,axisDesign};
+}
+
+/** Only the internal desktop runtime may decode binary attachments. No project interpreter. */
+export async function readBundledCatpart(projects:string, bytes:Buffer, limit:number) {
+  const config=labConfig();
+  if (!config?.bundled) return;
+  const failure=new HttpError(422,tr('内置解析无法确认完整实体，请提供 STEP 或启用 CATIA 插件。',
+    'Cannot verify the complete solid. Provide STEP or enable the CATIA plugin.'));
+  if (bytes.length>16*1024*1024 || bytes.subarray(0,8).toString('latin1')!=='V5_CFV2\0') throw failure;
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'studio-native-reference-'));
+  try {
+    return await decodeReference(config,cwd,projects,bytes,limit,failure);
+  } finally {
+    await fs.rm(cwd,{recursive:true,force:true,maxRetries:5,retryDelay:150});
+  }
+}
+
+async function decodeReference(config:WriterConfig,cwd:string,projects:string,bytes:Buffer,limit:number,failure:HttpError) {
+  const root=await fs.realpath(projects);
+  for (const location of [config.python,path.dirname(config.python),writer,cwd])
+    if (inside(root,await fs.realpath(location))) throw failure;
+  const env:NodeJS.ProcessEnv={TMPDIR:cwd,TEMP:cwd,TMP:cwd,HOME:cwd};
+  if (process.platform==='win32') Object.assign(env,{SystemRoot:process.env.SystemRoot,USERPROFILE:cwd});
+  const checkout=await checkedRuntime(config,root,env,cwd,failure);
+  const script=isolated+'\nsys.modules["catpart"] = None\nrunpy.run_path(sys.argv[0])["workbench_reference"](pathlib.Path(sys.argv[1]))';
+  await fs.writeFile(path.join(cwd,'reference.CATPart'),bytes,{flag:'wx',mode:0o600});
+  const {stdout}=await run(config.python,['-I','-B','-X','utf8','-c',script,writer,checkout,root],
+    {cwd,env,windowsHide:true,timeout:60_000,maxBuffer:1024*1024});
+  const report=JSON.parse(stdout.trim().split('\n').at(-1)!);
+  const output=path.join(cwd,'reference.stp');
+  const file=await fs.lstat(output);
+  if (!file.isFile() || !file.size || file.size>limit || report.source!==createHash('sha256').update(bytes).digest('hex'))
+    throw failure;
+  const step=await fs.readFile(output);
+  if (report.step!==createHash('sha256').update(step).digest('hex')) throw failure;
+  return step;
+}
+
+const inferredLaunch = `${isolated}
+sys.modules["catpart"] = None
+runpy.run_path(sys.argv[0])["workbench_step_solid"](pathlib.Path(sys.argv[1]), sys.argv[2]=="write", axis=sys.argv[3]=="axis")`;
+
+async function inferSolid(config:WriterConfig, projects:string, input:NativeInput, axisDesign?:DesignRecord, limit?:number) {
+  const failure=new HttpError(503,tr('STEP 实体检查未完成，请检查内置写入环境。','STEP solid check failed. Check the built-in writer.'));
+  if (!config.bundled) throw failure;
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'studio-step-solid-'));
+  try {
+    const root=await fs.realpath(projects);
+    for (const location of [config.python,path.dirname(config.python),writer,cwd])
+      if (inside(root,await fs.realpath(location))) throw failure;
+    const env:NodeJS.ProcessEnv={TMPDIR:cwd,TEMP:cwd,TMP:cwd,HOME:cwd};
+    if (process.platform==='win32') Object.assign(env,{SystemRoot:process.env.SystemRoot,USERPROFILE:cwd});
+    const checkout=await checkedRuntime(config,root,env,cwd,failure);
+    await fs.writeFile(path.join(cwd,'source.step'),input.bytes,{flag:'wx'});
+    if (axisDesign) await fs.writeFile(path.join(cwd,'axis.json'),JSON.stringify(axisDesign),{flag:'wx'});
+    const {stdout}=await run(config.python,['-I','-B','-X','utf8','-c',inferredLaunch,writer,checkout,
+      limit===undefined ? 'probe' : 'write',axisDesign ? 'axis' : 'plain',root],
+      {cwd,env,windowsHide:true,timeout:limit===undefined ? 25_000 : 120_000,maxBuffer:1024*1024});
+    const report=JSON.parse(stdout.trim().split('\n').at(-1)!);
+    const sourceSha256=createHash('sha256').update(input.bytes).digest('hex');
+    if (report.source!==sourceSha256) throw failure;
+    if (report.supported===false) return {reason:typeof report.reason==='string' ? report.reason : 'unclassified'};
+    if (report.supported!==true) throw failure;
+    if (limit===undefined) return {sourceSha256};
+    const file=path.join(cwd,'result.CATPart'), stat=await fs.lstat(file);
+    if (!stat.isFile() || stat.size>limit || !stat.size)
+      throw new HttpError(422,tr('CATPart 文件无效或过大。','Invalid or oversized CATPart file.'));
+    const bytes=await fs.readFile(file);
+    if (createHash('sha256').update(bytes).digest('hex')!==report.output ||
+        bytes.subarray(0,7).toString('latin1')!=='V5_CFV2') throw failure;
+    if (report.explicitSolid !== undefined &&
+        (report.explicitSolid !== true || report.geometryRelease !== '2022Fall@3DExperience')) throw failure;
+    return {sourceSha256,bytes,explicitSolid:report.explicitSolid===true};
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw failure;
+  } finally { await fs.rm(cwd,{recursive:true,force:true}); }
+}
+
+// Map worker diagnostics to fixed text. Never expose paths, STEP names or Python errors.
+function unsupportedStep(reason?:string) {
+  switch (reason) {
+    case 'assembly': return tr('检测到装配结构。请用 CATIA 插件导出装配，或选择单个零件。','Assembly detected. Use the CATIA plugin for the assembly or select one part.');
+    case 'multiple-solids': return tr('文件包含多个实体。请单独导出各实体或使用 STEP。','Multiple solids detected. Export each solid separately or use STEP.');
+    case 'sealed-void': return tr('该实体有独立封闭内腔。请使用 STEP 保留内腔。','The solid has a separate enclosed cavity. Use STEP to preserve it.');
+    case 'elliptic-trim': return tr('暂不能完整写入此椭圆裁剪边界。可导出 STEP。','This elliptic trim cannot be preserved. STEP export is available.');
+    case 'trim-deviation': return tr('曲面边界与三维边不一致，无法确认闭合实体。请检查原始 STEP。','Surface trims disagree with 3D edges. Check the original STEP.');
+    case 'swept-or-spline': return tr('检测到旋转或样条曲面，内置写入尚不能保留完整实体。可导出 STEP。','Swept or spline faces cannot yet be written as a complete solid. Export STEP instead.');
+    case 'sphere-or-torus': return tr('球面或环面与其他边界组合，暂不能完整写入。可导出 STEP。','This combination of spherical or toroidal faces and trims is unsupported. Export STEP instead.');
+    case 'cone': return tr('暂不支持此锥面或其裁剪边界。可导出 STEP。','This conical face or its trims are unsupported. Export STEP instead.');
+    case 'curved-trims': return tr('暂不支持此实体的曲面相贯边界。可导出 STEP。','The intersecting surface trims are unsupported. Export STEP instead.');
+    case 'layout': return tr('已识别闭合实体，暂不支持此轮廓、孔位或方向。','Closed solid detected. This profile, hole layout or orientation is unsupported.');
+    default: return tr('未识别为可写入的毫米制单实体。可导出 STEP。','Expected one supported millimetre solid. STEP export is available.');
+  }
+}
+
+/** Probe only the internal bundled writer. Reuse concurrent checks, never stale results. */
+export async function stepSolidMenu(config:WriterConfig, projects:string, input:NativeInput, pending:Map<string,Promise<string>>) {
+  if (!config.bundled) return;
+  try {
+    const identity=await stepIdentity(input);
+    if (!identity || !('token' in identity)) return identity;
+    const {token,axisDesign}=identity;
+    let check=pending.get(token);
+    if (!check) {
+      if (pending.size>=4) throw new HttpError(503,tr('请等当前检查完成后重试。','Retry after the current checks finish.'));
+      check=inferSolid(config,projects,input,axisDesign).then(result=>result.sourceSha256 ? 'supported' : 'refused:'+result.reason)
+        .finally(()=>pending.delete(token));
+      pending.set(token,check);
+    }
+    const status=await check;
+    if (status==='supported') return {experimentalCatpart:token,catpartKind:'solid',geometryOnly:true};
+    if (status==='refused:source-mismatch') return {catpartRefusal:refusal('source-mismatch')!};
+    return stepRefusal('unsupported-step-solid',unsupportedStep(status.slice('refused:'.length)));
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status!==503) throw error;
+    return {catpartRefusal:{code:'preflight-unavailable',message:error.message,alternatives:['STEP']}};
+  }
 }
 
 export async function experimentalCatpart(projects:string, config:NonNullable<ReturnType<typeof labConfig>>,
   read:()=>Promise<NativeInput>, token:string, limit:number) {
-  const input = await read(), source = await catpartSource(input);
+  const input = await read();
   const stale = new HttpError(409,tr('STEP 或建模记录已变更或无效，请重新构建并打开导出菜单。',
     'STEP or design record changed or is invalid. Rebuild and reopen the export menu.'));
+  if (token.startsWith(stepPrefix)) {
+    const identity=await stepIdentity(input);
+    if (!config.bundled || !identity || !('token' in identity) || identity.token!==token) throw stale;
+    if (config.skeleton) throw new HttpError(422,tr('STEP 实体没有参考骨架。','STEP solids have no reference skeleton.'));
+    const result=await inferSolid(config,projects,input,identity.axisDesign,limit);
+    if (!result.bytes) throw new HttpError(422,unsupportedStep(result.reason));
+    const current=await stepIdentity(await read());
+    if (!current || !('token' in current) || current.token!==token) throw stale;
+    return {bytes:result.bytes,sourceSha256:result.sourceSha256,revision:input.revision,catpartKind:'solid' as const,
+      ...(result.explicitSolid && {explicitSolid:true,geometryRelease:'2022Fall@3DExperience'}),
+      geometryOnly:true,historyFeatures:undefined,parameterLinks:undefined,referenceGrid:undefined,
+      referenceLinks:undefined,referenceWeightUses:undefined,linkage:'none' as const,unavailable:{},referenceSkeleton:false,formatRelease:'R21',
+      crossVersionVerified:false,catiaVerified:false,offlineOnly:true,
+      verificationStages:{generated:true,opened:false,parameterUpdated:false,reopened:false,geometryCompared:false}};
+  }
+  const source=await catpartSource(input);
   if (!source || source.token !== token) throw stale;
   if (config.skeleton && source.fixedHistory) throw new HttpError(422,
     tr('此构造暂不支持附加参考骨架。','A reference skeleton is unavailable for this construction.'));

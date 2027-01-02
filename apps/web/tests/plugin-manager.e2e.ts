@@ -17,8 +17,7 @@ import {
   launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import {
-  ZH_BROWSER_LOCALE, connectFreshWorkspaceZh, experimentalBundleDescription,
-  PLUGIN_TOGGLE_SETTLE_MS, revealNavigationDrawer, saveFailureShot,
+  ZH_BROWSER_LOCALE, connectFreshWorkspaceZh, experimentalBundleDescription, PLUGIN_TOGGLE_SETTLE_MS, revealNavigationDrawer, saveFailureShot,
 } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/plugin-manager', import.meta.url))
@@ -148,7 +147,7 @@ describe('web e2e: plugin manager', () => {
             const intro = heading.querySelector('h1 + p')!.getBoundingClientRect()
             const title = heading.querySelector('h1')!.getBoundingClientRect()
             const buttons = Array.from(actions.querySelectorAll('button'))
-            const singleLine = buttons.every((button) => {
+            const singleLine = buttons.every(button => {
               const label = button.lastElementChild
               if (!label?.textContent) return true
               const range = document.createRange()
@@ -265,7 +264,7 @@ describe('web e2e: plugin manager', () => {
       const card = panel.locator('[data-plugin-package="@fixture/bundle"]')
       const open = card.getByRole('button', { name: '查看 @fixture/bundle', exact: true })
       await open.waitFor()
-      await pane.evaluate((element) => { element.scrollTop = element.scrollHeight })
+      await pane.evaluate(element => { element.scrollTop = element.scrollHeight })
       const bottom = await pane.evaluate(element => element.scrollTop)
       expect(bottom).toBeGreaterThan(100)
       await card.getByRole('switch').focus()
@@ -284,7 +283,7 @@ describe('web e2e: plugin manager', () => {
       let reachedToolbar = false
       for (let step = 0; step < controls; step++) {
         await page.keyboard.press('Shift+Tab')
-        const focus = await pane.evaluate((element) => {
+        const focus = await pane.evaluate(element => {
           const active = document.activeElement!
           const box = active.getBoundingClientRect()
           const clip = element.getBoundingClientRect()
@@ -597,7 +596,7 @@ describe('web e2e: plugin manager', () => {
       const facts = ['Touch refresh: one refresh request; no tooltip']
 
       const intro = panel.getByText('安装、启用和配置插件', { exact: true })
-      expect(await intro.evaluate((element) => {
+      expect(await intro.evaluate(element => {
         const rect = element.getBoundingClientRect()
         return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
       })).toBe(true)

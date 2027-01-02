@@ -25,11 +25,13 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-当 agent 运行应从暂时性模型请求失败——速率限制、服务端错误、超时、传输错误——中恢复而不是结束轮次时，挂载本插件。它是执行器：重试策略本身位于各提供方适配器的配置上，本包没有任何自己的配置。
+当 agent 运行应从暂时性模型请求失败——速率限制、服务端错误、超时、传输错误——中恢复而不是结束轮次时，挂载本插件。失败请求的重试策略由各提供方适配器配置。
 
 ### 何时选择
 
-当组合运行 agent loop（智能体循环）并需要持久请求恢复时选择它。本插件是无配置的函数插件；`dsh-llm-deepseek` 与 `dsh-llm-pi-ai` 等提供方适配器拥有各自路由的 `retryPolicy`，多提供方适配器把它放进每个 provider profile。当调用不经 agent loop、直接走 `ctx.llm.stream()` 时跳过它：这些消费方仍是单次尝试，因为原始流无法持久地区分已发出的分片。
+当组合运行 agent loop（智能体循环）并需要持久请求恢复时选择它。`dsh-llm-deepseek` 与 `dsh-llm-pi-ai` 等提供方适配器拥有各自路由的 `retryPolicy`，多提供方适配器把它放进每个 provider profile。当调用不经 agent loop、直接走 `ctx.llm.stream()` 时跳过它：这些消费方仍是单次尝试，因为原始流无法持久地区分已发出的分片。
+
+提供方报告输出长度到顶时，本插件的 `maxOutputContinuations` 默认允许每轮最多接续五步，设为零可关闭通用续写。每次接纳续写都会在模型历史中记录一条提示，并可能产生额外请求费用。专项策略可优先提供续写提示或阻止续写。取消或有待处理输入时不自动接续。已生成的正文会保留，残缺工具调用会丢弃。
 
 ### 最小配置
 
@@ -47,7 +49,7 @@ kind: "package-reference"
 - name: '@deepseek-ai/dsh-llm-retry'
 ```
 
-省略 `retryPolicy` 时使用 normal 模式，对 `TOOL_CALL_FORMAT`、`EMPTY_RESPONSE`、`RATE_LIMIT`、`SERVER`、`TIMEOUT` 与 `TRANSPORT` 设置五次重试预算，指数退避从 500 毫秒到 10 秒，带 10% 抖动。normal 模式可以更改重试预算、适用错误码与退避。always 模式先询问下游能否恢复，自身不限制重试次数。两种模式下，[智能体循环](../../core/agent-loop/README.zh.md#understand-the-implementation)都只把每步的第一次空回复交给恢复机制。
+省略 `retryPolicy` 时，`TOOL_CALL_FORMAT`、`EMPTY_RESPONSE`、`RATE_LIMIT`、`SERVER`、`TIMEOUT` 与 `TRANSPORT` 每步共享五次重试预算。pi-ai 路由在这五次中最多允许一次因 `TIMEOUT` 重试。显式配置 normal 策略时，按该策略的预算和错误码重试，不再附加这项限制。默认退避从 500 毫秒起逐次翻倍，最长 10 秒，带 10% 抖动。always 模式先询问下游能否恢复，自身不限制重试次数。两种模式下，[智能体循环](../../core/agent-loop/README.zh.md#understand-the-implementation)都只把每步的第一次空回复交给恢复机制。
 
 适配器将明确的 Qwen4 和 Glimmer 工具解析错误标为 `TOOL_CALL_FORMAT`。识别出 Qwen4 或 Muse Glimmer 模型时，也会拦截已完成但参数无效的调用，以及工具可用时出现在正文开头的未解析调用标记。断流、取消和长度上限沿用各自的处理方式。默认策略允许当前步骤最多重新生成三次，依次提示参数边界、单次调用和转义与闭合检查，受提供商重试预算限制。循环将格式提示写入运行时上下文，保留已完成的工具结果，丢弃失败尝试中的全部调用。下一步刷新上下文时清除提示。
 

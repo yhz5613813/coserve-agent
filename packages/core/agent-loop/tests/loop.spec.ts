@@ -1446,6 +1446,77 @@ describe('agent loop', () => {
     expect(turnEnd!.data.reason).toEqual({ kind: 'max-tokens' })
   })
 
+  it('only admits a dedicated continuation for a settled cutoff, without dispatching its partial tool call', async () => {
+    const adapter = new MockAdapter([[
+      ...maxTokensResponse('first').slice(0, -2),
+      { type: 'block-start', index: 1, blockType: 'tool-call' },
+      { type: 'tool-call-delta', index: 1, id: ToolCallId('cut'), name: 'echo', argumentsDelta: '{"x":' },
+      { type: 'finish', reason: { kind: 'max-tokens' } },
+    ], maxTokensResponse('middle'), textResponse('finished')])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('resume'), { provider: 'mock', model: 'mock' })
+    const counts: number[] = []
+    ctx.on('agent/output-limit', ({ resumed }) => {
+      counts.push(resumed)
+      return createUserMessage({ content: [{ type: 'text', text: 'resume' }], source: { kind: 'max-tokens-test' } })
+    })
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    expect(counts).toEqual([0, 1])
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['completed'])
+    expect(events.some(e => e.type === 'tool/call')).toBe(false)
+    expect(adapter.requests.at(-1)?.messages.map(m => m.content)).toEqual(expect.arrayContaining([
+      [{ type: 'text', text: 'first' }], [{ type: 'text', text: 'middle' }],
+    ]))
+  })
+
+  it('leaves the cutoff visible when pre-step drops the recovery or the policy declines it', async () => {
+    const adapter = new MockAdapter([maxTokensResponse('first'), maxTokensResponse('last')])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('cutoff'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/output-limit', ({ turn }) => turn === 1
+      ? createUserMessage({ content: [{ type: 'text', text: 'resume' }], source: { kind: 'max-tokens-test' } })
+      : undefined)
+    ctx.on('agent/pre-step', async ({ step }, next) => step === 2 ? { kind: 'enter', messages: [] } : next())
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    send(agent, 'more')
+    await waitForIdle(ctx, agent)
+    expect(agent.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind))
+      .toEqual(['max-tokens', 'max-tokens'])
+  })
+
+  it('consumes a tool result after ordinary steering without erasing the earlier cutoff', async () => {
+    const adapter = new MockAdapter([
+      maxTokensResponse('incomplete'),
+      toolCallResponse('c1', 'echo', { text: 'ping' }),
+      textResponse('received'),
+    ])
+    const ctx = await harness(adapter)
+    ctx.tools.register(defineContentToolFixture({
+      name: 'echo',
+      description: 'echo back',
+      parameters: { text: { type: 'string' } },
+      async execute(args) {
+        return [{ type: 'text', text: args.text ?? '' }]
+      },
+    }))
+    const agent = await ctx.agentLoop.create(SessionId('steer-and-use-tool'), { provider: 'mock', model: 'mock' })
+    let stops = 0
+    ctx.on('agent/turn-stopping', ({ agent: active }) => {
+      if (++stops === 1) active.steer(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
+    })
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    expect(adapter.requests).toHaveLength(3)
+    expect(stops).toBe(2)
+    expect(adapter.requests.at(-1)?.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'c1', isError: false })
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'tool/result')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['max-tokens'])
+  })
+
   it('a max-tokens step earlier in a turn still surfaces as max-tokens after a later completed step', async () => {
     // Step 1 is cut off (max-tokens, no tool calls → would stop by default), so continuation
     // must be FORCED to reach step 2 which finishes normally (stop).

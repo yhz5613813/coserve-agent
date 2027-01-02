@@ -1,7 +1,7 @@
 import type { Face, Surface } from './changes';
 import { dimension, type RowReading } from './measurements';
 import { tr } from '../../shared/i18n';
-import { canonicalRow } from '../../shared/constraint-rows';
+import { canonicalRow, referenceConstraint } from '../../shared/constraint-rows';
 
 type Cylinder = Face & { surface: Extract<Surface, { kind: 'cylinder' }> };
 type Reading = ReturnType<typeof requirement> & { status: 'pass' | 'fail' | 'unknown'; actual: string; faces: Face[] };
@@ -23,7 +23,7 @@ export function splitConfirmed(rows: string[]) {
   const numeric: string[] = [];
   const references: ReturnType<typeof requirement>[] = [];
   for (const row of rows) {
-    if (row.includes('【参考】')) references.push(requirement(row.replaceAll('【参考】','').trim()));
+    if (referenceConstraint(row)) references.push(requirement(row.replaceAll('【参考】','').trim()));
     else numeric.push(row);
   }
   return { numeric, references };

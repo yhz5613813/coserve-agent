@@ -49,6 +49,9 @@ class Shape:
         Path(path).write_bytes(b"preview")
 
 class Model:
+    def compound(self, shapes):
+        return Shape(solids=len(shapes), faces=len(shapes)*6)
+
     def box(self, **metrics):
         return Shape(**metrics)
 
@@ -95,6 +98,13 @@ class FeatureObservations(unittest.TestCase):
             self.frames = json.loads((folder / "index.json").read_text())["names"]
             self.queries = result.stdout.split()
             return json.loads(output.read_text()) if output.is_file() else None
+
+    def test_grouped_members_replay_without_showing_compound_drills(self):
+        self.launch("a = m.compound([a, t, m.box()])")
+        self.assertEqual(self.frames, ["组合进度 · 1 / 3", "组合进度 · 2 / 3", "组合完成 · 3 / 3"])
+        self.launch("a = m.cut(a, m.compound([t, m.box()]))")
+        self.assertEqual(len(self.frames), 2)
+        self.assertFalse(any("组合" in frame for frame in self.frames))
 
     def test_full_chain_skips_tools_and_unused_results(self):
         report = self.launch("""

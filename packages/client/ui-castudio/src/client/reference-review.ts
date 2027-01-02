@@ -5,7 +5,7 @@ export type SourceRegion = NonNullable<Reference['evidence']>
 export type Assessment = { status: 'similar' | 'different' | 'unknown'; message: string }
 const size = 144
 const similarCoverage = .96
-const unknown = (message: string): Assessment => ({ status:'unknown',message })
+const unknown = (message: string): Assessment => ({status:'unknown',message})
 const planes = ['XY','XZ','YZ'] as const
 const copy = {
   zh: {
@@ -56,7 +56,7 @@ function referenceIntent(title: string) {
   const named = new Set(title.toUpperCase().match(/\b(?:XY|XZ|YZ)\b/g))
   const plane = planes.find(p => named.has(p))
   const subject = title.replace(/\b(?:XY|XZ|YZ)\b/gi,'').replace(/[\s:：()（）-]/g,'')
-  const outline = new RegExp(String.raw`^(?:模型|model)?(?:平面|plane)?(?:正投影|正交投影|orthographic(?:projection)?|投影|projection)?(?:整体|总体|overall|outer|full)?(?:外轮廓|轮廓|outline|silhouette|contour)(?:随图)?$`, 'i').test(subject)
+  const outline = /^(?:模型|model)?(?:平面|plane)?(?:正投影|正交投影|orthographic(?:projection)?|投影|projection)?(?:整体|总体|overall|outer|full)?(?:外轮廓|轮廓|outline|silhouette|contour)(?:随图)?$/i.test(subject)
   const outlineOnly = outline && (!!plane || /正投影|正交投影|orthographic/i.test(subject))
   // A datum check can warn about reflection, but cannot earn an outline verdict.
   const datum = (!!plane || /主视图|俯视图|侧视图|orthographic/i.test(title))
@@ -95,7 +95,7 @@ export function compareView(gray: Uint8Array, views: Uint8Array[], title: string
   const pending = (reason: string) => unknown([plane && !ambiguous ? plane : '',reason,text.review].filter(Boolean).join(' '))
   if (ambiguous) return pending(text.unclear)
   const border = Array.from(gray.filter((_,i)=>i<size || i>=size*(size-1) || i%size===0 || i%size===size-1))
-  const bg = border.sort((a,b)=>a-b)[Math.floor(border.length/2)] ?? 0
+  const bg = border.sort((a,b)=>a-b)[Math.floor(border.length/2)]!
   if (border.some(v=>Math.abs(v-bg)>36)) return pending(text.crop)
   const ink = gray.map(v=>Number(Math.abs(v-bg)>44))
   let left=size,right=0,top=size,bottom=0
@@ -106,10 +106,10 @@ export function compareView(gray: Uint8Array, views: Uint8Array[], title: string
   })
   if (right-left<16 || bottom-top<16) return pending(text.crop)
   const scale=132/Math.max(right-left+1,bottom-top+1)
-  const normalized=Uint8Array.from({ length:size*size },(_,i)=>{
+  const normalized=Uint8Array.from({length:size*size},(_,i)=>{
     const x=Math.round((i%size-71.5)/scale+(left+right)/2)
     const y=Math.round((Math.floor(i/size)-71.5)/scale+(top+bottom)/2)
-    return x<left || y<top || x>right || y>bottom ? 0 : ink[y*size+x] ?? 0
+    return x<left || y<top || x>right || y>bottom ? 0 : ink[y*size+x]!
   })
   const ref=outline(normalized), refNear=near(ref)
   if (ref.length<110 || ref.length>2100) return pending(text.crop)
@@ -125,7 +125,7 @@ export function compareView(gray: Uint8Array, views: Uint8Array[], title: string
     }
     const score=coverage(edge)
     reflected=Math.max(reflected,coverage(edge.map(flipX)))
-    if (score>best) {best=score;label=planes[index] ?? label}
+    if (score>best) {best=score;label=planes[index]!}
   })
   if(Math.max(best,reflected)<.48) return pending(text.unclear)
   // A missing opening can shift the scores by a few raster pixels in either direction.
@@ -138,7 +138,7 @@ export function compareView(gray: Uint8Array, views: Uint8Array[], title: string
   if(mirror && reflected>=similarCoverage) return pending(reason)
   // A small advantage for the reversed view cannot establish a same-facing match.
   if(best>=similarCoverage && (reflected>best || tied)) return pending(tied ? text.tie : '')
-  return { status:best>=similarCoverage?'similar':'different',message:[label+' · '+text.outline,reason].filter(Boolean).join(' ') }
+  return {status:best>=similarCoverage?'similar':'different',message:[label+' · '+text.outline,reason].filter(Boolean).join(' ')}
 }
 
 export async function reviewRegion(url: string, region: SourceRegion, views: Uint8Array[] | undefined, title: string): Promise<Assessment> {
@@ -156,9 +156,7 @@ export async function reviewRegion(url: string, region: SourceRegion, views: Uin
   if (!ctx) return pendingReview(text.pixels,title)
   ctx.fillStyle='#fff';ctx.fillRect(0,0,size,size)
   const ratio=size/Math.max(w,h)
-  ctx.drawImage(image,region.x*image.naturalWidth/100,
-    region.y*image.naturalHeight/100,w,h,(size-w*ratio)/2,(size-h*ratio)/2,w*ratio,h*ratio)
+  ctx.drawImage(image,region.x*image.naturalWidth/100,region.y*image.naturalHeight/100,w,h,(size-w*ratio)/2,(size-h*ratio)/2,w*ratio,h*ratio)
   const rgba=ctx.getImageData(0,0,size,size).data
-  return compareView(Uint8Array.from({ length:size*size },(_,
-    i)=>((rgba[i*4] as number)+(rgba[i*4+1] as number)+(rgba[i*4+2] as number))/3),views,title)
+  return compareView(Uint8Array.from({length:size*size},(_,i)=>(rgba[i*4]!+rgba[i*4+1]!+rgba[i*4+2]!)/3),views,title)
 }

@@ -460,7 +460,10 @@ export class ToolExecutionPipeline {
       case 'allowed-once': return { decision: { kind: 'allow' }, approvalCancelled: false }
       case 'rejected': return {
         decision: {
-          kind: 'deny', reason: `the user rejected tool "${exec.name}"`,
+          kind: 'deny',
+          reason: policy === 'never'
+            ? `Session policy automatically denied tool "${exec.name}" because approval prompts are disabled. Do not retry this request.`
+            : `the user rejected tool "${exec.name}"`,
           ...policy === 'ask' ? { info: { name: 'ApprovalRejectedError', code: 'APPROVAL_REJECTED' } } : {},
         },
         approvalCancelled: false,

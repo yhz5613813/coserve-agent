@@ -337,7 +337,7 @@ describe('web e2e: macOS window drag coverage', () => {
         for (const width of [1280, 801, 520, 1280]) {
           await page.setViewportSize({ width, height: 480 })
           await settled(page)
-          await pane.evaluate((element) => { element.scrollTop = 0 })
+          await pane.evaluate(element => { element.scrollTop = 0 })
           const column = await pane.boundingBox()
           const initial = await bar.boundingBox()
           const target = await control.boundingBox()
@@ -347,7 +347,7 @@ describe('web e2e: macOS window drag coverage', () => {
           // SegmentedTabs adds its inset outside the content width. The whole control must fit in Settings.
           expect(target.x + target.width).toBeLessThanOrEqual(column.x + column.width)
           expect(await control.evaluate(element => parseFloat(getComputedStyle(element).width))).toBeLessThanOrEqual(initial.width + 1)
-          const delta = await pane.evaluate((element) => { element.scrollTop = 120; return element.scrollTop })
+          const delta = await pane.evaluate(element => { element.scrollTop = 120; return element.scrollTop })
           expect(delta).toBeGreaterThan(0)
           expect((await control.boundingBox())!.y).toBeCloseTo(target.y - delta, 1)
           expect(await pane.boundingBox()).toEqual(column)

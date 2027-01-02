@@ -6,7 +6,7 @@ import { Popover } from './Popover';
 import { tr } from '../../shared/i18n';
 
 type Pin = { id?: string; number: number; mesh: number; face: number; triangle: number; instance?: string };
-export type PinLink = { ensure(): string | undefined };
+export type PinLink = { currentId?: string; add(id: string): void };
 
 export function unlinkPin(viewKey: string, id: string) {
   const prefix = JSON.stringify(['face-pins', viewKey]).slice(0, -1) + ',';
@@ -50,9 +50,8 @@ export function FacePins({ storage, slot, previous, link }: { storage: string; s
   const overlay = useRef<HTMLDivElement>(null);
   const mesh = meshes.findIndex(m => m.id === selection?.meshId), face = selection?.cadFace;
   const current = pins.find(p => p.mesh === mesh && p.face === face?.index);
-  function add() {
+  function add(id: string = crypto.randomUUID()) {
     if (current?.id) return current.id;
-    const id = crypto.randomUUID();
     if (current) {
       setPins(saved.map(p => p.number === current.number ? { ...p, id } : p));
       return id;
@@ -63,7 +62,7 @@ export function FacePins({ storage, slot, previous, link }: { storage: string; s
     setPins([...saved, { id, number: (saved.at(-1)?.number ?? 0) + 1, mesh, instance: instances[mesh], face: face.index, triangle }]);
     return id;
   }
-  useImperativeHandle(link, () => ({ ensure: add }));
+  useImperativeHandle(link, () => ({ currentId: current?.id, add }));
   useLayoutEffect(() => {
     const engine = view.current?.engine();
     if (!engine || !layer || !pins.length) return;
