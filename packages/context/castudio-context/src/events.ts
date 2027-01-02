@@ -4,13 +4,13 @@
  * @module @deepseek-ai/dsh-castudio-context/events
  */
 
-/** Server-verified new part, following explicit human confirmation. */
+/** Server-verified new target binding, following explicit human confirmation. */
 export interface CadCreatedTarget {
   /** Root CAD project id. */
   projectId: string
-  /** Server id of the new part. */
+  /** Server id of the selected or newly created part. */
   partId: string
-  /** Folder name of the part under `parts/`. */
+  /** Folder name under `parts/`, or `default` for the root. */
   slug: string
   /** Display name of the part. */
   name: string
@@ -20,7 +20,7 @@ export interface CadCreatedTarget {
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
-    /** Server-verified new part, following explicit human confirmation. */
+    /** Server-verified new target binding, following explicit human confirmation. */
     'cad/created-target': CadCreatedTarget
   }
 }

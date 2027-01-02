@@ -31,9 +31,9 @@ import { freezeMessage } from './message.ts'
 import { resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
 import type { ProviderRequestId } from './brand.ts'
-import { callConfigEquals } from './call-config.ts'
+import { callConfigEquals, conversationOutputDefault } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
-import { HarnessError, INVALID_CREDENTIAL_CODE } from './error.ts'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, HarnessError, INVALID_CREDENTIAL_CODE } from './error.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
 import { normalizeApiKey } from './api-key.ts'
 import {
@@ -59,7 +59,7 @@ export * from './assistant-stream.ts'
 export * from './message.ts'
 export * from './retry-policy.ts'
 export { BlockAssembler } from './assembler.ts'
-export { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
+export { callConfigEquals, conversationOutputDefault, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCallControls } from './call-config.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -460,6 +460,7 @@ export class LlmRuntime extends TypertRemoteService {
       registrations.push({
         adapter,
         provider: { id: info.id, name: info.name },
+        observedWindows: new Map(),
         retryPolicy,
       })
     }
@@ -880,14 +881,19 @@ export class LlmRuntime extends TypertRemoteService {
         'INVALID_MODEL_MAX_TOKENS',
       )
     }
+    const observed = registration.observedWindows.get(model)
+    const window = observed !== undefined && context !== undefined && observed < context.contextWindow
+      ? observed : undefined
     const info: LlmResolvedModelInfo = {
       provider,
       id: model,
       name: resolved.name,
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...inputModalities === undefined ? {} : { inputModalities },
-      ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
-      ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
+      ...context === undefined ? {} : { context: { contextWindow: window ?? context.contextWindow } },
+      ...defaultMaxTokens === undefined ? {} : {
+        defaultMaxTokens: window === undefined ? defaultMaxTokens : conversationOutputDefault(window, defaultMaxTokens),
+      },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
       ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
     }
@@ -1096,6 +1102,7 @@ export class LlmRuntime extends TypertRemoteService {
    * reference through the mounted attachment and filesystem providers.
    */
   private fileReadPath(ref: FileAttachmentRef): string | undefined {
+    if (ref.access === 'tool-only') return undefined
     let hostPath: string | undefined
     try {
       hostPath = this.ctx.get('attachments')?.fileHostPath(ref)
@@ -1121,8 +1128,10 @@ export class LlmRuntime extends TypertRemoteService {
     prepared?: PreparedDispatch,
   ): AsyncGenerator<StreamChunk> {
     let iterator: AsyncIterator<StreamChunk>
+    let registration: AdapterRegistration | undefined
+    let advertised: number | undefined
     try {
-      const registration = prepared?.registration ?? this.registration(options.provider)
+      registration = prepared?.registration ?? this.registration(options.provider)
       const adapter = registration.adapter
       let modelInfo: LlmResolvedModelInfo
       let resolvedConfig: LlmCallConfig
@@ -1170,10 +1179,13 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
+      advertised = modelInfo.context?.contextWindow
       const stream = dispatch(this.forAdapter(projectedOptions, adapter))
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
-      yield adapterFailureChunk(error, options.signal)
+      const failure = adapterFailureChunk(error, options.signal)
+      if (registration !== undefined) observeWindow(registration, options.model, advertised, failure)
+      yield failure
       return
     }
 
@@ -1188,7 +1200,9 @@ export class LlmRuntime extends TypertRemoteService {
             : { done: false, value: next.value }
         } catch (error: unknown) {
           completed = true
-          yield adapterFailureChunk(error, options.signal)
+          const failure = adapterFailureChunk(error, options.signal)
+          observeWindow(registration, options.model, advertised, failure)
+          yield failure
           return
         }
         if (item.done) {
@@ -1197,6 +1211,7 @@ export class LlmRuntime extends TypertRemoteService {
         }
         // End the adapter-owned try before yielding: consumer/middleware
         // failures resumed into this generator must remain thrown.
+        if (item.value.type === 'finish') observeWindow(registration, options.model, advertised, item.value)
         yield item.value
       }
     } finally {
@@ -1235,6 +1250,37 @@ export class LlmRuntime extends TypertRemoteService {
   }
 }
 
+/** Only an unambiguous token count attached to a named total capacity can lower a route's window. */
+const TOTAL_WINDOW_TOKENS = new RegExp(
+  String.raw`\bmax(?:imum)?(?:\s+(?:allowed|supported))?\s+context\s+(?:length|window)`
+  + String.raw`(?:\s+(?:is|of))?(?:\s*[:=])?\s*([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)\s+tokens?\b`
+  + String.raw`(?!\s*(?:per\b|\/|left\b|remaining\b|used\b))`,
+  'gi',
+)
+
+/**
+ * Learn only an explicit total context capacity on a confirmed overflow. A
+ * request's token count, remaining budget, output limit or rate is not a window.
+ * The captured registration also isolates late failures after settings changes.
+ */
+function observeWindow(
+  registration: AdapterRegistration,
+  model: string,
+  advertised: number | undefined,
+  chunk: StreamChunk,
+): void {
+  if (advertised === undefined || chunk.type !== 'finish' || chunk.reason.kind !== 'error') return
+  const { code, message, status } = chunk.reason.failure
+  if (code !== CONTEXT_WINDOW_EXCEEDED_CODE || status === 429 || /\brate[ _-]limit|\bquota\b/i.test(message)) return
+  const matches = message.matchAll(TOTAL_WINDOW_TOKENS)
+  const count = matches.next().value?.[1]
+  if (count === undefined || !matches.next().done) return
+  const limit = Number(count.replaceAll(',', ''))
+  if (Number.isSafeInteger(limit) && limit < Math.min(advertised, registration.observedWindows.get(model) ?? advertised)) {
+    registration.observedWindows.set(model, limit)
+  }
+}
+
 /** Convert one adapter throw into the stream protocol's terminal outcome. */
 function adapterFailureChunk(error: unknown, signal?: AbortSignal): StreamChunk {
   const failure = normalizeLlmFailure(error)
@@ -1258,6 +1304,8 @@ function detachDirectoryEntry(entry: LlmConfigurableProvider): LlmConfigurablePr
 }
 
 interface AdapterRegistration {
+  /** Server-confirmed lower windows belong only to this provider registration. */
+  readonly observedWindows: Map<string, number>
   readonly adapter: LlmAdapter
   readonly provider: LlmProviderInfo
   readonly retryPolicy: ResolvedRetryPolicy

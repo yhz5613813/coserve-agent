@@ -1,5 +1,4 @@
-/* Plugin manager page: the main header and content share one scroller; the header retains its flow height.
-   The More list has a separate fixed head, and detail views scroll with their content.
+/* The Settings panel owns scrolling and the outer insets for every plugin view.
 
    Hover affordances sit under @media (hover: hover): a tap latches :hover, which
    would strand a card, row, or control in its pointer-only state. Text fields take
@@ -7,224 +6,72 @@
    for a focused field under 16px and leaves the page pannable afterwards. */
 
 .page {
-  /* Let the hover surfaces and scrollbar use the settings gutter. */
-  --plugin-page-inset: 20px;
-  margin-inline: -20px -12px;
-  --dsh-frame-top-clearance: 0px;
-  /* Every head row's top inset; the collapsed page bar narrows it. */
-  --plugin-page-top-inset: 4px;
   --bundle-progress-size: 14px;
   --bundle-toggle-gap: 8px;
-
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  box-sizing: border-box;
-  height: 100%;
-  /* Inline inset only: the 28px top inset belongs to the head row
-     (`.pageHead`, `.detailTop`, `.moreHead`). macOS window dragging is owned by a row's own box,
-     so an inset above that box leaves a top strip no drag region covers. */
-  padding: 0 var(--plugin-page-inset);
+  container: plugin-settings / inline-size;
   color: var(--dsw-alias-label-primary);
 }
 
-
-.page > * {
-  flex: none;
-  width: 100%;
-  max-width: 960px;
-}
-
-.pageBody > .pageBar {
-  container: plugin-page-bar / inline-size;
-  align-self: flex-start;
-  position: relative;
+.page,
+.pageBody,
+.installedPanel,
+.tabPanel {
   display: flex;
   flex-direction: column;
-  width: calc(100% + 2 * var(--plugin-page-inset));
-  max-width: none;
-  margin-inline: calc(-1 * var(--plugin-page-inset));
-  box-sizing: border-box;
-  padding-inline: var(--plugin-page-inset);
-}
-
-.pageBar > .pageHead {
-  align-self: center;
-  width: 100%;
-  max-width: 960px;
-}
-
-/* Spans the page's full width, so its scrollbar sits at the page edge, and re-centres the column inside. */
-.page > .pageBody {
-  --dsh-scrollbar-width: 8px;
-  --dsh-scrollbar-thumb-border: 2px;
-  --dsh-scrollbar-track-margin: 8px;
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  scrollbar-gutter: stable;
-  flex: 1;
-  min-height: 0;
-  width: calc(100% + 2 * var(--plugin-page-inset));
-  max-width: none;
-  margin-inline: calc(-1 * var(--plugin-page-inset));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 32px;
-  box-sizing: border-box;
-  padding: 0 var(--plugin-page-inset) 48px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  position: relative;
-  scroll-padding-top: var(--plugin-header-scroll-padding, 0px);
-}
-
-/* The initial list inset scrolls away; the scroll viewport meets the fixed bar directly. */
-.page > :not(.pageBody) + .pageBody {
-  padding-top: 32px;
-}
-
-.pageBody > * {
-  flex: none;
-  width: 100%;
-  max-width: 960px;
-}
-
-/* Endpoint copies never enter the scroll layout or the accessibility tree. */
-.pageBody > .pageBar[data-measuring] {
-  position: absolute;
-  top: 0;
-  left: 0;
-  margin: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.pageBody > .pageBar[data-natural] {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  pointer-events: none;
-}
-
-.pageBar[data-natural] .pageHead {
-  position: relative;
-  height: var(--plugin-header-rest-height);
-  clip-path: inset(0 0 max(0px, calc(var(--plugin-header-rest-height) - var(--plugin-header-paint-height))) 0);
-  pointer-events: auto;
-}
-
-.pageBar[data-natural] .pageHeading {
-  display: contents;
-}
-
-.pageBar[data-natural] [data-plugin-header-part] {
-  position: absolute;
-  left: var(--plugin-part-x);
-  top: var(--plugin-part-y);
-  width: var(--plugin-part-width);
-  margin: 0;
-  pointer-events: auto;
-}
-
-.pageBar[data-natural] .pageTabs {
-  z-index: 2;
-  pointer-events: none;
-}
-
-.pageBar[data-natural] .pageTabList {
-  pointer-events: auto;
-}
-
-.pageBar[data-natural]::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--plugin-header-paint-height, var(--plugin-header-rest-height));
-  background: var(--dsw-alias-bg-base);
-  pointer-events: none;
-}
-
-.pageBar[data-natural][data-compact]::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  top: 0;
-  height: var(--plugin-header-compact-height);
-  box-sizing: border-box;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  min-width: 0;
+  gap: 20px;
 }
 
 .pageHead {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  box-sizing: border-box;
-  /* The page's former top inset: the row starts at the window's top edge, so the whole
-     strip above the page content drags the window. */
-  padding-top: var(--plugin-page-top-inset);
-}
-
-/* macOS hiddenInset titlebar: the frame's top clearance keeps the head below
-   the window's top strip in both sidebar states so it never jumps, and the head
-   owns the window drag over its own box — clearance included — so this page's
-   top strip drags without a frame band. */
-:global([data-platform='darwin']) .pageHead {
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
+  gap: 12px;
 }
 
 .pageHeading {
+  flex: 1 1 180px;
   min-width: 0;
-  max-width: 100%;
-  order: 1;
+  overflow-wrap: anywhere;
 }
 
-.pageTitle {
+.pageTitle,
+.detailTitle {
   margin: 0;
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 500;
-  line-height: 28px;
+  line-height: 24px;
 }
 
 .pageIntro {
-  display: flex;
-  align-items: center;
-  gap: 4px;
   margin: 4px 0 0;
   font-size: 13px;
   line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.infoButton {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .toolbar {
   display: flex;
-  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px 16px;
+  gap: 8px;
   min-width: 0;
-  white-space: nowrap;
-  order: 2;
+  max-width: 100%;
+}
+
+.toolbar[hidden] {
+  display: none;
 }
 
 .addMenu {
-  width: 320px;
+  width: 272px;
   max-width: calc(100vw - 48px);
 }
 
 .addMenu [role='menuitem'] {
-  height: 72px;
+  min-height: 48px;
+  height: auto;
   box-sizing: border-box;
   gap: 10px;
   padding: 6px 12px;
@@ -312,6 +159,7 @@
 }
 
 .moreHead {
+  display: flex;
   align-items: center;
   gap: 8px;
 }
@@ -362,31 +210,25 @@
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.cards {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 8px;
 }
 
-.card {
+.card,
+.detailHead {
   min-width: 0;
-  /* The hover surface reaches 8px past the content on both sides while the
-     row's content stays aligned with the page header. */
-  margin: 0 -8px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
-  /* The page itself scrolls on the base surface. Anything that scrolls inside
-     a card draws the l2 thumb (ui-theme styles/scrollbar.css rebinding contract). */
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  background: var(--dsw-alias-settings-card-fill);
 }
 
-.cardHead {
+.cardHead,
+.detailHead {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 8px;
+  gap: 10px;
 }
 
 .cardIcon {
@@ -394,9 +236,8 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
-  /* The same hairline frame as the component rows below. */
+  width: 36px;
+  height: 36px;
   border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-lg);
   color: var(--dsw-alias-label-secondary);
@@ -424,30 +265,24 @@
 
 .cardTitle {
   font-size: 14px;
-  line-height: 20px;
+  line-height: 22px;
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-/*
- * A package card opens its page: the title button stretches over the whole
- * card, and the controls at the card's end sit above that stretch, so the
- * switch and the Add to… menu keep their own clicks.
- */
+/* Only the stretched title button opens the card. Switches and selectable diagnostics sit above it. */
 .cardLink {
   position: relative;
 }
 
 /* Press feedback carries the tap: with hover fenced off, a card would otherwise
    read as inert between touch-down and release. */
-.cardLink:active {
+.cardLink:has(.cardOpen:active) {
   background: var(--dsw-alias-interactive-bg-active);
 }
 
 @media (hover: hover) {
-  .cardLink:hover {
+  .cardLink:has(.cardOpen:hover) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }
@@ -458,11 +293,7 @@
   border: 0;
   background: transparent;
   color: inherit;
-  /* font: inherit resets the size, so the card title's own size follows. */
-  font: inherit;
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 500;
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -485,11 +316,12 @@
 
 .cardDesc {
   font-size: 13px;
-  line-height: 18px;
+  line-height: 20px;
   color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
   overflow: hidden;
 }
 
@@ -533,9 +365,13 @@
   .skeletonFill { animation: none; }
 }
 
-.cardEnd {
+.cardEnd,
+.card > .reason {
   position: relative;
   z-index: 1;
+}
+
+.cardEnd {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -640,9 +476,12 @@
 /* Retry, uninstall, and the switch at the end of the page's head. */
 .detailActions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+  max-width: 100%;
+  justify-content: flex-end;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
 }
 
 .actions {
@@ -687,6 +526,8 @@
 
 .reason {
   margin: 0;
+  user-select: text;
+  cursor: text;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-state-error-primary);
@@ -1400,31 +1241,20 @@ label.registryOption {
   flex-direction: column;
 }
 
-/* The head row every detail view shares: the crumb over the icon/actions row.
-   It carries the same top clearance as .pageHead — the crumb is the detail
-   views' leading content and otherwise lands under the traffic lights — and the
-   same drag ownership: it marks itself `data-window-drag`, so this row's own box
-   is the window's draggable geometry. The detail container below stays
-   content: marking it would drag the window over its text and form labels. */
-.detailTop,
-.moreHead {
-  display: flex;
-  /* The same top inset `.pageHead` carries, so the row starts at the window's
-     top edge and the strip above the detail content drags the window. */
-  padding-top: var(--plugin-page-top-inset);
-}
-
+/* Leave the settings panel in charge of window chrome and scroll position. */
 .detailTop {
+  display: flex;
   flex-direction: column;
-}
-
-:global([data-platform='darwin']) .detailTop,
-:global([data-platform='darwin']) .moreHead {
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
+  align-items: flex-start;
+  gap: 12px;
 }
 
 .crumb {
   display: inline-flex;
+  max-width: 100%;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+  text-align: start;
   align-items: center;
   gap: 6px;
   border: 0;
@@ -1432,7 +1262,8 @@ label.registryOption {
   background: none;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 20px;
   cursor: pointer;
 }
 
@@ -1447,33 +1278,18 @@ label.registryOption {
   outline-offset: 2px;
 }
 
-.crumbIcon {
-  transform: rotate(90deg);
-}
-
-/* Head row: the pack's icon at one edge, its actions at the other; the name
-   block sits under the icon (figma detail handoff). */
 .detailHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 32px 0 0;
+  flex-wrap: wrap;
+  align-self: stretch;
 }
 
 .detailMain {
   display: flex;
+  flex: 1 1 180px;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
-  margin-top: 20px;
-}
-
-.detailTitle {
-  margin: 0;
-  font-size: 20px;
-  line-height: 28px;
-  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .versionTag {
@@ -1484,8 +1300,8 @@ label.registryOption {
 .detailDesc {
   margin: 0;
   color: var(--dsw-alias-label-secondary);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 /* The package or row identity under the title, where a title of its own or a
@@ -1502,16 +1318,16 @@ label.registryOption {
   font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
-/* The unknown-package note under the name block. */
-.detail > .detailDesc {
-  margin-top: 12px;
+.card > .reason,
+.detail > .reason {
+  margin-top: 8px;
 }
 
 .detailSections {
   display: flex;
   flex-direction: column;
-  gap: 32px;
-  margin-top: 32px;
+  gap: 20px;
+  margin-top: 20px;
 }
 
 .detailSection {
@@ -1522,6 +1338,7 @@ label.registryOption {
 
 .sectionHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 10px;
 }
@@ -1710,91 +1527,22 @@ label.registryOption {
   overflow-wrap: anywhere;
 }
 
-.toolbar[hidden] {
-  display: none;
-}
-
-/* Installed and contributed tabs under the page header at rest; the scrolled bar
-   pulls them onto the actions' row. */
 .pageTabs {
-  display: flex;
-  order: 3;
-  flex: 1 1 100%;
-}
-
-/* Keep spacing inside the compact bar, above its divider rather than outside the scroll viewport. */
-.pageBar[data-compact]:not([data-natural]) {
-  --plugin-page-top-inset: 16px;
-
-  padding-bottom: 16px;
-}
-
-/* With the sidebar open, native window controls sit in the sidebar rather than above the page. */
-:global([data-platform='darwin']) .pageBar[data-compact]:not([data-natural]) .pageHead {
-  padding-top: var(--plugin-page-top-inset);
-}
-
-/* Collapsing the sidebar moves those controls above the page; the compact bar then clears them. */
-:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBar[data-compact]:not([data-natural]) .pageHead {
-  --plugin-page-top-inset: 8px;
-
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
-}
-
-/* The collapsed bar's divider spans the page like the scrolled list and its scrollbar. */
-.pageBar[data-compact]:not([data-natural])::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
-  pointer-events: none;
-}
-
-.pageBar[data-compact]:not([data-natural]) .pageHead {
-  align-items: center;
-}
-
-.pageBar[data-compact]:not([data-natural]) .pageIntro {
-  display: none;
-}
-
-/* Visually hidden rather than removed, so the page keeps its only heading for assistive technology. */
-.pageBarWithTabs[data-compact]:not([data-natural]) .pageHeading {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-.pageBarWithTabs[data-compact]:not([data-natural]) .pageTabs {
-  order: 1;
-  flex: 0 0 auto;
+  flex-basis: 100%;
+  min-width: 0;
 }
 
 .pageTabList {
   width: fit-content;
-  min-width: 240px;
+  min-width: min(240px, 100%);
+  max-width: 100%;
 }
 
-@container plugin-page-bar (width < 600px) {
-  .pageBarWithTabs .pageHead {
-    align-items: center;
-  }
-
-  .pageBarWithTabs .pageHeading {
+/* Keep text actions at the ordinary desktop settings width. */
+@container plugin-settings (width < 440px) {
+  /* Give permission descriptions a full line so the app badge and its loading placeholder wrap alike. */
+  .detail [data-cua-settings] [role='group'] > div:first-child {
     flex-basis: 100%;
-  }
-
-  .pageBarWithTabs .pageTabs {
-    order: 2;
-    flex: 0 0 auto;
-  }
-
-  .pageBarWithTabs .toolbar {
-    order: 3;
   }
 
   .toolbarLabel {
@@ -1808,42 +1556,23 @@ label.registryOption {
     padding-inline: 0;
   }
 
-  /* The icon actions keep their width; a wrapped update note stays within the head. */
-  .toolbar {
-    flex-shrink: 0;
-    max-width: 100%;
+  .rowLine {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 10px;
   }
 
-  .updatesNote {
-    order: 3;
-    flex-basis: 100%;
-    min-width: 0;
+  .rowState {
+    grid-row: 2;
+    grid-column: 2 / -1;
     white-space: normal;
   }
 }
 
-/* Keep the usual tab width until the icon actions and their gaps need its space. */
-@container plugin-page-bar (width < 372px) {
-  .pageTabList {
-    min-width: 0;
-  }
-}
-
-/* The Installed groups keep the page's row gap inside their tab panel. */
-.installedPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 32px;
-}
-
-.tabPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
 /* The list toolbar's sentence about the last update check. */
 .updatesNote {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);

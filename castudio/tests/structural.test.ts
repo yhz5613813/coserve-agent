@@ -44,7 +44,8 @@ test('solid runs need the editing lock, the solid analysis, a load case and a va
 from pathlib import Path
 if sys.argv[1]=='inspect':
     out=Path(sys.argv[sys.argv.index('--output')+1]); out.mkdir(parents=True,exist_ok=True)
-    (out/'geometry.json').write_text(json.dumps({'components':[{'id':1},{'id':2}]}))
+    assert Path(sys.argv[2]).name=='source.step'
+    (out/'geometry.json').write_text(json.dumps({'surfaces':[],'components':[{'id':1},{'id':2}]}))
 else: time.sleep(60)
 `);
  await jsonWrite(path.join(root,'structural-runtime.json'),{python:process.env.STUDIO_TEST_PYTHON||(process.platform==='win32'?'python':'python3'),packageRoot:root,solver:'must-not-run',workRoot:path.join(root,'work')});
@@ -61,7 +62,19 @@ else: time.sleep(60)
   for(const material of [{young_modulus_Pa:0,poisson_ratio:.3},{young_modulus_Pa:2e15,poisson_ratio:.3},{young_modulus_Pa:70e9,poisson_ratio:-.01},{young_modulus_Pa:70e9,poisson_ratio:.49}])
    assert.equal((await post({analysis:'solid_static',source,case:{...loadCase,material}})).status,400,JSON.stringify(material));
   const release=store.acquire(project.id);assert.equal((await post({analysis:'solid_static',source,case:loadCase})).status,409);release();
-  const accepted=await post({analysis:'solid_static',source,case:loadCase});assert.equal(accepted.status,202);const run=await accepted.json();
+  const inspect=async()=>{
+   const reply=await fetch(url+'/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})});
+   assert.equal(reply.status,200);
+   return (await reply.json()).sourceHash;
+  };
+  const selectedHash=await inspect();assert.match(selectedHash,/^[a-f0-9]{64}$/);
+  const file=path.join(workspace,source);
+  await fs.writeFile(file,'other');
+  const conflict=await post({analysis:'solid_static',source,expectedHash:selectedHash,case:loadCase});
+  assert.equal(conflict.status,412);assert.match((await conflict.json()).error,/STEP/);
+  assert.deepEqual(await (await fetch(url)).json(),[]);
+  const expectedHash=await inspect();assert.notEqual(expectedHash,selectedHash);
+  const accepted=await post({analysis:'solid_static',source,expectedHash,case:loadCase});assert.equal(accepted.status,202);const run=await accepted.json();
   assert.equal(run.analysis,'solid_static');assert.deepEqual(run.material,{E_MPa:210000,nu:0});
   const request=JSON.parse(await fs.readFile(path.join(workspace,'structural',run.id,'request.json'),'utf8'));
   assert.equal(request.analysis,'solid_static');assert.equal(request.units,'mm');assert.deepEqual(request.case,loadCase);
@@ -70,6 +83,14 @@ else: time.sleep(60)
   const cancelled=await (await fetch(url+'/'+run.id+'/cancel',{method:'POST'})).json();assert.equal(cancelled.state,'cancelled');
   assert.equal((await fetch(url+'/'+run.id+'/file?path=report.txt')).status,409);
   store.acquire(project.id)();
+  const stale=async()=> (await (await fetch(url+'?source='+encodeURIComponent(source))).json())[0].stale;
+  assert.equal(await stale(),false);
+  await fs.writeFile(file,'plate');
+  assert.equal(await stale(),true);
+  await fs.writeFile(file,'other');
+  assert.equal(await stale(),false);
+  await fs.unlink(file);
+  assert.equal(await stale(),true);
   await fs.copyFile(new URL('./fixtures/delta-assembly.step',import.meta.url),path.join(workspace,'assembly.step'));
   const other={...loadCase.material,young_modulus_Pa:69e9};
   for(const overrides of [undefined,{'2':other}]){

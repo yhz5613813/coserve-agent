@@ -1,6 +1,6 @@
 /** Map system snapshots, tool changes, and conversation turns to Messages using the configured route capability. */
 
-import { LlmError, requestImageHandleText } from '@deepseek-ai/dsh-llm'
+import { conversationOutputDefault, LlmError, requestImageHandleText } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { DeepSeekConnectionOptions as Connection } from './types.ts'
@@ -151,7 +151,9 @@ export function serialize(
   const system = [options.system, historySystem].filter(Boolean).join('\n\n')
   return {
     model: options.model, stream: true, messages,
-    max_tokens: options.maxTokens ?? model?.maxTokens ?? connection.maxTokens,
+    max_tokens: options.maxTokens ?? conversationOutputDefault(
+      model?.contextWindow ?? connection.defaultContextWindow, model?.maxTokens ?? connection.maxTokens,
+    ),
     thinking: { type: effort === 'off' ? 'disabled' : 'enabled' },
     ...effort === 'off' ? {} : { output_config: { effort: effort as 'low' | 'high' | 'max' } },
     ...system.length === 0 ? {} : { system },

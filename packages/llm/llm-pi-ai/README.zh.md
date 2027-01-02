@@ -37,7 +37,7 @@ CAD 图片随当前请求发送到所选模型，支持云端和本地服务。�
 
 ### 配置提供方路由
 
-每个 profile 都可以设置 `retryPolicy`；省略时使用 normal mode、最多重试五次。`apiKeyEnv` 是按请求经 harness 凭据 seam 解析的凭据引用，因此配置文件绝不包含密钥；解析为空的引用会让请求以 `MISSING_CREDENTIAL` 失败。省略它会让路由保持已配置但无密钥（configured-but-keyless）状态，对已安装目录路由而言即交由 pi-ai 提供方原生的环境发现。
+省略 `retryPolicy` 时，默认 normal 模式每步最多重试五次，其中 `TIMEOUT` 最多重试一次。显式设置的 `normal` 和 `always` 策略沿用各自配置。`apiKeyEnv` 是按请求经 harness 凭据 seam 解析的凭据引用，因此配置文件绝不包含密钥；解析为空的引用会让请求以 `MISSING_CREDENTIAL` 失败。省略它会让路由保持已配置但无密钥（configured-but-keyless）状态，对已安装目录路由而言即交由 pi-ai 提供方原生的环境发现。
 
 ```yaml
 - name: '@deepseek-ai/dsh-llm-pi-ai'
@@ -85,14 +85,17 @@ CAD 图片随当前请求发送到所选模型，支持云端和本地服务。�
 | `models` | 已安装目录 | 整体替换路由目录；每个条目从已安装模型取默认值 |
 | `modelOverrides` | 无 | 重塑个别已安装目录模型，而不替换其余模型 |
 | `compat` | 目录检测 | 无法识别端点的协议兼容开关 |
-| `defaultContextWindow` | `1,000,000` | 未描述模型的容量回退 |
-| `defaultMaxTokens` | `128,000` | 未描述模型的输出上限回退 |
+| `defaultContextWindow` | `128,000` | 未描述模型的容量回退 |
+| `defaultMaxTokens` | `32,768` | 未描述模型的输出上限回退 |
+| `capacityLookupMs` | `2,000` | 查询模型容量的超时时间（毫秒），设为零可关闭查询 |
+| `streamIdleTimeoutMs` | `300,000` | 等待模型输出时允许的最长空闲时间（毫秒）。OpenAI Completions、OpenAI Responses 和 Anthropic Messages 经适配器发送的 HTTP 请求收到响应头或非空响应数据时会重新计时。网关漏标或错标事件流类型时，心跳和未收齐的数据帧也会刷新计时。工具执行时间不计入该间隔。 |
+| `capacityCacheMs` | `300,000` | 同一个提供商下复用容量查询结果的时长（毫秒），包含未查到容量的情况 |
 | `requestImagePixelBudget` | `4,194,304` | 每张确定性请求图片的总像素预算 |
 | `requestImageMaxBytes` | `1 MiB` | 每张请求图片在 base64 扩展前的编码字节目标 |
 | `maxRequestImageBytes` | `20 MiB` | base64 图片载荷总上限，保留图片超过时请求以 `IMAGE_OFFLOAD_REQUIRED` 失败 |
 | `maxRequestImages` | `50` | 保留请求图片数量上限，保留图片超过时请求以 `IMAGE_OFFLOAD_REQUIRED` 失败。默认值取 Azure OpenAI 的 50 张上限；提供方接受更多图片的路由应调高 |
 | `imageOffloadCountQuantum` | `10`，不超过 `maxRequestImages` | 每次数量超限时省略的最老图片数 |
-| `retryPolicy` | normal，5 次重试 | 由 `dsh-llm-retry` 执行的提供方自有重试策略 |
+| `retryPolicy` | normal，最多 5 次重试，其中超时最多重试 1 次 | 由 `dsh-llm-retry` 执行的提供方自有重试策略 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -106,7 +109,9 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 ### 带推理（reasoning）与协议兼容运行
 
-`reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
+`reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。
+
+自定义 OpenAI 和 Anthropic 兼容服务的模型如未收录在本地目录，适配器会在计算请求预算时从该服务的模型列表查询缺失的容量，按模型 ID 精确匹配。旧配置同样适用。只查询元数据，保留手填的字段，运行时不会改写配置。若查询超时、接口不可用或缺少某项容量，该项采用提供商的 `defaultContextWindow` 或 `defaultMaxTokens` 估算值。请求与自动压缩使用同一份默认输出预算，最多为上下文窗口的一半。显式请求上限优先。
 
 确切模型元数据将 `reasoning.efforts` 按可选强度从低到高排列。配置函数可从该列表中选择，再由 `prepareCall()` 校验具体强度。适配器只接收解析后的控制项。选择 `off` 不保证禁用推理：以省略推理字段表达该值的协议会沿用网关默认行为。所选等级下产生的推理 token 都计入该请求的输出上限。
 
@@ -121,6 +126,12 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 插件会回答「该提供方可以提供哪些模型？」，供配置界面正在编辑或起草的路由使用。已安装目录提供的路由直接由目录回答，不发网络请求，并将其 `input` 数组保留为发现结果的 `inputModalities`；只有目录未描述的路由才会经网络询问。`openai-completions` 与 `openai-responses` 使用带 bearer 鉴权的 `GET {baseURL}/models`，`anthropic-messages` 则以 `x-api-key` 和 `anthropic-version` 使用原生 `GET /v1/models?limit=1000` 语义；其列表 URL 接受带或不带末尾 `/v1` 的 API 根地址，因为网关文档两种写法都会发布，且只有该列表 URL 会归一化这一段，模型请求收到的仍是配置原样的 `baseURL`。已配置且具名的路由会在 Host 内部提供已存凭据与 profile `headers`，因此通过 `cordis.patch.yml` 或 Cordis 配置设置的部署标头可以到达模型发现请求，但不会成为发现请求或 Models 页面的字段；表单中新键入的密钥仍优先于已存凭据。解析器接受标准 `data` 数组或富信息 `models` 对象，并归一化每个候选的 id、显示名、上下文窗口与最大输出 token 数；Anthropic 的 `max_input_tokens` 与 `max_tokens` 会进入相同容量字段，即使对象条目点名了另一个规范 id，对象键仍是请求 id，原始类型的对象属性会被忽略，缺失的显示名则回退到该请求 id。回答是界面可以提供给用户采纳的候选元数据——不存储任何内容，`cordis.patch.yml` 仍然是决定路由服务内容的唯一事实。带 `imageCheck` 的请求不列出模型：它经 `{baseURL}/chat/completions` 或 `/v1/messages` 向每个指名的模型（每次三个，每个 60 秒）发送一张纯红色 64x64 PNG 并用一个词询问颜色；回答提到红色时答复 `inputModalities: ['text', 'image']`，完整回答但未提红色或返回 HTTP 400、415、422 时答复 `['text']`，检测无结论的模型不在答复中。
 
 ### 失败与恢复
+
+pi-ai 的 `done` 事件若以 `stop` 结束且没有内容块，默认返回 `EMPTY_RESPONSE`。智能体循环设置 `preserveEmptyStop` 后可收到原始结束信号。上下文溢出和流错误仍优先处理。
+
+网关因请求体过大而拒绝请求时，适配器返回 `INVALID_REQUEST`，提示减少附件数量、缩小附件或缩短消息。上下文词元数超限仍返回 `CONTEXT_WINDOW_EXCEEDED`，便于智能体压缩历史记录。
+
+适配器将明确的 Qwen4 和 Glimmer 工具解析错误标为 `TOOL_CALL_FORMAT`。识别出 Qwen4 或 Muse Glimmer 模型时，也会拦截已完成但参数无效的调用，以及工具可用时出现在正文开头的未解析调用标记。断流、取消和长度上限沿用各自的处理方式。默认策略允许当前步骤最多重新生成三次，依次提示参数边界、单次调用和转义与闭合检查，受提供商重试预算限制。循环将格式提示写入运行时上下文，保留已完成的工具结果，丢弃失败尝试中的全部调用。下一步刷新上下文时清除提示。
 
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
@@ -229,6 +240,8 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
 #### Token 影响
 
 提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。
+
+适配器先排除因数量超限而必须卸载的最早一批图片，再从新到旧每批最多读取四张，按实际字节数确定需要卸载的范围。同一请求中，重复附件共享编码数据。每次出现仍单独计入预算，并分别按其访问权限处理。
 
 #### KV Cache 影响
 

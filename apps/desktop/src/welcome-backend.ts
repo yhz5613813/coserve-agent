@@ -1,7 +1,7 @@
 import type { ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 /** Native welcome operations using the shared Web authentication and RPC APIs. */
 
-import type { WelcomeSaveResult } from './welcome-api.ts'
+import { isWelcomeProfile, type WelcomeProfile, type WelcomeSaveResult } from './welcome-api.ts'
 import { randomUUID } from 'node:crypto'
 import { desktopAccountBackend, type DesktopAccountBackend } from './account-backend.ts'
 
@@ -25,11 +25,11 @@ export interface DesktopWelcomeBackend {
   /** @returns The saved UI language without account or provider requests. */
   readLocalePreference(): Promise<string | null>
   /**
-   * @param apiKey - User-entered official provider key.
-   * @param baseURL - User-entered endpoint, written to the official provider's `baseURL` before the key; absent keeps the configured one.
+   * @param apiKey - User-entered key for this connection.
+   * @param profile - standard protocol, endpoint and model.
    * @returns A safe write outcome without provider diagnostics.
    */
-  save(apiKey: string, baseURL?: string): Promise<WelcomeSaveResult>
+  save(apiKey: string, profile: WelcomeProfile): Promise<WelcomeSaveResult>
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -62,11 +62,6 @@ export function connectDesktopWelcome(
     })
     if (!response.ok) throw new Error('desktop welcome: Web request failed')
     const envelope: unknown = await response.json()
-    if (record(envelope) && envelope.rpcId === rpcId && record(envelope.result)
-      && envelope.result.ok === false && record(envelope.result.error)
-      && typeof envelope.result.error.message === 'string' && /answered HTTP (401|403)\b/.test(envelope.result.error.message)) {
-      throw new Error('key rejected')
-    }
     if (!record(envelope) || envelope.type !== 'server-response' || envelope.rpcId !== rpcId
       || !record(envelope.result) || envelope.result.ok !== true) {
       throw new Error('desktop welcome: Web RPC failed')
@@ -125,6 +120,9 @@ export function connectDesktopWelcome(
       localePreference: localePreference(namespaces),
     }
   }
+  // A credential or chat retry may reuse only the profile this setup just
+  // wrote, while it still names the exact same destination and model.
+  let pending: { provider: string; ref: string; revision: number } | undefined
   return {
     account,
     read,
@@ -139,29 +137,53 @@ export function connectDesktopWelcome(
       if (!record(settings) || !Array.isArray(settings.namespaces)) throw new Error('desktop welcome: missing settings namespaces')
       return localePreference(settings.namespaces)
     },
-    async save(apiKey, baseURL) {
-      if (!/^[\x21-\x7e]+$/.test(apiKey)) return { ok: false }
+    async save(apiKey, profile) {
+      if (!/^[\x21-\x7e]+$/.test(apiKey) || !isWelcomeProfile(profile)) return { ok: false }
+      const { api, baseURL, model } = profile
+      const ns = 'llm-pi-ai'
       try {
-        const { ref } = await settingsAndReference()
-        if (ref === undefined) return { ok: false }
-        const discover = (request: Record<string, unknown>) => invoke({
-          namespace: 'llm', method: 'discoverModels',
-          args: { settingsNs: 'llm-deepseek', request: { provider: 'deepseek-official', ...request } },
-        }, AbortSignal.timeout(17000))
-        try {
-          await discover({ apiKey, baseURL })
-        } catch (error) {
-          if (error instanceof Error && error.message === 'key rejected') return { ok: false }
+        const { settings, ref: legacyRef } = await settingsAndReference()
+        const directory: unknown = settings.namespaces.find((item: unknown) => record(item) && item.ns === ns)
+        if (!record(directory) || typeof directory.revision !== 'number' || !record(directory.value)) return { ok: false }
+        const providers = directory.value.providers ?? {}
+        if (!record(providers)) return { ok: false }
+        const previous = pending && providers[pending.provider]
+        const retry = pending && directory.revision === pending.revision
+          && record(previous) && previous.apiKeyEnv === pending.ref && previous.api === api && previous.baseURL === baseURL
+          && Array.isArray(previous.models) && previous.models.length === 1 && previous.models[0]?.id === model
+        if (!retry) {
+          const stem = 'custom-' + api
+          const reference = (id: string) => id.toUpperCase().replaceAll('-', '_') + '_API_KEY'
+          const inUse = (id: string) => Object.hasOwn(providers, id) || legacyRef === reference(id)
+            || Object.values(providers).some(row => record(row) && row.apiKeyEnv === reference(id))
+          const candidates = [stem, stem + '-' + randomUUID().slice(0, 8)].filter(id => !inUse(id))
+          const credentials = await invoke({ namespace: 'credentials', method: 'describe', args: { refs: candidates.map(reference) } })
+          if (!record(credentials)) return { ok: false }
+          const provider = candidates.find(id => {
+            const info = credentials[reference(id)]
+            return record(info) && info.configured === false && info.writable === true
+          })
+          if (!provider) return { ok: false }
+          const ref = reference(provider)
+          const entry = { api, apiKeyEnv: ref, baseURL, models: [{ id: model }] }
+          const updated = await invoke({ namespace: 'settings', method: 'mutate', args: {
+            ns, ops: [{ op: 'set', path: ['providers', provider], value: entry }], expectedRevision: directory.revision,
+          } })
+          if (!record(updated) || typeof updated.revision !== 'number') return { ok: false }
+          pending = { provider, ref, revision: updated.revision }
         }
-        if (baseURL !== undefined) {
-          await invoke({ namespace: 'settings', method: 'mutate', args: { ns: 'llm-deepseek', ops: [{ op: 'set', path: ['baseURL'], value: baseURL }], expectedRevision: undefined } })
-        }
+        if (!pending) return { ok: false }
+        const { provider, ref } = pending
         await invoke({ namespace: 'credentials', method: 'set', args: { ref, value: apiKey } })
-        const result = await discover({ chatCheck: true }).catch(() => undefined)
+        const result = await invoke({
+          namespace: 'llm', method: 'discoverModels',
+          args: { settingsNs: ns, request: { provider, chatCheck: true } },
+        }, AbortSignal.timeout(17000)).catch(() => undefined)
         if (!Array.isArray(result) || !record(result[0]) || !result[0].id) return { ok: false, saved: true }
+        pending = undefined
         return { ok: true }
       } catch {
-        // Provider diagnostics may contain credentials; the native form owns failure copy.
+        // Provider diagnostics may contain credentials. Show localized failure copy.
         return { ok: false }
       }
     },

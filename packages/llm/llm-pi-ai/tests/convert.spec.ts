@@ -835,6 +835,16 @@ describe('toStreamChunks', () => {
     ])
   })
 
+  it('reports a gateway body limit without echoing the response or requesting history compression', async () => {
+    const error = assistant({ stopReason: 'error', errorMessage:
+      'HTTP 413: {"error":{"type":"request_too_large","message":"Request body too large: 7513765 bytes exceeds the limit of 5242880 bytes","detail":"private response"}}' })
+    const chunks = await collect(toStreamChunks(feed({ type: 'error', reason: 'error', error })))
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'error', failure: {
+      code: 'INVALID_REQUEST',
+      message: 'The request exceeds the upload size limit. Send fewer or smaller attachments, or shorten the message.',
+    } } })
+  })
+
   it('maps aborted error events to aborted finish', async () => {
     const error = assistant({ stopReason: 'aborted' })
     const chunks = await collect(toStreamChunks(feed({ type: 'error', reason: 'aborted', error })))
@@ -897,6 +907,44 @@ describe('mapStopReason / mapUsage', () => {
       .toEqual({ kind: 'error', failure: { message: 'pi-ai stream error', code: 'PI_AI_ERROR' } })
   })
 
+  it('recognizes the Qwen4 tool parser diagnostic only on an error finish', () => {
+    const errorMessage = 'Malformed Qwen4 tool call: text outside a parameter'
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
+    expect(mapStopReason(assistant({ stopReason: 'aborted', errorMessage }))).toMatchObject({ kind: 'aborted' })
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: 'HTTP 401: ' + errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: 'quoted: ' + errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code: 'PI_AI_ERROR' } })
+  })
+
+  it.each([
+    'Malformed Qwen4 tool call: a parameter has no value',
+    '500 Malformed Qwen4 tool call: the function line names no function',
+    'Incomplete Qwen4 tool call: the output ended inside a <tool_call> block',
+    'HTTP 400: {"error":{"message":"Malformed Qwen4 tool call: a parameter has no </parameter> line"}}',
+    'parse Glimmer call to shell: malformed ATEM parameter',
+    '500 {"error":"parse Glimmer call to cad_part: malformed ATEM parameter"}',
+  ])('requests syntax recovery for %s', errorMessage => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
+  })
+
+  it.each([
+    ['Qwen4-35B-A3B-CoServe-SFT', '<tool_call><function=cad_part>'],
+    ['Muse-Glimmer-1.5-30B-oQ4e', ' to=cad_part<|message|><atem:function_calls><atem:invoke name="cad_part">'],
+  ])('rejects leaked protocol markup but keeps an explanation on %s', async (model, markup) => {
+    for (const text of [markup, 'Example: ' + markup]) {
+      const message = assistant({ model, content: [{ type: 'text', text }] })
+      const terminal = { type: 'done', message, reason: 'stop' } as const
+      const plain = await collect(toStreamChunks(feed(terminal)))
+      expect(plain.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      const chunks = await collect(toStreamChunks(feed(terminal), undefined, undefined, model, false, true))
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: text === markup
+        ? { kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } } : { kind: 'stop' } })
+    }
+  })
+
   it('maps routable HTTP-ish error messages to stable codes', () => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: 'HTTP 407' })))
       .toMatchObject({ kind: 'error', failure: { code: 'PROXY_AUTH' } })
@@ -956,6 +1004,21 @@ describe('mapStopReason / mapUsage', () => {
   ])('maps pi-ai transport wording %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+  })
+
+  it.each([
+    ['HTTP/1.1 413', 'INVALID_REQUEST'],
+    ['413 {"type":"request_too_large"}', 'INVALID_REQUEST'],
+    ['Request body too large: 900 bytes exceeds the limit of 800 bytes', 'INVALID_REQUEST'],
+    ['HTTP 413: prompt is too long: 900 tokens > 800 maximum', CONTEXT_WINDOW_EXCEEDED_CODE],
+    ['HTTP 413: payload too large for model with 800 maximum context length', CONTEXT_WINDOW_EXCEEDED_CODE],
+    ['Requested token count exceeds the maximum context length of 413 tokens', CONTEXT_WINDOW_EXCEEDED_CODE],
+    ['HTTP 500: failed to process item 413', 'SERVER'],
+    ['request id 413', 'PI_AI_ERROR'],
+    ['413 bytes written', 'PI_AI_ERROR'],
+  ])('distinguishes upload limits from token limits and unrelated numbers in %j', (errorMessage, code) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toMatchObject({ kind: 'error', failure: { code } })
   })
 
   it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {

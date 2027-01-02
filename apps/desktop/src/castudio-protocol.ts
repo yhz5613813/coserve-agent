@@ -14,6 +14,7 @@ export const CASTUDIO_IPC = {
   status: 'coserve-castudio:status',
   statusChanged: 'coserve-castudio:status-changed',
   restart: 'coserve-castudio:restart',
+  installNativePlugin: 'coserve-castudio:install-native-plugin',
 } as const
 
 /**

@@ -57,8 +57,8 @@ const ROUTE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 
 function isHttpUrl(value: string): boolean {
   try {
-    const protocol = new URL(value).protocol
-    return protocol === 'http:' || protocol === 'https:'
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password
   } catch {
     return false
   }
@@ -68,8 +68,12 @@ function isHttpUrl(value: string): boolean {
 export interface CustomProviderCardProps {
   /** The onboarding dialog supplies the protocol and a default route name. */
   onboarding?: boolean
+  /** Keep the first-run dialog open during writes and verification. */
+  onSubmitProfile?: () => void
   /** Route ids already declared, so the card refuses to shadow one. */
   taken: readonly string[]
+  /** Avoid overwriting credentials named by other profiles, including custom legacy references. */
+  reservedRefs?: readonly string[]
   /** Wire protocols the adapter can serve, in the order it reports them. */
   protocols: readonly string[]
   /** Reasoning levels the adapter's schema accepts, in escalation order; empty shows no reasoning control. */
@@ -124,8 +128,11 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   /** Everything but the key stops being editable once the provider exists. */
   const profileDisabled = disabled || committed
 
+  const [occupiedRef, setOccupiedRef] = useState<string>()
   const routeInvalid = route.length > 0 && !ROUTE_PATTERN.test(route)
-  const routeTaken = taken.includes(route)
+  const routeConflict = (id: string) => taken.includes(id) || occupiedRef === deriveKeyRef(id)
+    || props.reservedRefs?.includes(deriveKeyRef(id)) === true
+  const routeTaken = !committed && routeConflict(route)
   const normalizedBaseURL = baseURL.trim()
   const baseUrlInvalid = baseURL.length > 0 && !isHttpUrl(normalizedBaseURL)
   // Rows are checked by the same per-row validator the editor cards use, so a
@@ -133,7 +140,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   // fallbacks; what a route cannot default is at least one model. Every row of
   // this hand-declared route edits its reasoning levels, so they are checked too.
   const modelFailure = validateDeepSeekModels(models) ?? validateReasoningEfforts(models)
-  const keyFailure = apiKeyFailure(keyDraft)
+  const keyFailure = committed && !keyDraft.trim() ? 'keyRequired' : apiKeyFailure(keyDraft)
   // The typed key with paste whitespace removed. A blank field yields an empty
   // string, which the create path reads as "no key supplied" — a route may
   // legitimately authenticate through the provider's own ambient discovery.
@@ -204,9 +211,17 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
   }
 
   const create = async (): Promise<void> => {
+    props.onSubmitProfile?.()
     setBusy(true)
     setFailure(undefined)
     try {
+      // A deleted route can leave a file or environment key behind.
+      if (!committed && keyValue) {
+        const ref = deriveKeyRef(route)
+        const available = await operations.credentialAvailable(ref).catch(() => undefined)
+        if (available === undefined) { setFailure(t('saveFailed')); return }
+        if (!available) { setOccupiedRef(ref); return }
+      }
       const outcome = await createOnce().catch(() => t('saveFailed'))
       if (outcome !== undefined) {
         setFailure(outcome)
@@ -227,7 +242,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
 
   return (
     <div className={styles['editor']}>
-      {(!props.onboarding || taken.includes('custom-' + protocols[0])) && <>
+      {(!props.onboarding || (!committed && (occupiedRef !== undefined || routeConflict('custom-' + protocols[0])))) && <>
       <div className={styles['field']}>
         <span className={styles['fieldLabel']}>{t('customRoute')}</span>
         <input
@@ -264,6 +279,7 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
           className={styles['input']}
           type="text"
           value={baseURL}
+          autoFocus={props.onboarding}
           placeholder={t(protocol === 'anthropic-messages'
             ? 'customAnthropicBaseUrlPlaceholder'
             : 'customBaseUrlPlaceholder')}
@@ -329,8 +345,9 @@ export function CustomProviderCard(props: CustomProviderCardProps): ReactNode {
         t={t}
         busy={busy}
         submitDisabled={disabled || listBusy || !ready}
-        submitLabelKey="create"
-        submitBusyLabelKey="creating"
+        cancelLabelKey={props.onboarding ? 'onboardingLater' : 'cancel'}
+        submitLabelKey={props.onboarding ? 'onboardingSave' : 'create'}
+        submitBusyLabelKey={props.onboarding ? 'onboardingSaving' : 'creating'}
         onCancel={() => { props.onClose(committed) }}
         onSubmit={() => { void create() }}
       />

@@ -979,6 +979,9 @@ async function main(): Promise<void> {
     assertProductSender(event)
     return channelState
   })
+  const refreshChannelPolicy = (): void => {
+    void mandatoryPolicy?.check('channel-change', true).catch((error: unknown) => { console.error(error) })
+  }
   let channelRequests = 0
   ipcMain.handle(DESKTOP_IPC.updatesChannelSet, async (event, channel: unknown): Promise<DesktopChannelChangeResult> => {
     assertProductSender(event)
@@ -996,7 +999,7 @@ async function main(): Promise<void> {
           throw error
         }
       })
-      if (kind === 'applied') void mandatoryPolicy?.check('channel-change', true).catch((error: unknown) => { console.error(error) })
+      if (kind === 'applied') refreshChannelPolicy()
       return { kind, state: publishChannel({ channel: updates.selectedChannel, packagedChannel, changing: --channelRequests > 0 }) }
     } catch (error) {
       console.error('desktop update: channel change failed', error)
@@ -1053,7 +1056,9 @@ async function main(): Promise<void> {
                   publishChannel({ ...channelState, changing: true, error: configurationFailure(loaded.error) })
                   return false
                 }
-                await updates.switchChannel(loaded.channel, async () => {})
+                const kind = await updates.switchChannel(loaded.channel, async () => {})
+                // The mandatory window runs its own manual policy check after the dialog closes.
+                if (kind === 'applied' && !isMandatory()) refreshChannelPolicy()
                 publishChannel({ channel: updates.selectedChannel, packagedChannel, changing: true })
                 return true
               } catch (error) {
@@ -1474,9 +1479,9 @@ async function main(): Promise<void> {
       }
       await clipboard.writeText(platformLoginUrl(state.attempt.authorizeUrl))
     },
-    saveApiKey: async (apiKey, baseURL) => {
+    saveApiKey: async (apiKey, profile) => {
       if (backend.host === undefined || welcomeBackend === undefined) return { ok: false }
-      const saved = await welcomeBackend.save(apiKey, baseURL)
+      const saved = await welcomeBackend.save(apiKey, profile)
       if (!saved.ok) return saved
       setupWindow?.close()
       return { ok: true }
@@ -1484,11 +1489,14 @@ async function main(): Promise<void> {
     projectsFolder: () => Promise.resolve(portable ? process.env.STUDIO_PROJECTS_DIR : undefined),
     saveProjectsFolder: async (folder) => {
       try {
+        if (caStudioService.hasNativeReader?.()) return { status: 'failed' }
+        let restarting: Promise<void> | undefined
         const problem = await saveProjectsFolder(folder, {
           execPath: process.execPath, environment: process.env, grant: grantProjectsFolder,
           // The spawned CAStudio reads STUDIO_PROJECTS_DIR only at start.
-          restart: () => { if (caStudioMode === 'self-managed') void caStudioService.restart() },
+          restart: () => { if (caStudioMode === 'self-managed') restarting = caStudioService.restart() },
         })
+        await restarting
         return problem === undefined ? { status: 'changed', folder } : { status: 'invalid' }
       } catch (error) {
         console.warn(`desktop castudio: could not use project folder ${JSON.stringify(folder)}: ${String(error)}`)
@@ -1583,7 +1591,29 @@ async function main(): Promise<void> {
     if (process.platform !== 'darwin') app.quit()
   })
   if (process.platform !== 'win32') powerMonitor.on('shutdown', () => { sessionEnding = true })
+  let nativeNoticeOpen = false
+  const refuseNativeQuit = (): boolean => {
+    if (skipQuitConfirmation || sessionEnding || shellInstallerOwnsQuit) return false
+    if (nativeNoticeOpen) return true
+    const zh = locale.id === 'zh-CN'
+    let message: string
+    try {
+      if (!caStudioService.hasNativeReader?.()) return false
+      message = zh ? 'CAD 插件正在运行，请等操作结束后再退出' : 'A CAD plugin is running. Wait for it to finish before quitting.'
+    } catch (error) {
+      console.warn('desktop castudio: cannot check plugin activity', error)
+      message = zh ? '无法检查 CAD 插件状态，请稍后再退出。' : 'Cannot check CAD plugin activity. Try quitting again later.'
+    }
+    nativeNoticeOpen = true
+    void dialog.showMessageBox({ type: 'info', title: app.name, message, buttons: [locale.messages.updateAcknowledge], cancelId: 0 })
+      .catch((error: unknown) => { console.warn('desktop castudio: quit notice failed', error) })
+      .finally(() => { nativeNoticeOpen = false })
+    if (!enteredWorkspace && !recovery.active) void showWelcome().catch((error: unknown) => { reportFatal(error, 'main') })
+    return true
+  }
   const finishQuit = (): void => {
+    // A native operation may have started during the asynchronous Host confirmation.
+    if (refuseNativeQuit()) return
     quitting = true
     shuttingDown = true
     updateJournal?.action('quit-requested')
@@ -1623,6 +1653,7 @@ async function main(): Promise<void> {
     if (quitting) return
     event.preventDefault()
     if (skipQuitConfirmation || sessionEnding) { finishQuit(); return }
+    if (refuseNativeQuit()) return
     void quitConfirmation.confirm().then((approved) => {
       if (quitting || shellInstallerOwnsQuit) return
       if (approved) { finishQuit(); return }

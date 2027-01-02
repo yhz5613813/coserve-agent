@@ -2,6 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parameterRule, parameterEdits, sourceParameters, withSourceValues } from '../shared/source-parameters.js';
 
+test('Unicode literals preserve source spelling, multiple notes, ranges and Python identity', () => {
+  const source = [
+    '# ---- params: inputs ----',
+    '板宽2 = 24.0 # first # second # ui: slider(10, 50, step=0.5, unit="mm", label="净宽")',
+    '𐐀_角 = cad.var("角", -2.5, unit="deg") # 倾角 # ui: number(min=-5,max=8)',
+    '', '# formulas', '中心 = 板宽2 / 2', '内部数 = 5',
+    'e\u0301 = 3 # note # ui: slider(1, 8, label="数量")',
+    '宽度 = 2, 4 # ui: slider(1, 4)', '假 = 2 + 3 # ui: slider(1, 9)',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(source).map(p=>[p.name,p.label,p.unit,p.min,p.max,p.step]), [
+    ['板宽2','净宽','mm',10,50,0.5], ['𐐀_角','倾角','deg',-5,8,undefined], ['é','数量',undefined,1,8,undefined],
+  ]);
+  const next = withSourceValues(source, {板宽2:26,𐐀_角:1,é:4});
+  assert.equal(next,source.replace('24.0','26.0').replace('-2.5','1.0').replace('= 3 #','= 4 #'));
+  assert.deepEqual(parameterEdits(source,next).map(p=>p.name),['板宽2','𐐀_角','é']);
+  const invalid: Record<string,number>[] = [{板宽2:51},{é:3.5},{𐐀_角:Infinity}];
+  for (const values of invalid) assert.throws(()=>withSourceValues(source,values));
+  assert.throws(()=>withSourceValues(source+'\né = 4 # ui: number(1, 5)',{é:4}),/重复/);
+});
+
 test('constraint comparisons need a unique parameter and matching units', () => {
   const p = [{ name: 'margin', label: '孔边距', value: 15, unit: 'mm' }, { name: 'd', label: '孔径', value: 10, unit: 'mm' }];
   assert.equal(parameterRule('孔边距不小于 1.5 倍孔径', p)?.satisfied, true);
@@ -35,6 +55,75 @@ test('reads literals of params cells and ui lines only', () => {
     ['LOOSE', 'LOOSE', 7, 1, 9, undefined, undefined],
   ]);
 });
+test('a multiline graph call leaves only the declared pole inputs editable', () => {
+  const text = [
+    'import cadflow as cad',
+    '# ---- params ----',
+    'Reach = 13.5',
+    'Lift = 4.25',
+    'with cad.GraphSession() as graph:',
+    '    skin = cad.make_bspline_surface_rface([',
+    '        [(-3,2,1),(-4,10,2),(-5,18,3)],',
+    '        [(Reach / 2 + 1,3,2),(7,11,Lift + 2),(Reach * 0.75 - 2,19,5)],',
+    '        [(20,4,3),(19,12,4),(18,20,2)]],',
+    '        u_degree=2,v_degree=2,u_knots=[0,1],v_knots=[0,1],u_mults=[3,3],v_mults=[3,3])',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.value,p.line,p.start,p.end]),
+    [['Reach',13.5,2,8,12],['Lift',4.25,3,7,11]]);
+  assert.equal(withSourceValues(text,{Reach:14,Lift:5,u_degree:8}),text.replace('13.5','14.0').replace('4.25','5.0'));
+});
+
+test('only assignment statements and standalone headings affect editable inputs', () => {
+  const text = [
+    'message = """',
+    '# ---- params ----',
+    'ghost = 6  # ui: number(0, 9)',
+    '"""',
+    'outside = 4',
+    'def build():',
+    '    # ---- params ----',
+    '    width = cad.var("width", 3.5, unit="mm")',
+    '    result = compute( \\',
+    '        "escaped \\" ) #",  # ) ]',
+    '        # ---- feature: ignored ----',
+    '        width=7,  # ui: number(0, 8)',
+    '        depth=2',
+    '    )',
+    '    other = compute(',
+    '        count=4)',
+    '    note = """',
+    '# ---- feature: ignored ----',
+    'def fake():',
+    '"""',
+    '    depth = 8',
+    '    # ---- feature: end ----',
+    '    hidden = 3',
+    '    count = 5  # ui: number(1, 9)',
+  ].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.value]),[['width',3.5],['depth',8],['count',5]]);
+  assert.equal(withSourceValues(text,{width:6,depth:9,count:1}),
+    text.replace('3.5','6.0').replace('depth = 8','depth = 9').replace('count = 5','count = 1'));
+});
+
+test('only a Python comment supplies UI metadata after a quoted hash', () => {
+  const hidden = 'hidden = cad.var("hidden", 4, comment="# ui: number(1, 9)", unit="mm")';
+  assert.deepEqual(sourceParameters(hidden), []);
+  const visible = hidden + '  # ui: slider(3, 12)';
+  const text = ['# ---- feature: body ----', visible, '# ---- params ----', hidden.replaceAll('hidden','plain')].join('\r\n');
+  assert.deepEqual(sourceParameters(text).map(p => [p.name,p.label,p.unit,p.min,p.max]), [
+    ['hidden','hidden','mm',3,12], ['plain','plain','mm',undefined,undefined],
+  ]);
+  assert.equal(withSourceValues(text,{hidden:8}),text.replace(', 4,',', 8,'));
+});
+
+test('unit-only notes do not replace source names or change existing unit conversions', () => {
+  const text = '# ---- params ----\nPitch = 9 # mm\nInset = 2 # cm\nDia = 4 # 毫米\nLean = 11 # deg\nLength = 2 # cm, 伸出量\n';
+  assert.deepEqual(sourceParameters(text).map(p=>[p.name,p.label,p.unit]),[
+    ['Pitch','Pitch',undefined],['Inset','Inset',undefined],['Dia','Dia',undefined],['Lean','Lean',undefined],
+    ['Length','伸出量','cm'],
+  ]);
+});
+
 test('a plain comment gives a short label and its leading unit', () => {
   const text = '# ---- params: 垫块 ----\nLENGTH_X = 40.0  # mm, X 向长度，未提供调整范围，使用数值输入\nHOLES = 4  # 孔数（均布）\n';
   assert.deepEqual(sourceParameters(text).map(p => [p.name, p.label, p.unit, p.integer]), [

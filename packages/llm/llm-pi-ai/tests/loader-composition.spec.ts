@@ -154,7 +154,9 @@ describe('llm-pi-ai real dormant composition', () => {
 
   it('uses settings-only route headers for model discovery', async () => {
     vi.stubEnv('PI_COMPOSITION_KEY', '')
-    const server = await mockServer([{ body: JSON.stringify({ data: [{ id: 'acme-private' }] }) }])
+    const server = await mockServer([], (_request, response) => {
+      response.end(JSON.stringify({ data: [{ id: 'acme-private' }] }))
+    })
     const { ctx, settingsPath } = await loadComposition()
 
     await writeFile(settingsPath, [
@@ -182,11 +184,11 @@ describe('llm-pi-ai real dormant composition', () => {
       baseURL: server.url,
       api: 'openai-completions',
     })).resolves.toEqual([{ id: 'acme-private', name: 'acme-private' }])
-    expect(server.paths).toEqual(['/models'])
-    expect(server.headers[0]?.['x-company-code']).toBe('private-tenant')
-    expect(server.headers[0]?.authorization).toBe('Bearer key-from-store')
-    expect(server.headers[0]?.accept).toBe('application/json')
-    expect(server.headers[0]?.['user-agent']).toBe(userAgent())
+    expect(server.listings.map(row => row.path)).toEqual(['/models'])
+    expect(server.listings[0]?.headers?.['x-company-code']).toBe('private-tenant')
+    expect(server.listings[0]?.headers?.authorization).toBe('Bearer key-from-store')
+    expect(server.listings[0]?.headers?.accept).toBe('application/json')
+    expect(server.listings[0]?.headers?.['user-agent']).toBe(userAgent())
   })
 
   it('continues natively after max-token assembly drops a tool call, with pruned replay metadata', async () => {

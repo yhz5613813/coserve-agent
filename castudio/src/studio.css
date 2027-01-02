@@ -51,6 +51,8 @@
 :is(.studio-card,.studio-drawer,.stage-card,.stage-tools,.stage-pill,.stage-values:not(:empty),.part-switcher){background:var(--card);border:1px solid var(--wb-line);border-radius:14px;box-shadow:var(--card-shadow);color:var(--wb-text)}
 .studio-card,.studio-drawer{position:absolute;z-index:6;top:var(--gap);display:flex;flex-direction:column;overflow:hidden}
 .studio-card{right:var(--gap);width:min(var(--card-width),calc(100% - 2*var(--gap)));max-height:calc(100% - var(--gap) - 122px)}
+.studio-stage:has(.axis-widget){--axis-space:calc(144px + 2 * var(--gap))}
+.studio-stage:has(.axis-widget) .studio-card{max-height:calc(100% - var(--gap) - var(--axis-space))}
 .studio-card:not([data-open]){width:auto}
 .studio-card:has(.structural-panel,.thermal-panel){--card-width:380px}
 .studio-drawer{left:var(--gap);bottom:74px;width:var(--drawer-width)}
@@ -90,6 +92,9 @@
 .stage-side{position:absolute;z-index:5;top:var(--gap);left:var(--gap);width:min(286px,calc(100% - 2*var(--gap)));max-height:calc(100% - 100px);display:flex;flex-direction:column;align-items:flex-start;gap:10px;pointer-events:none}
 .stage-side>*{pointer-events:auto}
 .studio-stage[data-drawer] .stage-side{left:calc(var(--drawer-width) + 2*var(--gap));width:min(286px,calc(100% - var(--drawer-width) - 3*var(--gap)))}
+@container stage (min-width:600.01px){
+  .studio-stage[data-drawer]:has(.axis-widget) .stage-side{max-height:calc(100% - var(--gap) - var(--axis-space))}
+}
 .stage-cards{display:flex;flex-direction:column;width:100%;min-height:0}
 .studio-card-body .stage-card{border-radius:0;border:0;border-bottom:1px solid var(--wb-line);box-shadow:none}
 .studio-card-body .stage-card>header{font-variant-numeric:tabular-nums}
@@ -191,6 +196,7 @@
   .studio .geometry-dialog .build-actions{align-items:flex-start;flex-direction:column}
 }
 .feature-replay{position:absolute;inset:0;overflow:hidden;background:var(--embed-surface)}
+.studio-stage:has(.feature-replay[data-playing]) .viewports .axis-widget{visibility:hidden}
 .feature-replay canvas{display:block;cursor:grab}
 .feature-replay canvas:active{cursor:grabbing}
 .feature-name{font-size:13px;line-height:1.5;overflow-wrap:anywhere;color:var(--wb-muted)}
@@ -224,7 +230,8 @@
 .part-switcher>.ui-popover-anchor{flex-shrink:1;min-width:0}
 .part-menu-row{display:flex;align-items:center;gap:2px}
 .studio .part-menu-row>.ui-menu-item{flex:1;min-width:0}
-.studio .part-pin{flex:none;color:var(--wb-muted)}
+.studio :is(.part-pin,.part-delete){flex:none;color:var(--wb-muted)}
+.studio .part-delete:is(:hover,:focus-visible){color:var(--pi-fail)}
 .studio .part-pin[aria-checked=true]{background:var(--embed-active);color:var(--wb-text)}
 .part-pin[aria-checked=true] svg{fill:currentColor}
 .studio .part-tab{min-width:0;max-width:118px;padding:0 9px}
@@ -236,7 +243,9 @@
 .studio .part-picker strong{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:600}
 .studio.embedded-workspace .part-switcher input{flex:1;width:170px;height:34px;font-size:14px}
 .part-switcher.confirming{flex-wrap:wrap;gap:8px;padding:12px 14px}
-.part-switcher .part-error{color:var(--pi-fail)}
+.part-switcher .part-confirm{flex:1 1 100%;max-width:42ch;overflow-wrap:anywhere;color:var(--wb-text)}
+.part-switcher:has(.part-error){flex-wrap:wrap}
+.part-switcher .part-error{flex:1 1 100%;max-width:42ch;overflow-wrap:anywhere;color:var(--pi-fail)}
 
 /* Foot of the canvas: main dimensions, live progress and the view tools. */
 /* Values, tools and axis widget in three columns: the outer two are equal, so the tools sit in the middle. */
@@ -258,6 +267,9 @@
 }
 .studio .placement-summary{border:0;padding:0;margin:0}
 .studio .stage-pill.selection-actions{max-width:min(510px,calc(100cqw - 40px));min-height:44px;padding:4px 6px;box-sizing:border-box;gap:3px;border-radius:14px}
+.studio .inspection-tools{flex-wrap:wrap;justify-content:center;font-size:13px;font-variant-numeric:tabular-nums}
+.studio .inspection-tools small{font-size:12px;padding:0 5px;overflow-wrap:anywhere}
+.inspection-tools select{width:auto;padding:2px 5px;color:inherit;background:var(--card);border:1px solid var(--wb-line);border-radius:6px}
 .studio .selection-actions .text-button{display:flex;gap:5px;height:32px;align-items:center;white-space:nowrap;color:var(--wb-text);border-radius:8px;font-size:13px;padding:0 8px}
 .studio .selection-actions .text-button svg{width:16px;height:16px}
 .studio .selection-actions .locate-tree{min-width:0;max-width:248px;font-weight:550}
@@ -271,6 +283,7 @@
 .studio .selection-actions .pick-detail dl{display:grid;gap:6px;margin:0 0 10px}
 .studio .selection-actions .pick-detail dl div{display:flex;justify-content:space-between}
 .studio .selection-actions .pick-detail dd{margin:0}
+.studio .selection-actions .mesh-actions{display:flex;flex-wrap:wrap}
 .studio .selection-actions .pick-detail .stage-face{display:flex;align-items:center;gap:8px}
 .studio .selection-actions .pick-detail input{width:78px}
 .studio .stage-tools>.tool-button[aria-pressed=true]{background:var(--embed-active);color:var(--wb-text);font-weight:550}
@@ -389,12 +402,15 @@ a.artifact-name{text-decoration:none;color:inherit}
   .stage-side{width:min(235px,36cqw)}
 }
 @container stage (max-width:600px){
-  .studio-card{top:auto;left:var(--gap);bottom:122px;width:auto;max-height:46%}
+  .studio-stage:has(.axis-widget) .studio-card[data-open]{max-height:min(46%,calc(100% - 2 * var(--gap) - 48px - var(--axis-space)))}
+  .studio-card{top:auto;left:var(--gap);bottom:var(--axis-space,122px);width:auto;max-height:46%}
   .studio-card:not([data-open]){left:auto;top:var(--gap);bottom:auto}
-  .studio-drawer{top:var(--gap);bottom:122px;width:auto;right:var(--gap)}
+  .studio-drawer{top:var(--gap);bottom:var(--axis-space,122px);width:auto;right:var(--gap)}
   .studio-stage[data-drawer] :is(.stage-side,.studio-card),.studio-stage[data-compare] :is(.stage-side,.studio-card[data-open]){display:none}
-  .stage-side{max-height:calc(54% - 140px)}
-  .stage-side .stage-cards{max-height:calc(54cqh - 198px);margin:0;width:100%;padding:0}
+  .stage-side{max-height:calc(100% - var(--axis-space,122px) - 18px)}
+  .studio-stage:has(.studio-card[data-open]) .stage-side{max-height:max(126px,calc(54% - var(--axis-space,122px) - 18px))}
+  .studio-stage:has(.stage-cards:not(:empty)) .studio-card[data-open]{max-height:min(46%,calc(100% - var(--axis-space,122px) - 144px))}
+  .stage-side .stage-cards{margin:0;width:100%;padding:0}
   .stage-side .stage-card{box-sizing:border-box;max-width:100%}
   .stage-values{display:none}
   .studio-stage[data-drawer] .stage-pill{translate:none}
@@ -403,6 +419,7 @@ a.artifact-name{text-decoration:none;color:inherit}
   .studio-stage .compare .viewport+.viewport{border-left:0;border-top:1px solid var(--wb-line)}
 }
 @container stage (max-width:640px){
+  .studio-stage:has(.axis-widget) :is(.studio-card,.studio-drawer,.stage-side){--axis-space:calc(144px + 48px + 2 * var(--gap))}
   .stage-foot{display:flex;justify-content:center;right:74px}
   .stage-center{width:100%}
   .studio .stage-pill.selection-actions{max-width:100%;justify-content:center}

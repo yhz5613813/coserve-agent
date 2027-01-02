@@ -3,18 +3,18 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
-    - button "Agent 预设"
+    - button "插件"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
   - list:
     - listitem:
       - text: minimax-cn
       - img "API 密钥已配置"
       - button "编辑 minimax-cn": 编辑
       - button "删除 minimax-cn": 删除
+      - text: API 密钥
+      - code: ••••••••
     - listitem:
       - text: Acme 网关 自定义
       - button "编辑 Acme 网关 (acme-gateway)": 编辑
@@ -52,32 +52,40 @@
             - text: 手机上的完整显示名称
           - text: 上下文窗口
           - textbox "上下文窗口 1":
-            - /placeholder: 1M
+            - /placeholder: 自动识别
           - text: 最大输出 token 数
           - textbox "最大输出 token 数 1":
-            - /placeholder: 128K
+            - /placeholder: 自动识别
           - group "输入类型 1":
             - text: 输入类型
             - checkbox "文本" [checked] [disabled]
             - text: 文本
             - checkbox "图片"
             - text: 图片
-          - group "推理等级 1":
-            - text: 推理等级
+          - group "开启思考 1":
+            - text: 开启思考
             - button "推理等级说明": "?"
-            - switch "推理等级 1"
+            - switch "开启思考 1"
           - button "调整模型顺序 2"
           - textbox "模型 ID 2":
             - /placeholder: 模型 ID
             - text: order-third
           - button "模型选项 2"
           - button "删除模型 2"
+          - group "开启思考 2":
+            - text: 开启思考
+            - button "推理等级说明": "?"
+            - switch "开启思考 2"
           - button "调整模型顺序 3"
           - textbox "模型 ID 3":
             - /placeholder: 模型 ID
             - text: acme-large
           - button "模型选项 3"
           - button "删除模型 3"
+          - group "开启思考 3":
+            - text: 开启思考
+            - button "推理等级说明": "?"
+            - switch "开启思考 3" [checked]
           - button "添加模型"
       - button "取消"
       - button "保存"

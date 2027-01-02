@@ -21,6 +21,8 @@ import type {
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
+  EMPTY_RESPONSE_CODE,
+  TOOL_CALL_FORMAT_CODE,
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
@@ -107,6 +109,13 @@ function abortedCancelCause(signal: AbortSignal): AgentCancelCause | undefined {
       return assertNever(cause)
   }
 }
+
+// The sequence itself bounds regeneration even for providers configured to always retry.
+const toolRepairHints = [
+  'The previous tool call failed to parse. No tool ran in that attempt. Regenerate only the next pending call using the declared tool schema. Put all values inside their named parameters, with no text between parameters. Do not repeat completed actions.',
+  'The tool syntax was still invalid. Send one native tool call only, with required parameters and no commentary or Markdown. Keep all source code inside its string parameter. Preserve the original task and completed actions.',
+  'Rebuild one pending native call from the schema. No calls from the failed attempt ran. Check argument names and types, quote escaping, line breaks and closing delimiters. Use an exact previously returned source digest instead of repeating old source if the schema allows it. Keep the complete new content. Never invent a digest or repeat a completed action. Emit only the call.',
+] as const
 
 /** Drives one session through turn and step boundaries. */
 export class ReactLoopAgent implements Agent {
@@ -339,6 +348,11 @@ export class ReactLoopAgent implements Agent {
     }
     phase.turn = turn
     let turnEnds: TurnEndReason | null = null
+    let cutoff: StepEndReason | undefined
+    let recovery: UserMessage | undefined
+    // Re-read the inbox after the asynchronous recovery hook. A user may have steered meanwhile.
+    const canResume = () => !this.inbox.hasPending
+    let resumed = 0
     let target: InboxTarget = 'next-turn'
     try {
       while (true) {
@@ -349,7 +363,15 @@ export class ReactLoopAgent implements Agent {
           turnEnds = { kind: 'blocked' }
           return false
         }
+        let truncated = false
         try {
+          if (recovery && decision.messages.some(message => message.id === recovery?.id)) {
+            // Only this explicit recovery can resolve the cutoff. Ordinary
+            // steering retains the original sticky turn-end reason.
+            cutoff = undefined
+            resumed++
+          }
+          recovery = undefined
           if (turnEnds && decision.messages.length === 0) break
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
@@ -365,12 +387,14 @@ export class ReactLoopAgent implements Agent {
             if (session === this.session) toolRecovery.observe(event)
           })
           try {
-            // max-tokens is sticky: once any step hits the ceiling, later steps
-            // that complete normally must not downgrade the turn outcome.
             const stepEnd = await this.step(decision)
-            // max-tokens stays sticky: a later completed step must not
-            // downgrade the turn outcome.
-            if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
+            if (stepEnd?.kind === 'max-tokens') {
+              truncated = cutoff === undefined
+              cutoff = stepEnd
+            }
+            // A tool result still needs a model step even if an earlier cutoff
+            // must remain visible in the final turn record.
+            turnEnds = stepEnd === null ? null : cutoff ?? stepEnd
           } catch (error: unknown) {
             try {
               for (const event of toolRecovery.results()) {
@@ -395,6 +419,14 @@ export class ReactLoopAgent implements Agent {
         if (turnEnds && this.inbox.nextStep.length === 0) {
           await this.dispatch.serial('agent/turn-stopping', { turn, signal })
           signal.throwIfAborted()
+        }
+        if (truncated && canResume()) {
+          const proposal = await this.dispatch.serial('agent/output-limit', { turn, step, resumed, signal })
+          signal.throwIfAborted()
+          if (proposal && proposal !== 'stop' && proposal.source.kind !== 'user' && canResume()) {
+            recovery = proposal
+            this.inbox.append('next-step', proposal)
+          }
         }
         if (turnEnds && this.inbox.nextStep.length === 0) break
         target = 'next-step'
@@ -441,12 +473,16 @@ export class ReactLoopAgent implements Agent {
     const { assembly } = decision
     const renderedPrompt = renderPrompt(assembly)
     let firstAttempt = true
+    let retriedEmpty = false
+    let formatRetries = 0
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
       const sections = renderContextSections(currentContext)
+      const hint = formatRetries > 0 ? toolRepairHints[formatRetries - 1] : undefined
+      if (hint !== undefined) sections.push({ name: 'tool-call-recovery', text: hint })
       const context = this.runtimeContext.project(joinContextSections(sections), sections)
       signal.throwIfAborted()
       const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
@@ -540,17 +576,36 @@ export class ReactLoopAgent implements Agent {
       }
       try {
         const finish = live.finish
-        if (finish.kind === 'error' || finish.kind === 'aborted') {
+        let failure = finish.kind === 'error' || finish.kind === 'aborted' ? finish.failure : undefined
+        const content = failure === undefined ? live.blocks() : []
+        if ((finish.kind === 'stop' || finish.kind === 'tool-calls')
+          && !content.some(block => block.type !== 'reasoning' && (block.type !== 'text' || block.text.trim() !== ''))) {
+          failure = { code: EMPTY_RESPONSE_CODE, message: 'The model returned no answer or tool call.' }
+        }
+        if (failure !== undefined) {
+          const stream = live.stream
           live.settle(
             'assistant/attempt',
-            () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq,
+            () => this.session.append('assistant/attempt', { turn, step, stream }).seq,
           )
+          // The assembler also defaults a missing finish to stop. Only an explicit stop can yield.
+          const last = stream.at(-1)
+          if (last?.type === 'chunk' && last.chunk.type === 'finish' && last.chunk.reason.kind === 'stop'
+            && await this.dispatch.serial('agent/awaiting-result', { signal })) {
+            return { kind: 'completed' }
+          }
+          signal.throwIfAborted()
+          // Limit empty responses and malformed calls independently, even under an unbounded policy.
+          if ((failure.code === EMPTY_RESPONSE_CODE && retriedEmpty)
+            || (failure.code === TOOL_CALL_FORMAT_CODE && formatRetries >= toolRepairHints.length)) {
+            throw new LlmError(failure.message, failure.code, failure)
+          }
           const action = await this.dispatch.waterfall(
             'agent/request-error', {
               turn,
               step,
               provider: request.provider,
-              failure: finish.failure,
+              failure,
               retryPolicy: preparedCall?.retryPolicy,
               signal,
             },
@@ -558,13 +613,15 @@ export class ReactLoopAgent implements Agent {
           )
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
-            throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+            throw new LlmError(failure.message, failure.code, failure)
           }
+          if (failure.code === EMPTY_RESPONSE_CODE) retriedEmpty = true
+          if (failure.code === TOOL_CALL_FORMAT_CODE) formatRetries++
           continue
         }
 
         const message = createAssistantMessage({
-          content: live.blocks(),
+          content,
           source: {
             provider: request.provider,
             model: request.model,
@@ -736,6 +793,7 @@ export class ReactLoopAgent implements Agent {
       ...header.config,
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
+      preserveEmptyStop: true,
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,
       signal,

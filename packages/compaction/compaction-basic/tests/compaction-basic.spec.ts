@@ -984,6 +984,25 @@ describe('optional model-free tool-result pruning', () => {
     expect(session.surface.replaceGeneration).toBe(1)
   })
 
+  it('leaves a result the model has not read complete when older results relieve the pressure', async () => {
+    const session = toolConversation()
+    const ctx = createContext(10_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0,
+      maxTokens: 8192,
+      auto: false,
+      thresholdRatio: (ctx.tokenMeter.measure(session).totalTokens - 100) / 10_000,
+      retainTokens: 50,
+    })
+
+    expect(await compactIfNeeded(compact, session)).toBeNull()
+    expect(compact.calls).toHaveLength(0)
+    const results = session.deriveMessages().filter(message => message.role === 'tool').map(message => JSON.stringify(message))
+    expect(results.map(text => text.includes('tool result middle pruned'))).toEqual([true, true, false])
+    expect(results[2]).toContain('result 3 '.repeat(300))
+  })
+
   it('summarizes the pruned surface when pruning is insufficient', async () => {
     const ctx = createContext(2_000)
     void new ToolResultPruner(ctx, pruneConfig)

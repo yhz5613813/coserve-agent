@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Euler, Vector3 } from 'three';
-import type { Assembly } from '../shared/types.js';
+import type { Assembly, Part } from '../shared/types.js';
 import type { History } from './history.js';
 import { HttpError, jsonRead, jsonWrite, rootOf, safePath, Store } from './storage.js';
 import { runProcess } from './process.js';
@@ -111,15 +111,26 @@ async function shared(store:Store,id:string,partId:string):Promise<Shared> {
   return { generation:0, relations:Object.keys(plans).length ? plans : undefined };
 }
 
-export async function activeBinding(store:Store,id:string,client:string) {
+/** Missing identities have no active selection. Keep the stored version and legacy plans until the session binds again. */
+export async function activeBinding(store:Store,id:string,client:string,rows?:Part[]) {
   const b = await jsonRead<Binding|null>(targetPath(store,id,client),null);
   if (!b) return null;
+  if (!(rows ?? await store.parts(rootOf(id))).some(part => part.partId === b.partId)) return null;
   const state = await shared(store,id,b.partId);
   return {...b, relations:state.relations, baseline:state.generation,
     relationVersion:(b.relationVersion ?? 0)+state.generation-(b.baseline ?? 0)};
 }
 
 export async function bindPart(store:Store,id:string,client:string,next:Binding) {
+  // An unbound session can still have a deleted target. Advance past its last pin, including shared edits by other sessions.
+  if (next.relationVersion === undefined) {
+    const previous = await jsonRead<Binding|null>(targetPath(store,id,client),null);
+    if (previous && previous.partId !== next.partId) {
+      const saved = await jsonRead<Shared|null>(relationFile(store,id,previous.partId),null);
+      const version = (previous.relationVersion ?? 0) + (saved?.generation ?? 0) - (previous.baseline ?? 0);
+      next = switchBinding({ ...previous, relationVersion: version }, next.partId, version);
+    }
+  }
   const state = await shared(store,id,next.partId);
   // Keep only legacy plans that have not yet migrated to part storage.
   const inactive:Record<string,Plans> = {};

@@ -1,7 +1,8 @@
 import { importsGmsh } from '../shared/build-engine';
 import type { Artifact, Assembly, AssemblyView, Part, Plugin, Project, Revision, RevisionComparison, RevisionFileDiff } from '../shared/types';
 import type { ReviewDocument, ReviewNote } from '../shared/types';
-import type { BuildRun, RuntimeProbe } from '../shared/types';
+import type { BuildRun, NativeAssemblySummary, NativeParameterLinks, RuntimeProbe } from '../shared/types';
+import type { NativeDriverInput } from '../shared/native-history';
 import type { ParameterState } from '../shared/parameters';
 import type { Measurement, MeasurementDocument } from '../shared/measurements';
 import { tr } from '../shared/i18n';
@@ -23,17 +24,22 @@ function publicationChoice(message: string, choices: string[]): Promise<string> 
     dialog.showModal();
   });
 }
+// A validation refusal or cancelled confirmation is a definite outcome.
+// Transport failures and timeouts can still leave the write committed.
+export class RequestRejected extends Error {}
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     if (response.status === 409 && typeof init?.body === 'string' && (body.confirmFiles || body.models)) {
       const choice = await publicationChoice(body.error, body.models ?? [tr('保存磁盘版本并继续', 'Save disk version and continue')]);
-      if (!choice) throw new Error(tr('已取消，原文件未替换', 'Cancelled. The original file was not replaced'));
+      if (!choice) throw new RequestRejected(tr('已取消，原文件未替换', 'Cancelled. The original file was not replaced'));
       const selection = body.models ? { primaryModel: choice } : { confirmFiles: body.confirmFiles };
       return request<T>(url, { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...selection }) });
     }
-    throw new Error(body.error || tr(`请求失败 (${response.status})`, `Request failed (${response.status})`));
+    const message = body.error || tr(`请求失败 (${response.status})`, `Request failed (${response.status})`);
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) throw new RequestRejected(message);
+    throw new Error(message);
   }
   return response.json();
 }
@@ -42,11 +48,108 @@ export type CadConverterStatus = { installed: boolean; code?: string; message?: 
 export type CadConversion = { state: 'unavailable' | 'no-read-license' | 'failed' | 'done'; message: string; step?: string; glb?: string };
 export type UploadResult = { path: string; name: string; duplicate?: true; conversion?: CadConversion };
 export type ExportFormat = 'glb' | 'stl' | 'obj' | 'step';
-export type CatiaFormat = 'CATPart' | 'CATProduct';
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export type NativeField = {name:string;label:string;initial:number;choices?:Array<{value:number;label:string}>};
+export type NativeParameters = Record<string,number | Array<Record<string,number>>>;
+export type { NativeParameterLinks } from '../shared/types';
+export type NativeHistoryFeature = {
+  sourceId:string; treeName?:string; treeNames?:string[]; label?:string; step?:number;
+  kind?:string; inputs?:number[];
+  driverInputs?:NativeDriverInput[];
+};
+type BoreOperation = {id:string; op:string; label?:string};
+type BoreDriver = {parameter:string;value:number;scale:number;offset:number;featureId:string;toolOrdinal?:number};
+type BorePositionTerm = {name:string;unit:'mm';value:number;scale:number};
+export type BorePositionBinding = (BorePositionTerm & {offset_mm?:number;terms?:never})
+  | {terms:BorePositionTerm[];offset_mm:number;name?:never;unit?:never;scale?:never;value?:never};
+export type NativeBorePreview = {
+  treeName:string; fixedDepthMm:number; localSegment?:boolean; wallCount?:number;
+  boreKind?:'blind'|'through'|'local-through'; floorDepthMm?:number; entryOffsetMm?:number;
+  diameterDriver?:BoreDriver;
+  seatRole?:'through'|'recess'; seatMate?:number;
+  positionSketch?:string;
+  positionDriver?:{featureId:string;toolOrdinal?:number;standalone?:true;x?:BorePositionBinding;y?:BorePositionBinding};
+  /** Total travel at export, including the fixed entry offset. */
+  depthDriver?:BoreDriver & {depth:number};
+  boreSource?:{cut:BoreOperation;cutter:BoreOperation;toolOrdinal?:number;toolTransforms:BoreOperation[];resultTransforms:BoreOperation[]};
+};
+export type NativeReferenceFrame = {
+  groupName:string; prefix:string; referenceOnly:true;
+  workplaneId?:string; workplaneLabel?:string; partialWorkplane?:true;
+  dimensions?:{width:string;depth:string;height:string};
+  originRoots?:Partial<Record<'X'|'Y'|'Z',{name:string;root:string}[]>>;
+};
+export type NativeOffer = {
+  provider:string; id:string; label:string; detail:string; source:boolean; token?:string; format?:string;
+  hint?:string; caution?:string;
+  fields?:NativeField[];
+  groups?:Array<{name:string;label:string;fields:NativeField[];maxRows:number}>;
+};
+type ExportSource = Pick<Artifact, 'path' | 'size' | 'modified' | 'assemblyFingerprint'>;
+
+/** Check the displayed model and its STEP sibling on both sides of the live conversion.
+ * @param id Project containing the selection.
+ * @param asset Model displayed at click time.
+ * @param step Matching STEP when exporting a single part.
+ * @returns Captured bytes, only if the selection still matches.
+ */
+async function exportStep(id: string, asset: ExportSource, step?: ExportSource) {
+  const base = `api/projects/${id}`;
+  const verify = async () => {
+    // The assembly route checks the fingerprint before and after conversion.
+    if (asset.assemblyFingerprint) return;
+    const files = await request<ExportSource[]>(base + '/files', { cache: 'no-store' });
+    for (const expected of step && step.path !== asset.path ? [asset, step] : [asset]) {
+      const file = files.find(f => f.path === expected.path);
+      if (!file || file.modified !== expected.modified || file.size !== expected.size ||
+          file.assemblyFingerprint !== expected.assemblyFingerprint)
+        throw new RequestRejected(tr('模型已更改，请刷新预览后再导出。', 'The model changed. Refresh the preview before exporting.'));
+    }
+  };
+  await verify();
+  const query = new URLSearchParams({ path: step?.path ?? asset.path });
+  if (asset.assemblyFingerprint) query.set('assemblyFingerprint', asset.assemblyFingerprint);
+  const response = await fetch(base + '/export-step?' + query, { cache: 'no-store' });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || tr('STEP 导出失败', 'STEP export failed'));
+  const blob = await response.blob();
+  await verify();
+  return blob;
+}
+
 export const api = {
-  nativeStatus: (id:string,path:string) => request<{freecad:boolean;catia:boolean;catiaKind?:string}>(`api/projects/${id}/native-export?path=${encodeURIComponent(path)}`),
-  nativeExport: (id:string,path:string,format:'FCStd'|'CATPart',catiaKind?:string) => request<{path:string;name:string}>(`api/projects/${id}/native-export`,json('POST',{path,format,catiaKind})),
+  exportStep,
+  nativeStatus: (id:string,path:string) => request<{freecad:boolean;experimentalCatpart?:string;catpartConfigured?:boolean;catpartBundled?:true;
+    catpartKind?:'solid'|'surface';geometryOnly?:true;sheetCount?:number;catpartLinksWithheld?:true;unsupportedProfile?:true;catpartRefusal?:{code:string;message:string;alternatives:string[]};
+    referenceSkeleton?:boolean}>(`api/projects/${id}/native-export?path=${encodeURIComponent(path)}`),
+  nativeActions: (id:string,path?:string) => request<{
+    offers:NativeOffer[];warnings:string[];actionFailures?:{provider:string;warningIndex:number}[];
+  }>(`api/projects/${id}/native-export/actions`+(path?'?path='+encodeURIComponent(path):'')),
+  nativeExport: (id:string,path:string,...args: [format:'FCStd',selection:ExportSource[]] |
+      [format:'experimental-catpart',token?:string,referenceSkeleton?:boolean]) =>
+    request<{path:string;name:string;catpartKind?:'solid'|'surface';geometryOnly?:true;linkage?:'complete'|'partial'|'none';unavailable?:Record<string,string>;referenceSkeleton?:boolean;sourceSha256?:string;revision?:string;
+      historyWarning?:string;
+      editScope?:'geometry-only'|'reference-corners-only'|'reference-poles-only';liveGeometry?:false;
+      referenceLinks?:{name:string;root:string;label?:string;coordinates:{u:number;v:number;axis:'X'|'Y'|'Z';scale:number}[]}[];
+      referenceGrid?:{path:string[];kind:'Bezier'|'BSpline';points:string[][]};
+      referenceUnlinked?:string[];referenceIssue?:'unverified'|'unsupported';
+      parameterLinks?:NativeParameterLinks;historyFeatures?:NativeHistoryFeature[];
+      sourceParameters?:Record<string,string>;conditionalReachParameters?:string[];limitsEnforcedInCatia?:false;
+      semanticLimits?:Array<{kind:string;conditional_reach_parameters?:string[];max_stock_height_mm?:number;
+        parameter_intervals?:Record<string,{unit:string;lower:number|null;upper:number|null;lower_inclusive:boolean;upper_inclusive:boolean}|null>;
+        parameter?:string;comparison?:'>'|'<';threshold_mm?:number}>;
+    }>(`api/projects/${id}/native-export`,json('POST',args[0]==='FCStd'
+      ? {path,format:args[0],selection:args[1].map(({path,size,modified})=>({path,size,modified}))}
+      : {path,format:args[0],token:args[1],referenceSkeleton:args[2]})),
+  exportNativeAction: (id:string,provider:string,action:string,path?:string,parameters?:NativeParameters,token?:string) =>
+    request<{path:string;name:string;method?:string;assemblySummary?:NativeAssemblySummary;parameterLinks?:NativeParameterLinks;reconstructedBores?:NativeBorePreview[];
+      historyWarning?:string;
+      boundaryVerification?:import('../shared/types').NativeBoundaryVerification;
+      samplingTolerance?:import('../shared/types').NativeSamplingTolerance;
+      surfaceUses?:import('../server/native-plugins').NativeSurfaceUse[];seamConflictCount?:number;
+      tangentPoleCount?:number;
+      referenceFrames?:NativeReferenceFrame[];unrepresentedWorkplanes?:{workplaneLabel:string}[];
+      historyFeatures?:NativeHistoryFeature[]}>(`api/projects/${id}/native-export`,json('POST',{provider,action,path,parameters,token})),
+  saveNativeCopy: (id:string,provider:string,path:string) => request<{path:string|null}>(`api/projects/${id}/native-export/save-copy`,json('POST',{provider,path})),
   plugins: () => request<Plugin[]>('api/plugins'),
   install: (source: string) => request<Plugin>('api/plugins', json('POST', { source })),
   enable: (id: string, enabled: boolean) => request<Plugin>(`api/plugins/${id}`, json('PATCH', { enabled })),
@@ -58,20 +161,20 @@ export const api = {
   probeRuntime: (executable: string) => request<RuntimeProbe>('api/runtime/probe', json('POST', { executable })),
   saveRuntime: (executable: string) => request<RuntimeProbe>('api/runtime', json('PUT', { executable })),
   builds: (id: string) => request<BuildRun[]>(`api/projects/${id}/builds`),
-  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null }, candidate?: string) => {
-    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, candidate, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
+  startBuild: (id: string, source: string, expectedSource: string, expectedParameters?: string | null, scope?: { partId?: string; baseRevision: string | null; parameterDraft?: { client: string; windowId: string } }, candidate?: string, manualParameters?: Record<string,number>) => {
+    return request<BuildRun>(`api/projects/${id}/builds`, json('POST', { ...scope, source, expectedSource, expectedParameters, candidate, manualParameters, manualRebuild: candidate!==undefined || manualParameters!==undefined, engine: importsGmsh(expectedSource) ? 'gmsh' : 'cadflow' }));
   },
   parameters: (id: string, source: string) => request<ParameterState>(`api/projects/${id}/parameters?source=${encodeURIComponent(source)}`),
   saveParameters: (id: string, source: string, hash: string, values: Record<string, number>) => request<ParameterState>(`api/projects/${id}/parameters`, json('PUT', { source, hash, values })),
   cancelBuild: (id: string, run: string) => request<BuildRun>(`api/projects/${id}/builds/${run}/cancel`, json('POST', {})),
-  publishBuild: (id: string, run: string) => request<{ path: string }>(`api/projects/${id}/builds/${run}/publish`, json('POST', {})),
+  publishBuild: (id: string, run: string, scope?: { partId?: string; baseRevision: string | null }) => request<{ path: string }>(`api/projects/${id}/builds/${run}/publish`, json('POST', scope ?? {})),
   buildFileUrl: (id: string, run: string, file: string) => `api/projects/${id}/builds/${run}/file?path=${encodeURIComponent(file)}`,
   projects: () => request<Project[]>('api/projects'),
   createProject: (name: string) => request<Project>('api/projects', json('POST', { name })),
   parts: (id: string) => request<Part[]>(`api/projects/${id}/parts`),
-  createPart: (id: string, name: string) => request<Part>(`api/projects/${id}/parts`, json('POST', { name })),
+  createPart: (id: string, name: string) => request<Part>(`api/projects/${id}/parts`, json('POST', { name, fresh: true })),
   renamePart: (id: string, slug: string, name: string) => request<Part>(`api/projects/${id}/parts/${encodeURIComponent(slug)}`, json('PATCH', { name })),
-  deletePart: (id: string, slug: string) => request<{ deleted: true; id: string; trash: string }>(`api/projects/${id}/parts/${encodeURIComponent(slug)}`, json('DELETE', {})),
+  deletePart: (id: string, slug: string, partId?: string) => request<{ deleted: true; id: string; trash: string }>(`api/projects/${id}/parts/${encodeURIComponent(slug)}`, json('DELETE', { partId })),
   renameProject: (id: string, name: string) => request<Project>(`api/projects/${id}`, json('PATCH', { name })),
   files: (id: string) => request<Artifact[]>(`api/projects/${id}/files`),
   reviews: (id: string) => request<ReviewDocument>(`api/projects/${id}/annotations`),
@@ -94,7 +197,6 @@ export const api = {
   upload: (id: string, file: File) => { const form = new FormData(); form.set('file', file); return request<UploadResult>(`api/projects/${id}/upload`, { method: 'POST', body: form }); },
   cadConvertStatus: () => request<CadConverterStatus>('api/cad-convert/status'),
   importCatia: (id: string, file: string) => request<CadConversion>(`api/projects/${id}/cad-convert/import`, json('POST', { path: file })),
-  exportCatia: (id: string, file: string, format: CatiaFormat, revision?: string) => request<{ path: string; name: string; format: CatiaFormat; revision?: string }>(`api/projects/${id}/cad-convert/export`, json('POST', { path: file, format, revision })),
   /** Saves bytes as exports/<format>/<timestamp>/<name>.<format> in the current part. */
-  saveExport: (id: string, format: ExportFormat, name: string, data: Blob) => request<{ path: string; name: string; size: number }>(`api/projects/${id}/exports?format=${format}&name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: data }),
+  saveExport: (id: string, format: ExportFormat, name: string, data: Blob) => request<{ path: string; name: string; size: number; historyWarning?: string }>(`api/projects/${id}/exports?format=${format}&name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: data }),
 };

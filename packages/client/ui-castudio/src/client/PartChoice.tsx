@@ -5,7 +5,7 @@ import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@dee
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { projectForWorkspace, type CadPart, type CadPartFlag, type CadProject, type CadState } from './cad-controller.ts'
-import { CAD_PART_SOURCE } from './cad-reference.ts'
+import { CAD_PART_SOURCE, draftTarget } from './cad-reference.ts'
 import { readPartReference } from '../part-marker.ts'
 import { DEFAULT_PART, relativeTime } from './part-choice.ts'
 import type { StudioKey } from './locales.ts'
@@ -13,20 +13,23 @@ import { ModelReview, type ReviewFace } from './ModelReview.tsx'
 import css from './PartChoice.module.css'
 
 /** The parts a new conversation may continue, with the one the card preselects. */
-export interface PartOffer { parts: CadPart[]; recommended: string | undefined; expectedVersion?: number | null }
+export interface PartOffer { parts: CadPart[]; recommended: string | undefined; expectedVersion?: number | null; boundId?: string }
 
-/** Per-Session face of the part choice card. Parts are created only in the CAD workbench, never here. */
+/** Per-session choices stage a draft target independently of read-only references. */
 export interface PartChoiceFace {
   hooks: { cad: HostObservable<CadState>; partDeclined: HostObservable<{ declined: readonly SessionId[] }> }
+  /** Follow draft edits, undo and restored session targets without binding them. */
+  syncTarget(projectId: string, draft: string | undefined, committed: string | undefined): void | (() => void)
   /** Open the workbench and optionally switch to an existing project. */
   showProjects(id?: string): void
   /** List the project's parts and recommend one. */
   loadParts(project: CadProject): Promise<PartOffer>
   /** Attach the part chip to the draft and show the part in the CAD tab. */
-  choosePart(projectId: string, part: CadPart, expectedVersion?: number | null, readOnly?: boolean): void
+  choosePart(projectId: string, part: CadPart, expectedVersion?: number | null, readOnly?: boolean): boolean
+  createPart(projectId: string, name: string, expectedVersion: number | null, current: () => boolean): Promise<void>
   /** Remove the read-only reference chip of one part from the draft. */
   removeReference(projectId: string, part: string): void
-  /** Start this Session on a new part that the agent creates after the user confirms. */
+  /** Dismiss the initial prompt without changing the draft. */
   decline(): void
 }
 
@@ -107,29 +110,39 @@ export function CadDock(props: PropsRuntime<'conversation.input.dock'> & PropsLo
   </div>
 }
 
-/** Ask a blank CAD Session whether it continues an existing part; the choice becomes a logged chip of its first message. */
+/** The edit choice becomes a logged chip when the user sends the draft. */
 export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & PropsLocale<'castudio'> & InjectFace<PartChoiceFace>) {
   const { session, input, t } = props
   const sessionId = session.sessionId
   const projects = props.useCad(state => state.projects)
   const locale = props.useCad(state => state.locale)
+  const partsEpoch = props.useCad(state => state.partsEpoch)
   const directory = props.useSessions(list => list.byId[sessionId]?.cwd)
   const project = projectForWorkspace(projects, directory)
   const declined = props.usePartDeclined(state => state.declined.includes(sessionId))
   const chosen = input.occurrences.find(item => item.source === CAD_PART_SOURCE)
-  const active = props.useSessions(list => list.byId[sessionId]?.projectionValues?.cadPart)
-  const running = props.useSessions(list => list.byId[sessionId]?.running)
+  const projected = props.useSessions(list => list.byId[sessionId]?.projectionValues?.cadPart)
+  const marker = projected?.projectId === project?.id ? projected : undefined
+  const bound = props.useCad(state => state.editTargets?.[sessionId])
+  // A fork inherits its parent's messages, but not the parent's write binding.
+  const active = marker && bound?.projectId === marker.projectId && bound.part === marker.slug ? marker : undefined
   const [expanded, setExpanded] = useState<SessionId>()
-  const initial = session.blank && !declined && !chosen
-  const asking = project !== undefined && (initial || expanded === sessionId)
-  const locked = running || input.phase !== 'plain'
+  const locked = session.running || input.phase !== 'plain'
+  const initial = session.blank && !declined && !chosen && !active && !input.occurrences.some(item => item.source === 'castudio-reference')
+  const asking = project !== undefined && !locked && (initial || expanded === sessionId)
+  useLayoutEffect(() => {
+    if (project && !locked) return props.syncTarget(project.id, chosen?.ref, marker?.slug)
+  }, [project?.id, locked, chosen?.ref, marker?.slug, props.syncTarget, sessionId])
   const [offer, setOffer] = useState<PartOffer | undefined>(undefined)
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const [selected, setSelected] = useState<string | undefined>(undefined)
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'editExisting' | 'newPart' | 'pinnedPart'>('editExisting')
+  const [name, setName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [actionError, setActionError] = useState<string>()
   const titleId = useId()
   const prompted = useRef(new Set<string>())
-  const initialPrompt = initial && !active && !locked
   const key = JSON.stringify([sessionId, project?.id])
 
   useEffect(() => {
@@ -143,18 +156,23 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
         const existing = next.parts.find(hasPart)
         const recommended = next.parts.find(item => item.slug === next.recommended)
         setOffer(existing && (!recommended || !hasPart(recommended)) ? { ...next, recommended: existing.slug } : next)
-        if (!initialPrompt || !existing || prompted.current.has(key)) return
+        if (!initial || !existing || prompted.current.has(key)) return
         prompted.current.add(key)
         setExpanded(sessionId)
       },
       (error: unknown) => { if (current) setFailure(`${t('partLoadFailed')} ${error instanceof Error ? error.message : String(error)}`) },
     )
     return () => { current = false }
-  }, [asking, sessionId, project?.id, props.loadParts, initialPrompt, key])
+  }, [asking, sessionId, project?.id, props.loadParts, partsEpoch])
 
   const panel = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const visible = expanded === sessionId && !!project && !locked
+  useEffect(() => {
+    if (!visible) {
+      setMode('editExisting'); setName(''); setActionError(undefined); setCreating(false)
+    }
+  }, [visible])
   const close = () => {
     setExpanded(undefined)
     trigger.current?.focus()
@@ -176,64 +194,107 @@ export function PartChoice(props: PropsRuntime<'conversation.input.dock'> & Prop
       button.popoverTargetElement = null
     }
   }, [visible])
-  useEffect(() => { setExpanded(undefined) }, [sessionId, project?.id, locked])
+  useEffect(() => { setExpanded(undefined) }, [sessionId, project?.id, locked, chosen?.ref])
 
   if (!project) return null
   const anchorName = '--part-' + titleId.replace(/[^a-z0-9_-]/gi, '')
-  const target = chosen ? readPartReference(chosen.ref)?.part : active?.slug
-  const refs = new Set(input.occurrences.flatMap(item => {
-    const ref = item.source === 'castudio-reference' && readPartReference(item.ref)
-    return ref && ref.projectId === project.id ? [ref.part] : []
-  }))
-  const preferred = offer?.parts.some(item => item.slug === target) ? target : offer?.recommended
+  const draft = chosen && draftTarget(chosen.ref, sessionId, project.id)
+  const target = chosen ? draft?.part : active?.slug
+  const targetId = chosen ? draft?.partId : offer?.boundId
+  const matching = offer?.parts.find(item => item.slug === target && !!targetId && item.partId === targetId)
+  const stale = !!offer && !!(chosen || active) && !matching
+  const changed = draft && matching && draft.revision !== (matching.currentRevision ?? null)
+  const refs = new Map<string, string | undefined>()
+  for (const item of input.occurrences) {
+    if (item.source !== 'castudio-reference') continue
+    const ref = readPartReference(item.ref)
+    if (ref?.projectId === project.id) refs.set(ref.part, JSON.parse(item.ref).partId)
+  }
+  const preferred = stale ? undefined : target ?? offer?.recommended
   const term = query.trim().toLowerCase()
   const parts = offer === undefined ? [] : offer.parts.toSorted(
     (left, right) => Number(right.slug === preferred) - Number(left.slug === preferred),
   ).filter(item => item.name.toLowerCase().includes(term) || item.slug.toLowerCase().includes(term))
-  const pick = selected ?? preferred
+  // A recommendation changes ordering, never consent to edit one of several parts.
+  const initialPick = stale ? undefined : target ?? (offer?.parts.length === 1 && !refs.size ? preferred : undefined)
+  const pick = mode === 'editExisting' ? selected ?? initialPick : undefined
   const part = parts.find(item => item.slug === pick)
   const now = Date.now()
 
-  // Closing keeps "None": the agent then creates a new part after the user confirms.
+  const blocked = input.occurrences.filter(item => item.source === CAD_PART_SOURCE).length > 1
+  const trimmed = name.trim()
+  const duplicate = !!trimmed && offer?.parts.some(item => item.name.toLowerCase() === trimmed.toLowerCase())
+  const create = () => {
+    if (!trimmed || duplicate || blocked || creating || offer?.expectedVersion === undefined) return
+    const owner = panel.current
+    const current = () => !!owner && owner === panel.current
+    setCreating(true); setActionError(undefined)
+    void props.createPart(project.id, trimmed, offer.expectedVersion, current).then(() => {
+      if (current()) close()
+    }, (error: unknown) => {
+      if (current()) { setCreating(false); setActionError(error instanceof Error ? error.message : String(error)) }
+    })
+  }
   const content = visible && <div className={css.body}>
       <div className={css.head}>
         <div className={css.title} id={titleId}>{t('partChoiceTitle')}</div>
         <Button size="sm" onClick={() => { if (initial) props.decline(); close() }}>{t('dismiss')}</Button>
       </div>
-      {(offer?.parts.length ?? 0) > 5 && <input className={css.search} type="search" placeholder={t('searchParts')} aria-label={t('searchParts')}
+      <div className={css.modes} role="group" aria-label={t('partChoiceTitle')}>
+        {(['editExisting', 'newPart', 'pinnedPart'] as const).map(value =>
+          <button type="button" key={value} aria-pressed={mode === value} disabled={creating}
+            onClick={() => { setMode(value); setQuery(''); setActionError(undefined) }}>{t(value)}</button>)}
+      </div>
+      <div className={css.hint}>{t(mode === 'newPart' ? 'createPartHint' : mode === 'pinnedPart' ? 'referenceHint' : 'partChoiceHint')}</div>
+      {mode !== 'newPart' && (offer?.parts.length ?? 0) > 5 && <input className={css.search} type="search" placeholder={t('searchParts')} aria-label={t('searchParts')}
         value={query} onChange={event => setQuery(event.target.value)} />}
       {!failure && !offer && <div className={css.hint}>{t('loading')}</div>}
-      {offer?.parts.length === 0 && <div className={css.hint}>{t('noMatchingParts')}</div>}
+      {mode !== 'newPart' && offer?.parts.length === 0 && <div className={css.hint}>{t('noMatchingParts')}</div>}
       {term && !parts.length && <div className={css.hint}>{t('noMatchingParts')}</div>}
       {failure !== undefined && <div className={css.failure} role="alert">{failure}</div>}
-      {parts.length > 0 && <div className={css.list}>
+      {actionError && <div className={css.failure} role="alert">{actionError}</div>}
+      {mode !== 'pinnedPart' && blocked && <div role="alert">{t('removeTarget')}</div>}
+      {mode === 'editExisting' && stale && <div className={css.failure} role="alert">{t('stalePart')}</div>}
+      {mode === 'editExisting' && changed && <div className={css.failure} role="alert">{t('staleRevision')}</div>}
+      {mode === 'newPart' && offer && <>
+        <input className={css.search} aria-label={t('partName')} placeholder={t('partName')} value={name} maxLength={60}
+          disabled={creating} onChange={event => { setName(event.target.value); setActionError(undefined) }}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); create() } }}/>
+        {duplicate && <div className={css.failure} role="alert">{t('duplicatePart')}</div>}
+        <div className={css.actions}><Button size="sm" disabled={creating || !trimmed || duplicate || blocked || offer.expectedVersion === undefined}
+          onClick={create}>{t('createForEdit')}</Button></div>
+      </>}
+      {mode !== 'newPart' && parts.length > 0 && <div className={css.list}>
         {parts.map((item) => {
           const status = item.flags.length > 0 ? item.flags.map(flag => t(FLAG_LABELS[flag])).join(' · ') : t('partNoStatus')
           const added = refs.has(item.slug)
+          const replaced = added && refs.get(item.slug) !== item.partId
           const info = [item.name, status, item.updatedAt !== undefined && relativeTime(item.updatedAt, now, locale)].filter(Boolean).join(' · ')
           return <div key={item.slug} className={css.option} data-selected={item.slug === pick}>
-            <label title={info}>
-            <input type="radio" name={titleId} checked={item.slug === pick} disabled={locked} onChange={() => setSelected(item.slug)} />
+            {mode === 'editExisting' ? <label title={info}>
+            <input type="radio" name={titleId} checked={item.slug === pick && !added} disabled={locked || !item.partId || added} onChange={() => setSelected(item.slug)} />
             <span className={css.name}>{item.name}</span>
-            {item.slug === preferred && <span className={css.meta}>{item.slug === target ? t('currentTarget') : t('partRecommended')}</span>}
-            </label>
-            {item.partId && <button type="button" className={css.reference} disabled={locked} aria-pressed={added}
+            {(added || item.slug === preferred) && <span className={css.meta}>{added ? t('pinnedPart') : item.slug === target ? t('currentTarget') : t('partRecommended')}</span>}
+            </label> : <button type="button" className={css.reference} disabled={locked || !item.partId || (!added && item.slug === target && !stale)} aria-pressed={added}
               aria-label={(added ? t('removeReference') : t('addReference')) + ' · ' + item.name} title={added ? t('removeReference') : t('addReference')}
-              onClick={() => added ? props.removeReference(project.id, item.slug) : props.choosePart(project.id, item, undefined, true)}>
-              {added ? <IconCheckOutlineRegular size={14}/> : '+'} {added ? t('referenceAdded') : t('pinnedPart')}
+              onClick={() => {
+                if (added) props.removeReference(project.id, item.slug)
+                else if (!props.choosePart(project.id, item, undefined, true)) setActionError(t('stalePart'))
+              }}>
+              <span className={css.name}>{item.name}</span>
+              {replaced ? t('removeStale') : added ? <><IconCheckOutlineRegular size={14}/>{t('referenceAdded')}</> : item.slug === target && !stale ? t('currentTarget') : <>+ {t('addReference')}</>}
             </button>}
           </div>
         })}
       </div>}
-      <div className={css.actions}>
-        <span className={css.hint}>{t('partChoiceHint')}</span>
-        {chosen && chosen.offset !== 0 && <span role="alert">{t('removeTarget')}</span>}
-        {!!offer && <Button variant="outline" size="sm" disabled={locked || !part || !!chosen && chosen.offset !== 0} onClick={() => {
-          if (!part) return
-          props.choosePart(project.id, part, offer?.expectedVersion)
-          close()
-        }}>{t('partContinue')}</Button>}
-      </div>
+      {mode === 'pinnedPart' && <details className={css.hint}><summary>{t('referenceFiles')}</summary>{t('referenceFileHint')}</details>}
+      {mode === 'editExisting' && <div className={css.actions}>
+        {!!offer && <Button variant="outline" size="sm" disabled={locked || !part?.partId || refs.has(part.slug) || blocked} onClick={() => {
+          if (!part || refs.has(part.slug)) return
+          if (props.choosePart(project.id, part, offer.expectedVersion)) close()
+          else setActionError(t('stalePart'))
+        }}>{t(changed && part === matching ? 'useLatestRevision' : 'partContinue')}</Button>}
+      </div>}
     </div>
   const label = chosen?.label ?? active?.name ?? t('partNone')
   const control = <div className={css.controls}>

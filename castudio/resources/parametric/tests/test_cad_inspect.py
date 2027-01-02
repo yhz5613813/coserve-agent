@@ -13,16 +13,17 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cad_inspect as cad
-from feature_checks import measure
+from feature_checks import inspect_features, measure
 from OCP.BRep import BRep_Builder
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCP.TopAbs import TopAbs_SHELL
+from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
 
 def box(x=2, y=3, z=4, shift=0):
@@ -54,6 +55,97 @@ def write_step(shape, path, unit="MM"):
 
 
 class CadInspectionTests(unittest.TestCase):
+    def test_surface_sample_occlusion_and_reused_probe(self):
+        source = write_step(compound(box(), box(shift=5)), self.root / "pair.step")
+        first = dict(kind="surface_sample", origin=[-3, 1, 2], direction=[4, 0, 0])
+        checks = [first, dict(first, kind="section"), dict(first, origin=[3, 1, 2]),
+                  dict(first, origin=[9, 1, 2], direction=[-1, 0, 0])]
+        report = cad.inspect(source, self.root / "pair", checks=checks)["features"]
+        front, section, behind, reverse = report["checks"]
+        self.assertEqual(section["depths"], [3, 5, 8, 10])
+        for item, depth, x, nx in [(front, 3, 0, -1), (behind, 2, 5, -1), (reverse, 2, 7, 1)]:
+            self.assertTrue(item["available"], item)
+            self.assertEqual(item["status"], "unknown")
+            self.assertEqual(item["unit"], "mm")
+            self.assertAlmostEqual(item["actual"], depth)
+            self.check_vector(item["point_mm"], [x, 1, 2])
+            self.check_vector(item["normal"], [nx, 0, 0])
+            self.check_vector(item["principal_curvatures_per_mm"], [0, 0])
+            self.assertEqual(item["surface"], "GeomAbs_Plane")
+            self.assertAlmostEqual(report["faces"][item["face"]]["bbox_mm"]["min"][0], x)
+
+    def test_surface_sample_curvature_and_trim(self):
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+        spec = dict(kind="surface_sample", origin=[0, -10, 0], direction=[0, 1, 0])
+        sphere = write_step(BRepPrimAPI_MakeSphere(5).Shape(), self.root / "sphere.step")
+        item = cad.inspect(sphere, self.root / "ball", checks=[spec])["features"]["checks"][0]
+        self.assertTrue(item["available"], item)
+        self.check_vector(item["normal"], [0, -1, 0])
+        self.check_vector(item["principal_curvatures_per_mm"], [-0.2, -0.2])
+        tool = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, 5, -1), gp_Dir(0, 0, 1)), 2, 6).Shape()
+        plate = BRepAlgoAPI_Cut(box(10, 10, 4), tool).Shape()
+        source = write_step(plate, self.root / "plate.step")
+        checks = [dict(spec, origin=[5, 5, 2]), dict(spec, origin=[5, 5, 8], direction=[0, 0, -1])]
+        bore, through = cad.inspect(source, self.root / "hole", checks=checks)["features"]["checks"]
+        self.assertTrue(bore["available"], bore)
+        self.assertAlmostEqual(bore["actual"], 2)
+        self.check_vector(bore["normal"], [0, -1, 0])
+        self.check_vector(bore["principal_curvatures_per_mm"], [0, 0.5])
+        self.assertFalse(through["available"])
+        self.assertIn("No intersection", through["reason"])
+
+    def test_surface_sample_c1_knot_retains_normal_without_curvature(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+        from OCP.Geom import Geom_BSplineCurve
+        from OCP.TColgp import TColgp_Array1OfPnt
+        from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+        from OCP.gp import gp_Vec
+
+        poles = TColgp_Array1OfPnt(1, 4)
+        for i, (x, y) in enumerate([(0, 0), (1, 0), (3, 0), (4, 2)], 1):
+            poles.SetValue(i, gp_Pnt(x, y, 0))
+        knots, mult = TColStd_Array1OfReal(1, 3), TColStd_Array1OfInteger(1, 3)
+        for i, m in enumerate([3, 1, 3], 1):
+            knots.SetValue(i, (i-1)/2)
+            mult.SetValue(i, m)
+        curve = Geom_BSplineCurve(poles, knots, mult, 2)
+        wire = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve).Edge())
+        corners = [curve.EndPoint(), gp_Pnt(4, 5, 0), gp_Pnt(0, 5, 0), curve.StartPoint()]
+        for p, q in zip(corners, corners[1:]):
+            wire.Add(BRepBuilderAPI_MakeEdge(p, q).Edge())
+        shape = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(0, 0, 3)).Shape()
+        source = write_step(shape, self.root / "transition.step")
+        checks = [dict(kind="surface_sample", origin=[x, -2, 1], direction=[0, 1, 0]) for x in (2, 3)]
+        knot, smooth = cad.inspect(source, self.root / "transition", checks=checks)["features"]["checks"]
+        self.assertTrue(knot["available"], knot)
+        self.check_vector(knot["normal"], [0, -1, 0])
+        self.assertIsNone(knot["principal_curvatures_per_mm"])
+        self.assertTrue(knot["curvature_reason"])
+        self.assertTrue(smooth["available"], smooth)
+        self.assertIsNotNone(smooth["principal_curvatures_per_mm"])
+
+    def test_surface_sample_rejects_ambiguous_and_untrusted_hits(self):
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+        spec = dict(kind="surface_sample", origin=[-1, 1, 1], direction=[1, 0, 0])
+        shape = box()
+        checks = [dict(spec, origin=[1, 1, 1]), dict(spec, origin=[0, 1, 1]),
+                  dict(spec, origin=[-1, 0, 1]), dict(spec, origin=[-1, 6, 1]),
+                  dict(spec, direction=[0, 0, 0]), dict(spec, direction=[0, math.inf, 0]),
+                  dict(spec, origin=[0, math.nan, 0]), dict(spec, a=1), dict(spec, target=1)]
+        def samples(root, checks, trusted=True):
+            return inspect_features(cad._shapes(root, cad.TopAbs_FACE), cad._bbox, checks, trusted, root)["checks"]
+        items = samples(shape, checks) + samples(shape, [spec], False)
+        items += samples(compound(shape, box()), [spec])
+        items += samples(BRepPrimAPI_MakeCylinder(2, 4).Shape(), [dict(spec, origin=[-5, 2, 2])])
+        items += samples(BRepPrimAPI_MakeSphere(2).Shape(), [dict(spec, origin=[0, 0, 5], direction=[0, 0, -1])])
+        for item in items:
+            self.assertFalse(item["available"], item)
+            self.assertEqual(item["status"], "unknown")
+            self.assertNotIn("actual", item)
+            self.assertTrue(item["reason"])
+
     def test_freeform_patch_same_middle_different_shoulders(self):
         from OCP.Geom import Geom_BezierSurface
         from OCP.TColgp import TColgp_Array2OfPnt
@@ -104,13 +196,71 @@ class CadInspectionTests(unittest.TestCase):
         spec = dict(a=a, b=b, kind="plane_distance", annotation="2±0.02", evidence="detail B", toleranceSource="drawing")
         items = cad.inspect(source, self.root / "dims", checks=[spec, dict(spec, b=c)])["features"]["checks"]
         self.assertEqual([i["status"] for i in items], ["pass", "unknown"])
-        # A re-check copied from another STEP runs only while its face numbers name the same surfaces.
-        same = dict(faces=len(faces), surfaces=dict(a=faces[a]["surface"], b=faces[b]["surface"]))
-        rechecks = [dict(spec, expect=same), dict(spec, expect=dict(same, faces=len(faces) + 1)),
-                    dict(spec, expect=dict(same, surfaces=dict(a="GeomAbs_Cylinder")))]
+        # Resolve both original planes even when the supplied index now names another plane.
+        anchors = dict(a=faces[a]["anchor"], b=faces[b]["anchor"])
+        legacy = dict(faces=len(faces), surfaces=dict(a=faces[a]["surface"], b=faces[b]["surface"]))
+        rechecks = [dict(spec, a=c, expect=dict(anchors=anchors)),
+                    dict(spec, expect=dict(anchors=dict(anchors, b=None))), dict(spec, expect=legacy)]
         items = cad.inspect(source, self.root / "recheck", checks=rechecks)["features"]["checks"]
         self.assertEqual([i["status"] for i in items], ["pass", "unknown", "unknown"])
-        self.assertTrue(items[1]["reason"].startswith("Face numbering changed"))
+        self.assertEqual((items[0]["face"], items[0]["request"]["b"]), (a, b))
+        self.assertIn("prior anchor for b", items[1]["reason"])
+        self.assertIn("prior geometry unavailable", items[2]["reason"])
+        self.assertNotIn("actual", items[2])
+
+    def test_gap_between_located_faces_is_distinct_from_a_projection(self):
+        source = write_step(compound(box(), box(shift=5)), self.root / "separated.step")
+        faces = cad.inspect(source, self.root / "catalog", checks=[])["features"]["faces"]
+        a, b = [next(f["face"] for f in faces if f["bbox_mm"]["size"][0] < 1e-6
+                     and abs(f["bbox_mm"]["min"][0] - x) < 1e-6) for x in (2, 5)]
+        row = "两面 · 净距 3 mm【面内点 2,1,1】【面内点 5,1,1】"
+        spec = dict(kind="gap", a=a, b=b, evidence=row, toleranceSource=row, target=3, tolerance=0.0001)
+        projected = row.replace("净距", "沿 Y 轴净距")
+        checks = [dict(kind="gap", a=a, b=b), spec, dict(spec, target=4), dict(spec, confirmed=True),
+                  dict(spec, confirmed=True, a=b, b=a), dict(spec, confirmed=True, evidence=projected, toleranceSource=projected)]
+        result = cad.inspect(source, self.root / "checked", checks=checks)
+        self.assertEqual(result["summary"]["solid_count"], 2)
+        items = result["features"]["checks"]
+        self.assertEqual([item["status"] for item in items], ["unknown", "pass", "fail", "pass", "unknown", "unknown"])
+        self.assertTrue(all(abs(item["actual"] - 3) < 1e-6 for item in items))
+        self.assertEqual(items[3]["binding"], "located")
+        self.assertNotIn("binding", items[4])
+
+    def test_side_signed_measurement_only(self):
+        source = write_step(box(), self.root / "side.step")
+        faces = cad.inspect(source, self.root / "faces", checks=[])["features"]["faces"]
+        a, b = sorted((f["face"] for f in faces if f["bbox_mm"]["size"][0] < 0.001),
+                      key=lambda i: faces[i]["bbox_mm"]["min"][0])
+        spec = dict(kind="side", a=a, b=b, direction=[3, 0, 0])
+        checks = [spec, dict(spec, a=b, b=a), dict(spec, direction=[0, 1, 0]),
+                  dict(spec, direction=[0.00004, 1, 0]), dict(spec, direction=[0, 0, 0]),
+                  dict(spec, target=2, tolerance=1, evidence="drawing", toleranceSource="drawing")]
+        items = cad.inspect(source, self.root / "sides", checks=checks)["features"]["checks"]
+        self.assertEqual([i["side"] for i in items], ["positive", "negative", "unknown", "unknown", "unknown", "positive"])
+        self.assertTrue(all(i["status"] == "unknown" and "target" not in i for i in items))
+        self.assertEqual(items[0]["unit"], "mm")
+        self.assertAlmostEqual(items[0]["actual"], 2)
+        self.assertAlmostEqual(items[1]["actual"], -2)
+        metadata, model = cad.load_step(source)
+        with patch.object(cad, "load_step", return_value=(dict(metadata, input_units=[]), model)):
+            item = cad.inspect(source, self.root / "units", checks=[spec])["features"]["checks"][0]
+        self.assertEqual(item["side"], "unknown")
+
+    def test_side_oblique_extrema_and_untrusted_sheet(self):
+        # Same world box, but the triangle stops halfway along the diagonal.
+        triangle = BRepBuilderAPI_MakePolygon(gp_Pnt(), gp_Pnt(4, 0, 0), gp_Pnt(0, 4, 0), True)
+        a = BRepBuilderAPI_MakeFace(triangle.Wire()).Face()
+        b = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(), gp_Dir(0, 0, 1)), 0, 4, 0, 4).Face()
+        check = dict(kind="side", a=0, b=1, direction=[2, 2, 0])
+        self.assertAlmostEqual(measure([a, b], [], check), math.sqrt(2), places=6)
+        rotation = gp_Trsf()
+        rotation.SetRotation(gp_Ax1(gp_Pnt(2, 3, 4), gp_Dir(1, -2, 3)), 1.23)
+        moved = [face.Moved(TopLoc_Location(rotation)) for face in (a, b)]
+        direction = gp_Dir(1, 1, 0).Transformed(rotation).Coord()
+        self.assertAlmostEqual(measure(moved, [], dict(check, direction=direction)), math.sqrt(2), places=6)
+        item = inspect_features([a, b], cad._bbox, [check], False, compound(a, b))["checks"][0]
+        self.assertEqual(item["side"], "unknown")
+        self.assertEqual(item["status"], "unknown")
 
     def test_nearly_parallel_offset_axes(self):
         for degrees in (0.001, 5.7e-8):
@@ -262,6 +412,17 @@ class CadInspectionTests(unittest.TestCase):
         self.assertEqual(set(added["exported_files"]), {"excess_material"})
         self.assertEqual(set(removed["exported_files"]), {"missing_material"})
 
+    def test_batch_union_keeps_disjoint_solids_and_resolves_overlaps_among_tools(self):
+        # The first solid is disjoint. The rest overlap or touch one another.
+        source = write_step(compound(*(box(shift=x) for x in (20, 0, 1, 3, 5))), self.root / "group.step")
+        result = cad.inspect(source, self.root / "batch", checks=[])
+        summary = result["summary"]
+        self.assertTrue(summary["material_valid"], summary["warnings"])
+        self.assertEqual(summary["material_solid_count"], 2)
+        self.assertAlmostEqual(summary["material_volume_mm3"], (2 + 7) * 3 * 4)
+        self.assertAlmostEqual(summary["overlap_volume_mm3"], 12)
+        self.assertEqual(len(result["features"]["faces"]), 30)
+
     def test_shell_and_union_failure_never_claim_material(self):
         shell = cad._shapes(box(), TopAbs_SHELL)[0]
         source = write_step(shell, self.root / "shell.step")
@@ -273,7 +434,7 @@ class CadInspectionTests(unittest.TestCase):
         compared = cad.inspect(solid, self.root / "comparison", source)["comparison"]
         self.assertEqual(compared["status"], "unavailable")
         _, model = cad.load_step(solid)
-        with patch.object(model, "_material_union", side_effect=RuntimeError("forced failure")):
+        with patch.object(cad, "_material_union", side_effect=RuntimeError("forced failure")):
             summary = cad.summarize_model(model)
         self.assertFalse(summary["material_valid"])
         self.assertIsNone(summary["material_volume_mm3"])

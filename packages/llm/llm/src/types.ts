@@ -98,7 +98,7 @@ export interface ImageBlock {
 /**
  * A durable verbatim file reference, valid in user content. Files never reach
  * a provider natively: request assembly projects every occurrence to
- * deterministic handle text (name, byte size, and the read-only saved path),
+ * deterministic handle text (name, byte size, and a read-only path or tool instruction),
  * so adapters and providers see text in its place while the durable log keeps
  * the structured reference for presentation and authorization.
  */
@@ -571,6 +571,8 @@ export type LlmRequestPurpose = Extract<keyof LlmRequestPurposeMap, string>
  * @typeParam Purpose - declared purpose keys for callers; forwarding adapters may accept `string`.
  */
 export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
+  /** Preserve an explicit content-less stop for callers that apply their own no-answer policy. */
+  preserveEmptyStop?: boolean
   /** Registered provider route selecting the adapter instance. */
   provider: string
   model: string

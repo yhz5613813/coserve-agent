@@ -1,24 +1,23 @@
 - heading "插件" [level=1]
-- text: 安装、启用和配置插件
-- button "插件说明"
+- paragraph: 安装、启用和配置插件
 - button "刷新"
 - group "添加插件":
   - button "添加插件"
   - button "选择添加插件方式"
-- heading "内置插件配置" [level=3]
+- heading "插件配置" [level=3]
 - list:
   - listitem:
     - button "查看 子智能体": 子智能体
-    - text: 设置子智能体的递归层级、数量和模型。
+    - text: 设置层级、数量与模型
   - listitem:
     - button "查看 网页搜索与获取": 网页搜索与获取
-    - text: 选择网页搜索与网页获取使用的提供方。
+    - text: 选择搜索和抓取服务
   - listitem:
     - button "查看 Agent 循环": Agent 循环
-    - text: 控制 Agent 派发工具调用的方式。
+    - text: 管理工具调用
   - listitem:
     - button "查看 终端": 终端
-    - text: 限制每条命令最多能跑多久、最多输出多少内容。
+    - text: 限制命令耗时与输出
 - heading "实验性插件" [level=3]
 - button "更多"
 - list:

@@ -59,6 +59,32 @@ scaled = model.scale(shape, factor=2.0, center=(0, 0, 0))
 Query `shape.topology` before passing `edges` or `faces`. Those indices are
 zero-based and can change after any topology-changing operation.
 
+### Fixed multi-body exchange in CoServe
+
+Check availability on the installed `cadflow` runtime before using these helpers.
+For hollow stock use `cad.stdlib.rectangular_tube(model, start, end, width, height, wall, x_dir=...)`.
+The section centers and the optional `start_normal` and `end_normal` define joining planes.
+Use `cad.inspection.section(model, part, point, normal)` to measure the actual rim.
+For a flat seat and normal entry, `drilled, bolt = cad.fastener.through_bolt(model, targets, seat, axis, diameter, length, hole_diameter=..., head_style="hex")`
+drills every named, undrilled target and checks reach, breakout and seating.
+Replace the targets with `drilled` and add the separate bolt. For existing holes,
+angled entries and countersinks, construct and check the joint explicitly.
+
+On bundled runtimes with `model.compound`, group positioned shapes from a
+single Model with `group = model.compound(parts)`. This preserves individual
+solids and does not fuse contacts or solve assembly constraints. A group of
+spaced tools can also be used in one cut. Export the group directly with
+`group.export_step("assembly.step")` or add `colors=rgb_list` for one sRGB
+triple in [0, 1] per solid in traversal order. Reopen and verify solid count.
+
+For a rigid assembly, check the intended mating surfaces, clearances and
+alignment. A shared boundary is permissible. Zero distance alone cannot
+exclude penetration. On runtimes with `model.interference_pairs(parts)`,
+pass the positioned solids before grouping. Each returned pair gives the
+two zero-based indices sharing solid material. Boundary contact is allowed.
+Empty output cannot detect a gap. Check a passing member against each layer
+it traverses and confirm which surfaces support it.
+
 `model.faces(shape)` returns face handles. A planar face can be exported with
 `face.export_dxf(path, tolerance=0.01)`.
 
@@ -106,3 +132,33 @@ When the result must round-trip through model JSON, use `GraphSession`,
 [assembly-api.md](assembly-api.md) before wrapping a Solid as a Part.
 
 Ordinary part scripts can stay on `cad.Model`.
+
+### Replayable B-spline and NURBS faces
+
+Check that the active CadFlow runtime exposes `cad.make_bspline_surface_rface` and supports the requested keywords before calling it. If a required trim is unsupported, report the limitation. Never silently drop a trim or infer one from the part name or appearance.
+
+Supply local XYZ poles and optional positive, dimensionless weights in `[u][v]` order. Omit weights for non-rational nets. Each clamped, nonperiodic axis needs distinct increasing knots and integer multiplicities. End multiplicities equal degree + 1, and all multiplicities on that axis sum to pole count + degree + 1. Fit measured samples first. Never substitute the control polygon for the evaluated surface.
+
+When poles interpolate two design lengths, keep the endpoint dimensions in the grid. For a fixed positive interval count `n` and stations `j = 0 … n`, use `((n-j)*lower + j*upper)/n` with compatible lengths. Each endpoint then references only its own dimension and the inner stations retain both. A helper can return the point, row or grid. Preserve any independent controls, weights and nonlinear shaping. If a relevant pole appears in `designFeedback.parameterGaps`, check its source and the resulting surface before publishing. A traced grid may still require a plugin rebuild.
+
+Use `uv_outer=None` for the full knot rectangle or pass one simple polyline ring. Use `uv_holes=None` for no holes or pass a sequence of disjoint rings strictly inside the outer boundary. Each ring needs at least three distinct, fixed numeric `(u, v)` vertices in the original U and V knot intervals. Either winding works, and repeating the first vertex at the end is optional. Preserve source UV values without normalizing them to [0, 1]. Replay records store only supplied, nonempty trims. Missing keys use the defaults.
+
+Here `span` and `weight` remain editable. The UV vertices stay fixed as the 3D boundaries move.
+
+```python
+import cadflow as cad
+
+with cad.GraphSession() as session:
+    span = cad.var("span", 30, unit="mm")
+    weight = cad.var("weight", 1.2, unit="1")
+    face = cad.make_bspline_surface_rface(
+        [[(0, 0, 0), (0, 20, 0)], [(span, 0, 0), (span, 20, 5)]],
+        u_degree=1, v_degree=1, u_knots=[2, 8], v_knots=[10, 16],
+        u_mults=[2, 2], v_mults=[2, 2], weights=[[1, 1], [1, weight]],
+        uv_outer=[(2.5, 11), (7, 11), (7, 15), (3, 15)],
+        uv_holes=[[(4, 12), (6, 12), (5, 14)]],
+    )
+    cad.capture_result(value=face)
+```
+
+For adjacent patches with matching boundaries, use `cad.sew_faces_rshell` if available and publish a surface result. Recheck faces and seams after editing pole coordinates or weights.

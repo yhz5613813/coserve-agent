@@ -25,7 +25,7 @@ header's id, or the one a caller passed to ``run_notebook``/``use``.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -75,6 +75,9 @@ _running: ContextVar[NotebookScope | None] = ContextVar(
     "castudio_runtime_running_notebook", default=None
 )
 """The scope of the cell running in this context, if any."""
+
+_cell_completed: ContextVar[Callable | None] = ContextVar("castudio_cell_completed", default=None)
+"""Optional build observer. Cached, skipped and failed cells do not publish definitions."""
 
 
 def notebook_id() -> str:
@@ -354,6 +357,9 @@ def _cell_recording(
     # Reached only when the body succeeded; failures propagate untouched.
     if session is not None:
         _check_bound(session, cell, glbls)
+    completed = _cell_completed.get()
+    if completed is not None:
+        completed(scope.config.path, cell.code, cell.defs, cell.refs, glbls)
 
 
 def _check_bound(session: GraphSession, cell: CellImpl, glbls: MutableGlobals) -> None:

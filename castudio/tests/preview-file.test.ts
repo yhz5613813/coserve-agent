@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Artifact } from '../shared/types';
-import { choosePreview } from '../src/scene/preview-file';
+import { choosePreview, PreviewSelection } from '../src/scene/preview-file';
 const file = (path: string): Artifact => ({path, name: path.split('/').pop()!, kind:'model', category:'cad', detail:'', size:1, modified:1});
 test('default STL opens CAD faces from the same export',()=>{
   const stl=file('exports/new/cylinder.stl'), step=file('exports/new/cylinder.step');
@@ -48,4 +48,22 @@ test('a notebook defaults to the matching measurable publication only', () => {
   const scene = file('fixture.scadpkg'), step = file('fixture.step');
   assert.equal(choosePreview([scene, step]), step);
   assert.equal(choosePreview([scene, file('other.step'), file('exports/fixture.step')]), scene);
+});
+
+test('late reads cannot consume a new AI preview or undo a direct selection', () => {
+  const preview = new PreviewSelection();
+  const before = preview.capture();
+  preview.select('next.step');
+  const after = preview.capture();
+  assert.equal(before(), false);
+  assert.equal(preview.resolve([]), undefined);
+  const next = file('next.step');
+  assert.equal(preview.resolve([next]), next);
+  assert.equal(preview.resolve([next]), undefined);
+  assert.ok(after());
+  preview.select('missing.step');
+  preview.select();
+  assert.equal(preview.resolve([file('missing.step')]), undefined);
+  preview.select('next.step');
+  assert.equal(after(), false);
 });

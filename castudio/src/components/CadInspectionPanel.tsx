@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Artifact } from '../../shared/types';
-import type { CadInspectionJob, CadInspectionSource, CadInspectionSummary } from '../../shared/cad-inspections';
+import { judgedCheck, type CadInspectionJob, type CadInspectionSource, type CadInspectionSummary } from '../../shared/cad-inspections';
 import { request } from '../api';
 import { cadInspectionMatches, cadMassKg, cadSourceKey } from './cad-inspection-state';
 import './CadInspectionPanel.css';
@@ -12,6 +12,7 @@ const numeric = (n: number | null | undefined) => typeof n === 'number' && Numbe
 const vector = (v: number[] | null | undefined) => v?.map(numeric).join(' / ') || tr('不可用', 'Unavailable');
 const statusLabel = (): Record<string, string> => ({ queued: tr('排队中', 'Queued'), running: tr('计算中', 'Running'), succeeded: tr('已完成', 'Completed'), failed: tr('失败', 'Failed'), cancelled: tr('已取消', 'Cancelled') });
 const measureLabel = (): Record<string, string> => ({
+  surface_sample: tr('可见表面采样', 'Visible surface sample'), side: tr('图面相对位置', 'Relative position in view'),
   section: tr('剖面交点', 'Section intersection'), profile: tr('轮廓测距', 'Profile distance'), normal_angle: tr('法向偏角', 'Normal angle'), tangent: tr('接缝夹角', 'Seam angle'),
   plane_distance: tr('平面间距', 'Plane distance'), radius: tr('半径', 'Radius'), diameter: tr('直径', 'Diameter'), gap: tr('最小间隙', 'Minimum gap'),
   axis_angle: tr('轴线夹角', 'Axis angle'), axis_distance: tr('轴距', 'Axis distance'), alignment: tr('中心偏移', 'Center offset'),
@@ -92,6 +93,8 @@ export function CadInspectionPanel({ projectId, files, currentFile, currentHash,
     finally { if (live.current) setWorking(false); }
   };
   const result = row?.result, summary = result?.summary, prior = result?.baseline?.summary, difference = result?.comparison;
+  const judged = result?.features?.checks.filter(judgedCheck) ?? [];
+  const observations = (result?.features?.checks.length ?? 0) - judged.length;
   const deltaValid = difference?.status === 'succeeded' && difference.boolean_valid && difference.volume_balance_valid;
   const massCurrent = cadMassKg(summary, row?.density_kg_m3), massBefore = cadMassKg(prior, row?.density_kg_m3);
   const exportJSON = () => {
@@ -124,15 +127,23 @@ export function CadInspectionPanel({ projectId, files, currentFile, currentHash,
       </>}
       {row?.state === 'succeeded' && result && summary && <>
         {!!result.features?.checks.length && <details className="cad-local-checks" open>
-          <summary>{tr('局部复核 · ', 'Local checks · ')}{result.features.checks.filter(c => c.status === 'pass').length} / {result.features.checks.length}{tr(' 通过', ' passed')}</summary>
+          <summary>{[tr('局部复核', 'Local checks'),
+            judged.length > 0 && `${judged.filter(c => c.status === 'pass').length} / ${judged.length}` + tr(' 通过', ' passed'),
+            observations > 0 && tr(`${observations} 项仅测量`, `${observations} measurement only`)].filter(Boolean).join(' · ')}</summary>
           <div>{result.features.checks.map((c, i) => <article key={i}>
             <strong>{measureLabel()[String(c.request.kind)]} {String(c.request.annotation ?? '')}</strong>
             <b className={c.status === 'pass' ? 'cad-check-ok' : c.status === 'fail' ? 'form-error' : 'cad-check-warning'}>
-              {{ pass: tr('通过', 'Pass'), fail: tr('不满足', 'Not met'), unknown: tr('待复核', 'Pending review') }[c.status]}
+              {c.request.kind === 'surface_sample'
+                ? c.available ? tr('仅测量', 'Measurement only') : tr('未取得可靠交点', 'No reliable hit')
+                : { pass: tr('通过', 'Pass'), fail: tr('不满足', 'Not met'), unknown: tr('待复核', 'Pending review') }[c.status]}
             </b>
             <span>{String(c.request.evidence ?? '')}</span>
             {c.depths && <span>{tr('进出深度 ', 'Entry/exit depth ')}{vector(c.depths)} mm{c.maxDeviation !== undefined && tr(' · 最大偏差 ', ' · max deviation ') + numeric(c.maxDeviation) + ' mm'}</span>}
             {c.actual !== undefined && <span>{tr('实测 ', 'Measured ')}{numeric(c.actual)} {c.unit}{c.deviation !== undefined && tr(' · 偏差 ', ' · deviation ') + numeric(c.deviation) + ' ' + c.unit}</span>}
+            {c.point_mm && <span>{tr('交点 ', 'Hit ')}{vector(c.point_mm)} mm</span>}
+            {c.normal && <span>{tr('外法向 ', 'Outward normal ')}{vector(c.normal)}</span>}
+            {c.principal_curvatures_per_mm && <span>{tr('主曲率 ', 'Principal curvatures ')}{vector(c.principal_curvatures_per_mm)} mm⁻¹</span>}
+            {c.curvature_reason && <span>{tr('此处无法可靠计算曲率。', 'Curvature unavailable at this point.')}</span>}
             {c.reason && <span>{c.reason}</span>}
           </article>)}</div>
         </details>}

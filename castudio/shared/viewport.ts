@@ -1,10 +1,28 @@
 export type ViewportMesh = { id: string; name: string; visible: boolean; triangles: number; group?: string };
+/** Mesh is the viewport occurrence. meshIndex is source-local and can repeat across instances. */
+export type SelectionScope = {
+  faceCount: number; meshCount: number; componentCount?: number; boundsMm: number[];
+  mixed: boolean; truncated: boolean; boxDepth?: 'visible';
+  meshes: { mesh: number; meshIndex: number; name: string; group?: string; componentId?: string; faceCount: number; boundsMm: number[] }[];
+};
+/** Edge-connected STEP preview faces within one occurrence. Coordinates precede assembly and explode transforms. */
+export type BodySelection = {
+  method: 'edge-connected';
+  mesh: number;
+  meshIndex: number;
+  sourceHash: string;
+  componentId?: string;
+  seedFace: number;
+  faceCount: number;
+  localPointMm: number[];
+  localBoundsMm: number[];
+};
 export type ViewportState = {
   workspace: 'model' | 'parametric' | 'structural' | 'thermal';
   model: { path: string | null; demo: boolean; status: 'empty' | 'loading' | 'ready' | 'error'; error?: string };
   meshes: ViewportMesh[];
-  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown; regionContext?: unknown } | null;
-  options: { edges: boolean; grid: boolean; ortho: boolean; section: number; sectionAxis?: 'x' | 'y' | 'z'; explode: number; mode: 'component' | 'face' | 'region' };
+  selection: { meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: unknown; regionContext?: unknown; body?: BodySelection; scope?: SelectionScope } | null;
+  options: { edges: boolean; grid: boolean; ortho: boolean; section: number; sectionAxis?: 'x' | 'y' | 'z'; explode: number; mode: 'component' | 'face' | 'region' | 'body' };
   camera: { position: [number, number, number]; target: [number, number, number]; projection: 'perspective' | 'orthographic' } | null;
   /** The part this viewer shows; `model.path` is relative to that part's workspace. Absent from pages that predate parts. */
   part?: ViewportPart;
@@ -42,6 +60,25 @@ const meshId = (value: unknown): value is string => typeof value === 'string' &&
 const ranged = (value: unknown, max: number): value is number => finite(value) && value >= 0 && value <= max;
 const optionRange: Record<string, number> = { section: 100, explode: 180 };
 
+const index = (n: unknown): n is number => finite(n) && Number.isSafeInteger(n) && n >= 0;
+const boundsMm = (v: unknown): v is number[] => Array.isArray(v) && v.length === 6 && v.every(finite);
+function validateScope(s: unknown): SelectionScope {
+  if (!isObject(s) || !index(s.faceCount) || !index(s.meshCount) || !s.meshCount || s.meshCount > s.faceCount
+    || (s.componentCount !== undefined && (!index(s.componentCount) || !s.componentCount || s.componentCount > s.meshCount))
+    || !boundsMm(s.boundsMm) || s.mixed !== (s.meshCount > 1) || typeof s.truncated !== 'boolean'
+    || (s.boxDepth !== undefined && s.boxDepth !== 'visible')
+    || !Array.isArray(s.meshes) || s.meshes.length !== Math.min(12, s.meshCount)) throw new Error('视口选区范围无效');
+  const meshes = s.meshes.map(m => {
+    if (!isObject(m) || !index(m.mesh) || !index(m.meshIndex) || !shortText(m.name, 300)
+      || (m.group !== undefined && !shortText(m.group, 300)) || (m.componentId !== undefined && !shortText(m.componentId, 300))
+      || !index(m.faceCount) || !m.faceCount || !boundsMm(m.boundsMm)) throw new Error('视口选区网格无效');
+    return { mesh: m.mesh, meshIndex: m.meshIndex, name: m.name, group: m.group, componentId: m.componentId,
+      faceCount: m.faceCount, boundsMm: m.boundsMm };
+  });
+  return { faceCount: s.faceCount, meshCount: s.meshCount, componentCount: s.componentCount, boundsMm: s.boundsMm,
+    mixed: s.mixed, truncated: s.truncated, boxDepth: s.boxDepth, meshes };
+}
+
 function validateOptions(value: unknown, partial: boolean): ViewportState['options'] {
   if (!isObject(value)) throw new Error('视口显示选项必须是对象');
   const out: Record<string, unknown> = {};
@@ -50,7 +87,7 @@ function validateOptions(value: unknown, partial: boolean): ViewportState['optio
     const field = value[key];
     if (key === 'section' || key === 'explode') { if (!ranged(field, optionRange[key])) throw new Error('视口剖切或拆分数值超出范围'); }
     else if (key === 'sectionAxis') { if (field !== 'x' && field !== 'y' && field !== 'z') throw new Error('剖切方向无效'); }
-    else if (key === 'mode') { if (field !== 'component' && field !== 'face' && field !== 'region') throw new Error('视口选择模式无效'); }
+    else if (key === 'mode') { if (field !== 'component' && field !== 'face' && field !== 'region' && field !== 'body') throw new Error('视口选择模式无效'); }
     else if (typeof field !== 'boolean') throw new Error('视口显示开关必须是布尔值');
     out[key] = field;
   }
@@ -88,6 +125,18 @@ export function validateViewportState(body: unknown): ViewportState {
     if (raw.point !== undefined) selection.point = raw.point;
     if ('cadFace' in raw) selection.cadFace = raw.cadFace;
     if (isObject(raw.regionContext)) selection.regionContext = raw.regionContext;
+    if (raw.scope !== undefined) selection.scope = validateScope(raw.scope);
+    if (raw.body !== undefined) {
+      const b = raw.body;
+      if (!isObject(b) || b.method !== 'edge-connected' || !index(b.mesh) || !index(b.meshIndex)
+        || !index(b.seedFace) || !index(b.faceCount) || !b.faceCount || !vec3(b.localPointMm)
+        || !Array.isArray(b.localBoundsMm) || b.localBoundsMm.length !== 6 || !b.localBoundsMm.every(finite)
+        || typeof b.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(b.sourceHash)
+        || (b.componentId !== undefined && !shortText(b.componentId, 300))) throw new Error('视口选体信息无效');
+      selection.body = { method: b.method, mesh: b.mesh, meshIndex: b.meshIndex, sourceHash: b.sourceHash,
+        seedFace: b.seedFace, faceCount: b.faceCount, localPointMm: b.localPointMm, localBoundsMm: b.localBoundsMm,
+        ...(b.componentId !== undefined ? { componentId: b.componentId } : {}) };
+    }
   }
   const camera = body.camera;
   let view: ViewportState['camera'] = null;

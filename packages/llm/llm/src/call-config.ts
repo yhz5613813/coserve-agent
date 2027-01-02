@@ -12,6 +12,18 @@ import type { ReasoningEffortId } from './brand.ts'
 /** Process-local identities of request objects assembled by dsh-agent-loop. */
 const AGENT_LOOP_REQUESTS = new WeakSet<GenerateOptions>()
 
+/**
+ * A model's output capacity may equal or exceed a configured total window.
+ * Leave at least as much room for incoming messages as for an automatic reply.
+ * An explicit call-level maxTokens still takes precedence over this default.
+ * @param contextWindow - combined input/output capacity of the resolved model.
+ * @param outputLimit - catalog, per-model, or provider output ceiling.
+ * @returns a positive default request limit for adapters sharing the context window.
+ */
+export function conversationOutputDefault(contextWindow: number, outputLimit: number): number {
+  return Math.min(outputLimit, Math.max(1, Math.floor(contextWindow / 2)))
+}
+
 /** Concrete generation settings; omitted controls use the selected route's defaults. */
 export interface LlmCallControls {
   reasoningEffort?: ReasoningEffortId

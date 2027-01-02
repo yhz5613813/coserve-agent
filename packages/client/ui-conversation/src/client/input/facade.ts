@@ -17,7 +17,7 @@ import type { LexicalEditor } from 'lexical'
 import type {
   CommandClaim, ConsumeTokenRequest, DraftAttachmentId, DraftInitializationOptions, DraftInitializationResult,
   InputActions, InputEffect, InputNotice, InputState, InputTriggerController, PickOutcome,
-  SessionInput, SubmitAttempt, SubmitAttachment, SubmitOutcome,
+  PromptReview, SessionInput, SubmitAttempt, SubmitAttachment, SubmitOutcome,
 } from '../contract/input.ts'
 import type {
   ArbitrateKey, ArbitrateOutcome, ComposerKeyboard, DraftInput, DraftSnapshot, ReferenceInsert, TokenSpan,
@@ -43,7 +43,7 @@ export interface SessionInputDeps {
   /** Session-scope ctx handed to claim.submit transactions. */
   actx: Context
   /** Hold an ordinary message for review or supply its reviewed projection. */
-  reviewPrompt?: (attempt: SubmitAttempt) => string | { hold: true } | undefined
+  reviewPrompt?: (attempt: SubmitAttempt) => PromptReview
   /** Snapshot the Session facts before asynchronous command arbitration. */
   submissionState?: () => MessageSubmissionState
   /** Notify one ordinary message attempt before reference serialization. */
@@ -723,10 +723,18 @@ export class SessionInputShell implements SessionInput {
   ): void {
     const reviewed = this.deps.reviewPrompt?.(attempt)
     if (typeof reviewed === 'object') {
-      this.applySinkOutcome(attempt, { kind: 'error' })
+      if ('hold' in reviewed) this.applySinkOutcome(attempt, { kind: 'error' })
+      else void reviewed.pending.then(accepted => {
+        if (this.dead(attempt) || this.core.sendingAttempt !== attempt) return
+        if (!accepted) this.applySinkOutcome(attempt, { kind: 'error' })
+        else this.sendReviewed(attempt, reviewed.text ?? draft, mode)
+      }).catch((error: unknown) => { this.failSink(attempt, error) })
       return
     }
-    if (reviewed !== undefined) draft = reviewed
+    this.sendReviewed(attempt, reviewed ?? draft, mode)
+  }
+
+  private sendReviewed(attempt: SubmitAttempt, draft: string, mode: InputSubmitMode): void {
     this.notifySubmission(attempt.submission)
     const { occurrences, quotes, attachmentIds } = attempt
     const inputTriggers = this.deps.inputTriggers?.()

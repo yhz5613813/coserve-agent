@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sizeText, stageRoom, initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
+import { partTargetLabel, sizeText, stageRoom, initialLayout, setPanel, sourceLinkFor } from '../src/workbench-layout.js';
 
 test('work starts on the model with the studio card open and no drawer', () => {
   assert.deepEqual(initialLayout, { card: true, drawer: null });
@@ -36,4 +36,13 @@ test('a drawer and the card share the canvas only when 320 px stay free between 
 test('a size measured on a curved preview mesh is rounded and marked as approximate', () => {
   assert.equal(sizeText([150, 104, 40.5]), '150 × 104 × 40.5 mm');
   assert.equal(sizeText([919.7407, 919.87, 1360.8688]), '约 920 × 920 × 1361 mm');
+});
+
+test('the card distinguishes an unsent change of target from a read-only reference', () => {
+  assert.equal(partTargetLabel('B', 'A', 'B'), 'pending');
+  assert.equal(partTargetLabel('C', 'A', 'B'), 'reference');
+  assert.equal(partTargetLabel('B', 'A'), 'reference');
+  assert.equal(partTargetLabel('B', 'B', 'B'), undefined);
+  assert.equal(partTargetLabel('B', 'B'), undefined);
+  assert.equal(partTargetLabel('B'), undefined);
 });

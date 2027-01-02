@@ -5,6 +5,9 @@ import { extname, resolve, sep } from 'node:path'
 
 // Node 24 fetch still supplies v1 handlers. The wrapper also accepts native v2 handlers.
 const loopback = new Dispatcher1Wrapper(new Agent())
+// An interactive native exporter can wait for the user in the owning CAD session.
+// Keep cancellation tied to the original request instead of abandoning a live write after five minutes.
+const interactiveLoopback = new Dispatcher1Wrapper(new Agent({ headersTimeout: 0 }))
 
 /** Use a direct connection only for the desktop's own local services, even under NODE_USE_ENV_PROXY. */
 export function fetchLoopback(target: URL | string, init: RequestInit): Promise<Response> {
@@ -12,7 +15,8 @@ export function fetchLoopback(target: URL | string, init: RequestInit): Promise<
   if (!['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) {
     throw new Error('Desktop service must be on loopback')
   }
-  const options = { ...init, dispatcher: loopback, redirect: init.redirect === 'manual' ? 'manual' as const : 'error' as const }
+  const interactive = init.method === 'POST' && /^\/api\/(?:projects\/[^/]+\/native-export(?:\/save-copy)?|native-plugins\/[^/]+\/browse)$/.test(url.pathname)
+  const options = { ...init, dispatcher: interactive ? interactiveLoopback : loopback, redirect: init.redirect === 'manual' ? 'manual' as const : 'error' as const }
   return fetch(target, options)
 }
 

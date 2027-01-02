@@ -4,6 +4,20 @@ import {request} from '../api';
 import {Empty,StepIndicator} from './Steps';
 import type {ModelOrigin} from './model-origin';
 import {tr} from '../../shared/i18n';
+import type {Artifact, Part} from '../../shared/types';
+
+/**
+ * @param path Archived notebook preview or STEP, whose basename can differ from the published model.
+ * @param release Current publication, checked against the archive for delayed open events.
+ * @returns The matching workspace alias, or the original path on pre-publication workspaces.
+ */
+export function notebookModel(path: string, release?: {archive?: string; formats: string[]}) {
+ const archive = /^(parametric\/exports\/[^/]+)\/[^/]+$/i.exec(path)?.[1];
+ if (!archive || !release) return path;
+ if (release.archive !== undefined && release.archive !== archive) return undefined;
+ const step = release.formats.find(name => /\.st(?:ep|p)$/i.test(name));
+ return /\.scadpkg$/i.test(path) ? release.formats.find(name => /\.scadpkg$/i.test(name)) ?? step : step;
+}
 
 // The server also offers `blank` (a box notebook the Agent rewrites); it has no card here, the conversation card covers new geometry.
 const templates=()=>[
@@ -16,7 +30,7 @@ const noParameters=():Record<Exclude<ModelOrigin,'notebook'>,string>=>({script:t
  * `model` is the part's current model; when it does not come from the parametric program the page offers 让 Agent 转为参数化 (`convert`) or 从模板新建 instead of the steps.
  * `describe` and `convert` start a conversation draft for the Agent and return the hint to show; `importModel` opens the import file picker.
  */
-export function ParametricPanel({projectId,model,adjust,changed,simulate,open,describe,convert,importModel,active=true}:{projectId:string;adjust?:()=>void;model?:{path:string;origin:ModelOrigin};changed:()=>Promise<void>;simulate:(source:string)=>void;open:(path:string)=>void;describe?:()=>string;convert?:()=>string;importModel:()=>void;active?:boolean}){
+export function ParametricPanel({projectId,part,files,model,adjust,changed,simulate,open,describe,convert,importModel,active=true}:{projectId:string;part?:Part;files:Artifact[];adjust?:()=>void;model?:{path:string;origin:ModelOrigin};changed:()=>Promise<void>;simulate:(source:string)=>void;open:(path:string)=>void;describe?:()=>string;convert?:()=>string;importModel:()=>void;active?:boolean}){
  const [described,setDescribed]=useState(''),[fromTemplate,setFromTemplate]=useState(false);
  useEffect(()=>{setFromTemplate(false);setDescribed('');},[model?.path]);
  const foreign=model&&model.origin!=='notebook'&&!fromTemplate?model.origin:null;
@@ -35,16 +49,35 @@ export function ParametricPanel({projectId,model,adjust,changed,simulate,open,de
  });
  const post=(action:string,body:any={})=>request<any>(base+'/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  const refresh=async()=>{const next=await request<any>(base);setState(next);setUrl(next.url||'');return next;};
- useEffect(()=>{if(!active)return;let live=true;const update=()=>request<any>(base).then(s=>{if(live){setState(s);setUrl(s.url||'');}}).catch(e=>live&&setError(e.message));void update();const t=setInterval(update,2000);return()=>{live=false;clearInterval(t);};},[base,active]);
- useEffect(()=>{if(state?.job?.state==='succeeded')void changed();},[state?.job?.id,state?.job?.state]);
- const act=async(action:string,body:any={})=>{setBusy(true);setError('');try{const editor=action==='publish'?await prepareEditor():undefined;await post(action,action==='publish'?{editor}:body);await refresh();await changed();return true;}catch(e){setError((e as Error).message);return false;}finally{setBusy(false);}};
+ // Starting or publishing takes ownership of the editor URL until its refresh completes.
+ useEffect(()=>{
+  if(!active||busy||starting)return;
+  let live=true,reading=false;
+  const update=async()=>{
+   if(reading)return;
+   reading=true;
+   try{
+    const next=await request<any>(base);
+    if(live){setState(next);setUrl(next.url||'');}
+   }catch(e){if(live)setError((e as Error).message);}
+   finally{reading=false;}
+  };
+  void update();
+  const timer=setInterval(update,2000);
+  return()=>{live=false;clearInterval(timer);};
+ },[base,active,busy,starting]);
+ useEffect(()=>{if(state?.job?.state==='succeeded')void changed();},[state?.job?.id,state?.job?.state,state?.currentRevision]);
+ const act=async(action:string,body:any={})=>{setBusy(true);setError('');try{await post(action,action==='publish'?{...body,editor:await prepareEditor()}:body);await refresh();await changed();return true;}catch(e){setError((e as Error).message);return false;}finally{setBusy(false);}};
  const exists=!!state?.exists,step=!exists?1:picked??2,running=state?.job?.state==='running',entry=`parametric/${state?.entry}`;
  // A publication made with another template (before 更换模板) does not describe the current program.
  const published=state?.published&&(state.published.template??'cylinder')===state.template?state.published:null,manifest=published?.manifest;
+ const synced = state?.currentRevision ? state.currentRevision === part?.currentRevision && !!part?.formats : !part?.currentRevision;
+ const alias = published && synced ? notebookModel(published.source, part?.formats ? {formats:part.formats} : undefined) : undefined;
+ const stepPath = files.find(file => file.kind === 'model' && file.path === alias && /\.st(?:ep|p)$/i.test(file.path))?.path;
  const start=async()=>{setStarting(true);setStartError('');setStopped(false);try{await post('start');await refresh();}catch(e){setStartError((e as Error).message);}finally{setStarting(false);}};
  useEffect(()=>{if(active&&!foreign&&exists&&step===2&&!url&&!starting&&!startError&&!stopped&&!running&&!busy)void start();},[active,foreign,exists,step,url,starting,startError,stopped,running,busy]);
  const choose=async(template:string,replace=false)=>{setReplacing('');if(await act('template',{template,replace})){setStartError('');setStopped(false);setPicked(2);}};
- const publish=async()=>{if(await act('publish'))setPicked(3);};
+ const publish=async()=>{if(await act('publish',{baseRevision:state.currentRevision,editorId:url?state.editorId:null}))setPicked(3);};
  const firstLine=(text:string)=>text.split('\n').find(line=>line.trim())||text,noRuntime=/未配置参数化建模环境|Parametric modeling environment is not configured/.test(startError);
  const status=running?tr('发布中，可继续编辑','Publishing; you can keep editing'):published?tr(`最近发布 ${new Date(published.createdAt).toLocaleString()}`,`Last published ${new Date(published.createdAt).toLocaleString()}`):tr('尚未发布','Not published yet');
  const cells=manifest&&tr(`构建步骤：${manifest.cells.filter((c:any)=>c.status==='cached').length} 个缓存命中，${manifest.cells.filter((c:any)=>c.status==='ran').length} 个实际运行。${manifest.timings?` 总耗时 ${manifest.timings.total_seconds.toFixed(1)} 秒。`:''}`,`Build steps: ${manifest.cells.filter((c:any)=>c.status==='cached').length} cached, ${manifest.cells.filter((c:any)=>c.status==='ran').length} run.${manifest.timings?` Total time ${manifest.timings.total_seconds.toFixed(1)} s.`:''}`);
@@ -87,7 +120,8 @@ export function ParametricPanel({projectId,model,adjust,changed,simulate,open,de
     {published?.sourceChangedDuringBuild&&<p className="ui-hint warn" role="status">{tr('源码已更改，请重新发布','The source has changed; publish again')}</p>}
     {published?<div className="ui-section">
       <strong>{tr('已发布 STEP','Published STEP')}</strong>
-      <div className="ui-actions"><button className="button" onClick={()=>open(published.source)}>{tr('在查看器中打开','Open in viewer')}</button><button className="button" onClick={()=>simulate(published.source)}>{tr('送入结构仿真','Send to structural analysis')}</button></div>
+      {!stepPath&&<p className="ui-hint" role="status">{tr('当前版本的 STEP 暂不可用','This revision’s STEP is unavailable')} <button className="text-button" onClick={()=>void changed()}>{tr('刷新','Refresh')}</button></p>}
+      <div className="ui-actions"><button className="button" disabled={!stepPath} onClick={()=>stepPath&&open(stepPath)}>{tr('在查看器中打开','Open in viewer')}</button><button className="button" disabled={!stepPath} onClick={()=>stepPath&&simulate(stepPath)}>{tr('送入结构仿真','Send to structural analysis')}</button></div>
      </div>
     :!running&&<p className="ui-hint">{tr(`保存 ${entry} 并生成 STEP 预览`,`Save ${entry} and generate a STEP preview`)}</p>}
     <details className="ui-disclosure"><summary>{tr('高级','Advanced')}</summary><div className="ui-stack">
@@ -98,6 +132,6 @@ export function ParametricPanel({projectId,model,adjust,changed,simulate,open,de
      {state.job?.log&&<pre className="ui-log">{state.job.log}</pre>}
     </div></details>
    </>}
-  {url&&<iframe ref={frame} title={tr('CAStudio 参数化建模编辑器','CAStudio parametric modeling editor')} src={url} className="parametric-frame" hidden={step!==2||!!foreign}/>}
+  {url&&<iframe key={state.editorId} ref={frame} title={tr('CAStudio 参数化建模编辑器','CAStudio parametric modeling editor')} src={url} className="parametric-frame" hidden={step!==2||!!foreign}/>}
  </div>;
 }

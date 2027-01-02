@@ -95,7 +95,10 @@ test('multiple published references survive republish and assembly history resto
     assert.equal((await f.put(root.id, { ...body, baseRevision: first.id })).status, 409);
     assert.equal((await f.put(root.id, body)).status, 200);
     const saved = (await history.list(root.id))[0];
+    const pinned = await assemblyAsset(f);
     const newer = await publish(shaft.id, 'shaft-v2', first.id);
+    assert.ok(pinned.assemblyFingerprint);
+    assert.equal((await assemblyAsset(f)).assemblyFingerprint, pinned.assemblyFingerprint);
     const url = f.base + 'api/projects/' + root.id + '/parts/shaft/reference?partId=' + shaft.partId + '&revision=' + first.id;
     const info = await (await fetch(url)).json() as { revision: string; currentRevision: string };
     assert.equal(info.revision, first.id);
@@ -138,6 +141,54 @@ test('assembly validation names the first bad field and drops unknown keys', () 
     [{ version: 1, components: [component({ rotation: [0, 0, Infinity] })] }, /rotation/],
     [{ version: 1, components: [component({ visible: 'yes' })] }, /visible/],
   ] as const) assert.throws(() => validateAssembly(value), (error: Error & { status?: number }) => error.status === 422 && pattern.test(error.message));
+});
+
+test('nested STEP poses retain all three angles near a vertical pitch', async t=>{
+  const f=await fixture();
+  t.after(f.cleanup);
+  const {id}=f.root;
+  const children=[89.99,-89.99].map((angle,i)=>component({id:'shaft'+i,rotation:[7,angle,-23]}));
+  const assembly={version:2,components:[{id:'root',position:[0,0,0],rotation:[29,0,0],children}]};
+  assert.equal((await f.put(id,{etag:(await f.view(id)).etag,assembly})).status,200);
+  const view=await f.view(id);
+  for (const [index,part] of view.components.entries()) {
+    const expected=[36,index===0 ? 89.99 : -89.99,-23];
+    part.rotation.forEach((angle,i)=>assert.ok(Math.abs(angle-expected[i])<1e-8,part.rotation.join(',')));
+  }
+});
+
+test('nested local frames compose in the viewer and edits preserve parents, sibling poses and revision history', async t=>{
+  const f=await fixture();
+  t.after(f.cleanup);
+  const {id}=f.root;
+  const nested={version:2,components:[{id:'Frame',rotation:[0,0,90],position:[10,20,30],children:[
+    {id:'Rack',rotation:[0,90,0],position:[3,0,0],children:[
+      component({id:'Shaft',position:[0,0,7],rotation:[36,90,-23]}),
+      component({id:'Twin',position:[1,2,3],rotation:[12,23,34]})]}]}]};
+  const save=async(assembly:unknown)=>f.put(id,{etag:(await f.view(id)).etag,assembly});
+  assert.equal((await save(nested)).status,200);
+  const view=await f.view(id);
+  assert.deepEqual(view.components[0].groupPath,['Frame','Rack']);
+  assert.deepEqual(view.layout,nested);
+  const near=(v:number[],expected:number[])=>v.forEach((n,i)=>assert.ok(Math.abs(n-expected[i])<1e-8, v.join(',')));
+  near(view.components[0].position,[10,30,30]);
+  view.components[0].position=[10,35,30];
+  view.components[0].id='shaft';
+  assert.equal((await save({version:1,components:view.components})).status,200);
+  const saved=JSON.parse(await fs.readFile(path.join(f.store.workspace(id),'assembly.json'),'utf8'));
+  assert.equal(saved.version,2);
+  const pair=saved.components[0].children[0].children;
+  near(pair[0].position,[0,0,12]);
+  assert.equal(pair[0].id,'shaft');
+  assert.deepEqual(pair[0].rotation,[36,90,-23]);
+  assert.deepEqual(pair[1],nested.components[0].children[0].children[1]);
+  assert.equal((await save({...nested,extra:true})).status,422);
+  assert.equal((await save({version:2,components:[component({id:'..'})]})).status,422);
+  assert.equal((await save({version:2,components:[{...component({id:'trim'}),childrenn:[]}]})).status,422);
+  near((await f.view(id)).components[0].position,[10,35,30]);
+  pair[1].id='frame';
+  assert.equal((await save(saved)).status,422);
+  assert.equal((await f.view(id)).components.length,2);
 });
 
 test('cross-part references resolve inside the target part only', async () => {
@@ -193,4 +244,99 @@ test('an assembly is created and replaced with etag concurrency, resolves compon
     const { createHash } = await import('node:crypto');
     assert.equal((await f.put(f.shaft.id, { etag: createHash('sha256').update('{').digest('hex'), assembly: { version: 1, components: [] } })).status, 200);
   } finally { await f.cleanup(); }
+});
+
+async function assemblyAsset(f: Awaited<ReturnType<typeof fixture>>, id = f.root.id) {
+  const response = await fetch(f.base + 'api/projects/' + id + '/files');
+  assert.equal(response.status, 200);
+  const files: import('../shared/types.js').Artifact[] = await response.json();
+  return files.find(file => file.path === 'assembly.json')!;
+}
+
+test('nested live assembly tracks preview and STEP independently without changing the edit etag', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const assembly = {version: 2, components: [{id: 'group', position: [0,0,0], rotation: [0,0,0], children: [component()]}]};
+  await write(path.join(f.store.workspace(f.root.id), 'assembly.json'), JSON.stringify(assembly));
+  const before = await assemblyAsset(f), view = await f.view(f.root.id);
+  assert.match(before.assemblyFingerprint ?? '', /^[a-f0-9]{64}$/);
+  const cad = path.join(f.store.workspace(f.shaft.id), 'cad');
+  await write(path.join(cad, 'other.step'), 'unrelated');
+  assert.deepEqual(await assemblyAsset(f), before);
+  const preview = path.join(cad, 'shaft.stl'), stat = await fs.stat(preview);
+  await write(preview, 'new shaft');
+  await fs.utimes(preview, stat.atime, stat.mtime);
+  const after = await assemblyAsset(f), changed = await f.view(f.root.id);
+  assert.equal(after.modified, before.modified);
+  assert.equal(view.etag, changed.etag);
+  assert.notEqual(after.assemblyFingerprint, before.assemblyFingerprint);
+  assert.notEqual(view.components[0].url, changed.components[0].url);
+  assert.equal(await (await fetch(f.base + changed.components[0].url)).text(), 'new shaft');
+  await write(path.join(cad, 'shaft.step'), 'new solid');
+  assert.notEqual((await assemblyAsset(f)).assemblyFingerprint, after.assemblyFingerprint);
+  const url = f.base + 'api/projects/' + f.root.id + '/export-step?path=assembly.json&assemblyFingerprint=';
+  assert.equal((await fetch(url + after.assemblyFingerprint)).status, 409);
+  await fs.rm(preview);
+  assert.ok((await f.view(f.root.id)).components[0].missing);
+  await write(path.join(f.store.workspace(f.root.id), 'assembly.json'), '{');
+  assert.equal((await assemblyAsset(f)).kind, 'model');
+});
+
+test('live assembly receives a root refresh for a child restore without opening the child file', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const publish = (requestId: string, base: string | null) => f.history.publish(f.shaft.id,
+    {requestId, archive: 'builds/' + requestId, primarySource: 'shaft.py', sources: []},
+    new Map([['shaft.step', Buffer.from(requestId)]]), base);
+  const first = await publish('first', null);
+  const second = await publish('second', first.id);
+  await write(path.join(f.store.workspace(f.root.id), 'assembly.json'), JSON.stringify({version: 1, components: [component({path: 'shaft.step'})]}));
+  const before = await assemblyAsset(f);
+  const response = await fetch(f.base + 'api/projects/' + f.shaft.id + '/publications/' + first.id + '/restore', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({partId: f.shaft.partId, baseRevision: second.id, requestId: crypto.randomUUID()}),
+  });
+  assert.equal(response.status, 200);
+  assert.ok(f.emitted.includes(f.root.id + ':artifacts_changed'));
+  assert.notEqual((await assemblyAsset(f)).assemblyFingerprint, before.assemblyFingerprint);
+});
+
+test('an external model replacement refreshes the open root even without a child SSE connection', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await write(path.join(f.store.workspace(f.root.id), 'assembly.json'), JSON.stringify({version: 1, components: [component()]}));
+  // Let native setup notifications drain before the SSE watcher starts.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const controller = new AbortController();
+  const stream = await fetch(f.base + 'api/projects/' + f.root.id + '/events', {signal: controller.signal});
+  try {
+    const reader = stream.body!.getReader();
+    await reader.read();
+    const file = path.join(f.store.workspace(f.shaft.id), 'cad', 'shaft.stl');
+    const deadline = Date.now() + 5500;
+    while (!f.emitted.includes(f.root.id + ':artifacts_changed') && Date.now() < deadline) {
+      await write(file, 'external replacement ' + Date.now());
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    assert.ok(f.emitted.includes(f.root.id + ':artifacts_changed'));
+  } finally { controller.abort(); }
+});
+
+test('assembly STEP rejects a live component change during conversion', {skip: process.platform === 'win32'}, async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await write(path.join(f.store.workspace(f.root.id), 'assembly.json'), JSON.stringify({version: 1, components: [component()]}));
+  await write(path.join(f.store.workspace(f.shaft.id), 'cad/shaft.step'), 'solid');
+  const python = path.join(f.store.root, 'simulate-export');
+  await write(python, `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.writeFileSync('assembly.step', 'generated');
+fs.writeFileSync(JSON.parse(fs.readFileSync('components.json', 'utf8'))[0].file, 'replacement');
+`);
+  await fs.chmod(python, 0o755);
+  await write(path.join(f.store.root, 'parametric-runtime.json'), JSON.stringify({python}));
+  const asset = await assemblyAsset(f);
+  const url = f.base + 'api/projects/' + f.root.id + '/export-step?path=assembly.json&assemblyFingerprint=';
+  const response = await fetch(url + asset.assemblyFingerprint);
+  assert.equal(response.status, 409, await response.text());
 });

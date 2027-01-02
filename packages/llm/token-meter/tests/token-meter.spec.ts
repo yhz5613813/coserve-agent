@@ -315,6 +315,11 @@ describe('replay anchors and surface folds', () => {
     expect(result.baseline).toMatchObject({ kind: 'usage', tokens: 34, usage: USAGE })
     expect(result.surfaceDeltaTokens).toBeGreaterThan(0)
     expect(result.totalTokens).toBe(34 + result.surfaceDeltaTokens)
+    const repeated = service.measure(session)
+    expect(repeated).toEqual(result)
+    expect(repeated.nodes[0]).not.toBe(result.nodes[0])
+    if (result.baseline.kind !== 'usage' || repeated.baseline.kind !== 'usage') throw new Error('missing usage')
+    expect(repeated.baseline.usage).not.toBe(result.baseline.usage)
     expect(() => {
       ;((result.baseline as { usage: { inputTokens: number } }).usage.inputTokens) = 1
     }).toThrow(TypeError)

@@ -12,7 +12,7 @@ const meshes: MeshInfo[] = [
   { id: 'mesh-b', name: '螺栓 01', visible: false, triangles: 50, group: '紧固件' },
 ];
 const input = (overrides: Partial<ViewportReportInput> = {}): ViewportReportInput => ({
-  workspace: 'model', modelPath: null, demo: true, preview: null, previewCurrent: false,
+  workspace: 'model', modelPath: null, demo: true, preview: { url: 'blob:x', status: 'ready' }, previewCurrent: true,
   meshes, selection: null, options, camera, ...overrides,
 });
 
@@ -21,6 +21,16 @@ test('a region without a single cadFace survives live viewport reporting', () =>
   const selection = { meshId: 'mesh-a', name: '选区', triangles: 4, bounds: [1,2,3], regionContext };
   const state = buildViewportState(input({ selection }));
   assert.deepEqual(validateViewportState(state).selection?.regionContext, regionContext);
+});
+
+test('viewport passes the bounded selection summary and rejects malformed geometry', () => {
+  const boundsMm = [1, 2, 3, 4, 5, 6];
+  const scope = { faceCount: 2, meshCount: 1, componentCount: 1, boundsMm, mixed: false, truncated: false,
+    boxDepth: 'visible' as const, meshes: [{ mesh: 0, meshIndex: 9, name: 'instance', group: 'pair', componentId: 'a', faceCount: 2, boundsMm }] };
+  const selection = { meshId: 'mesh-a', name: 'region', triangles: 4, bounds: [3, 3, 3], scope };
+  const state = buildViewportState(input({ selection }));
+  assert.deepEqual(validateViewportState(state).selection?.scope, scope);
+  assert.throws(() => validateViewportState({ ...state, selection: { ...selection, scope: { ...scope, boundsMm: [1] } } }));
 });
 
 test('buildViewportState caps meshes at 500, strips packageMesh and maps model status', () => {
@@ -39,8 +49,28 @@ test('buildViewportState caps meshes at 500, strips packageMesh and maps model s
   assert.equal('packageMesh' in withSelection.selection!, false);
   assert.equal(withSelection.selection!.cadFace !== undefined, true);
   assert.equal(buildViewportState(input({ preview: { url: 'blob:x', status: 'error', error: '解析失败' }, previewCurrent: true })).model.error, '解析失败');
-  assert.equal(buildViewportState(input({ demo: false, modelPath: null })).model.status, 'empty');
-  assert.equal(buildViewportState(input({ demo: false, modelPath: 'a.glb' })).model.status, 'loading');
+  assert.equal(buildViewportState(input({ demo: false, modelPath: null, preview: null })).model.status, 'empty');
+  assert.equal(buildViewportState(input({ demo: false, modelPath: 'a.glb', previewCurrent: false })).model.status, 'loading');
+});
+
+test('body mode reports distinct occurrence and source mesh numbers with local geometry', () => {
+  const body = { method: 'edge-connected' as const, mesh: 0, meshIndex: 3, componentId: 'shaft',
+    sourceHash: 'a'.repeat(64), seedFace: 4, faceCount: 6, localPointMm: [1, 1, 0], localBoundsMm: [0, 0, 0, 2, 3, 4] };
+  const selection = { meshId: 'mesh-a', name: 'shaft', triangles: 12, bounds: [2, 3, 4], body };
+  const state = buildViewportState(input({ selection, options: { ...options, mode: 'body' } }));
+  assert.deepEqual(validateViewportState(state).selection?.body, body);
+  assert.throws(() => validateViewportState({ ...state, selection: { ...selection, body: { ...body, seedFace: -1 } } }));
+});
+
+test('stale, loading, failed or empty previews never publish the retained canvas', () => {
+  const selection = { meshId: 'mesh-a', name: 'old', triangles: 12, bounds: [2, 3, 4] };
+  for (const change of [{ previewCurrent: false }, { preview: { status: 'loading' } }, { preview: { status: 'error' } }, { preview: null, demo: false }] as const) {
+    const state = buildViewportState(input({ ...change, selection }));
+    assert.deepEqual(state.meshes, []);
+    assert.equal(state.selection, null);
+    assert.equal(state.camera, null);
+  }
+  assert.equal(buildViewportState(input({ selection, meshes: [meshes[1]] })).selection, null);
 });
 
 function harness(overrides: { selectFaceResult?: boolean; snapshot?: string | null; meshes?: MeshInfo[] } = {}) {
@@ -83,7 +113,7 @@ test('applyViewportCommand executes every action against the handle', async () =
   assert.deepEqual(await applyViewportCommand({ action: 'fit', view: 'top' }, h.deps), { ok: true, state: reported });
   assert.deepEqual(await applyViewportCommand({ action: 'select', meshId: 'mesh-a' }, h.deps), { ok: true, state: reported });
   assert.deepEqual(await applyViewportCommand({ action: 'select', meshId: null }, h.deps), { ok: true, state: reported });
-  assert.deepEqual(await applyViewportCommand({ action: 'select_face', meshId: 'mesh-b', face: 2 }, h.deps), { ok: true, state: reported });
+  assert.deepEqual(await applyViewportCommand({ action: 'select_face', meshId: 'mesh-a', face: 2 }, h.deps), { ok: true, state: reported });
   const visible = await applyViewportCommand({ action: 'visible', meshId: 'mesh-b', visible: true }, h.deps);
   assert.equal(visible.ok, true);
   assert.equal(h.meshList().find(m => m.id === 'mesh-b')!.visible, true);
@@ -93,7 +123,45 @@ test('applyViewportCommand executes every action against the handle', async () =
   assert.equal(h.options().section, 40);
   assert.equal(h.options().edges, true);
   assert.deepEqual(await applyViewportCommand({ action: 'workspace', workspace: 'parametric' }, h.deps), { ok: true, state: reported });
-  assert.deepEqual(h.calls, ['fit:iso', 'fit:top', 'select:mesh-a', 'select:null', 'selectFace:mesh-b:2', 'visible:mesh-b:true', 'workspace:parametric']);
+  assert.deepEqual(h.calls, ['fit:iso', 'fit:top', 'select:mesh-a', 'select:null', 'selectFace:mesh-a:2', 'visible:mesh-b:true', 'workspace:parametric']);
+});
+
+test('hidden targets cannot be selected or reported as current', async () => {
+  const h = harness();
+  const selection = { meshId: 'mesh-b', name: 'hidden', bounds: [1, 1, 1], triangles: 12 };
+  assert.equal(buildViewportState(input({ selection })).selection, null);
+  for (const command of [{ action: 'select', meshId: 'mesh-b' }, { action: 'select_face', meshId: 'mesh-b', face: 2 }] as const)
+    assert.equal((await applyViewportCommand(command, h.deps)).ok, false);
+  assert.deepEqual(h.calls, []);
+  await applyViewportCommand({ action: 'visible', meshId: 'mesh-b', visible: true }, h.deps);
+  assert.equal((await applyViewportCommand({ action: 'select_face', meshId: 'mesh-b', face: 2 }, { ...h.deps, meshes: h.meshList() })).ok, true);
+});
+
+test('open acknowledges loading but geometry commands wait for a current model', async () => {
+  const h = harness();
+  h.deps.buildState = () => buildViewportState(input({ modelPath: 'shaft.step', previewCurrent: false }));
+  const open = await applyViewportCommand({ action: 'open', path: 'shaft.step' }, h.deps);
+  assert.equal(open.ok, true);
+  assert.equal(open.state?.model.status, 'loading');
+  assert.deepEqual(open.state?.meshes, []);
+  for (const command of [{ action: 'fit' }, { action: 'select', meshId: 'mesh-a' }, { action: 'select_face', meshId: 'mesh-a', face: 0 },
+    { action: 'visible', meshId: 'mesh-a', visible: false }, { action: 'snapshot' }] as const) {
+    const result = await applyViewportCommand(command, h.deps);
+    assert.equal(result.ok, false);
+    assert.equal(result.snapshot, undefined);
+  }
+  assert.deepEqual(h.calls, ['open:-:shaft.step']);
+});
+
+test('snapshot rejects a reload during the command even if the same path is already ready again', async () => {
+  for (const change of [{ previewCurrent: false }, { meshes: [{ ...meshes[0], id: 'replacement' }] }]) {
+    const h = harness();
+    h.deps.handle!.snapshotData = () => assert.fail('must not capture a stale frame');
+    h.deps.wait = async () => { h.deps.buildState = () => buildViewportState(input(change)); };
+    const result = await applyViewportCommand({ action: 'snapshot' }, h.deps);
+    assert.equal(result.ok, false);
+    assert.equal(result.snapshot, undefined);
+  }
 });
 
 test('open switches part and model through the page, reveals the viewer, and reports a missing file; panel toggles a panel', async () => {

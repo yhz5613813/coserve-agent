@@ -116,6 +116,53 @@ async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[
 }
 
 describe('LlmRuntime', () => {
+  it('narrows only the failing model on this registration and only from explicit total context sizes', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    let message = ''
+    let code = 'CONTEXT_WINDOW_EXCEEDED'
+    const adapter = new class extends LlmAdapter {
+      override resolveModel(provider: string, model: string) {
+        return Promise.resolve({
+          provider, id: model, name: model, context: { contextWindow: 1_000_000 }, defaultMaxTokens: 256_000,
+        })
+      }
+
+      override async * stream(): AsyncIterable<StreamChunk> {
+        throw new LlmError(message, code)
+      }
+    }()
+    const registration = ctx.llm.registerAdapter(['a', 'b'], adapter)
+    const route = { provider: 'a', model: 'first' }
+    const send = async (detail: string) => {
+      message = detail
+      await collect(ctx.llm.stream({ ...route, messages: [] }))
+      return ctx.llm.resolveModelInfo(route.provider, route.model)
+    }
+    for (const ignored of [
+      '12888 tokens used, 8192 remaining, context_length_exceeded',
+      'maximum completion length is 8000 tokens',
+      'maximum context length is 900 tokens per minute',
+      'maximum context length is 6000 tokens remaining',
+      'maximum context length: 123 tokens used',
+      'maximum context length is 1024000 tokens',
+      'maximum context length is 8000 tokens or maximum context length is 8192 tokens',
+      'rate limit: maximum context length is 8888 tokens',
+    ]) expect((await send(ignored)).context?.contextWindow).toBe(1_000_000)
+    code = 'RATE_LIMIT'
+    expect((await send('maximum context window is 8192 tokens')).context?.contextWindow).toBe(1_000_000)
+    code = 'CONTEXT_WINDOW_EXCEEDED'
+    expect(await send('Maximum supported context window: 204,800 tokens. Requested 300000.')).toMatchObject({
+      context: { contextWindow: 204_800 }, defaultMaxTokens: 102_400,
+    })
+    expect((await send('maximum context length is 819200 tokens')).context?.contextWindow).toBe(204_800)
+    expect((await ctx.llm.prepareCall({ ...route, maxTokens: 129_000 })).config.maxTokens).toBe(129_000)
+    expect((await ctx.llm.resolveModelInfo('a', 'second')).context?.contextWindow).toBe(1_000_000)
+    expect((await ctx.llm.resolveModelInfo('b', 'first')).context?.contextWindow).toBe(1_000_000)
+    registration.replace(['a', 'b'])
+    expect((await ctx.llm.prepareCall(route)).config.maxTokens).toBe(256_000)
+  })
+
   it('recognizes structured and model-capacity context-window overflow details', () => {
     expect(isContextWindowExceededError('context_length_exceeded maximum context length')).toBe(true)
     expect(isContextWindowExceededError('context-window-overflowed')).toBe(true)
@@ -297,6 +344,13 @@ describe('LlmRuntime', () => {
     }
     const cases = [
       {
+        name: 'a tool-owned file never offers a host read path',
+        attachments: { fileHostPath: () => '/host/notes.txt' },
+        fs: { processPathFromHostPath: () => '/sandbox/notes.txt' },
+        access: 'tool-only' as const,
+        expected: '[File "notes.txt" (3 bytes). Use the workspace tool for this attachment.]',
+      },
+      {
         name: 'native tools under read-only permission receive the mapped read path',
         attachments: { fileHostPath: () => '/host/notes.txt' },
         fs: { processPathFromHostPath: () => '/sandbox/notes.txt' },
@@ -341,7 +395,7 @@ describe('LlmRuntime', () => {
         provider: 'test-provider',
         model: 'test-model',
         messages: [createUserMessage({
-          content: [{ type: 'file', attachment }],
+          content: [{ type: 'file', attachment: fixture.access ? { ...attachment, access: fixture.access } : attachment }],
           source: { kind: 'user' },
         })],
       }))
@@ -350,7 +404,10 @@ describe('LlmRuntime', () => {
       expect(projected, fixture.name).toMatchObject({ type: 'text' })
       if (projected?.type !== 'text') throw new Error(`expected projected text for ${fixture.name}`)
       expect(projected.text, fixture.name).toContain(fixture.expected)
-      if (fixture.fs !== undefined) {
+      if (fixture.access === 'tool-only') {
+        expect(projected.text).toBe(ctx.llm.fileRequestText({ ...attachment, access: fixture.access }))
+        expect(projected.text).not.toContain('/sandbox')
+      } else if (fixture.fs !== undefined) {
         expect(projected.text, fixture.name).toContain('include this saved path in the delegation prompt')
       }
     }

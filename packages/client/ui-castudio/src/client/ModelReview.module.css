@@ -37,6 +37,10 @@
 .drawing img { display: block; width: auto; max-width: min(310px, 68vw); max-height: 19vh; cursor: crosshair; border-radius: var(--dsw-radius-sm); }
 .review .drawing button { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; corner-shape: round; width: 21px; height: 21px; padding: 0; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); border: 2px solid white; font-size: 11px; }
 .rows { max-height: 22vh; overflow: auto; margin-top: 8px; }
+.rows > div { flex-wrap: wrap; row-gap: 2px; }
+.rows p, .delta { overflow-wrap: anywhere; }
+.delta { flex-basis: 100%; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.drawing span[data-current=true] :is(button, .region) { z-index: 1; outline: 2px solid var(--dsw-focus-ring-color); }
 .rows textarea { flex: 1; min-width: 0; field-sizing: content; resize: none; overflow-wrap: anywhere; padding: 4px 8px; background: var(--dsw-alias-bg-base); border: 0.5px solid var(--dsw-alias-border-l2); }
 .rows button { color: var(--dsw-alias-label-secondary); font-size: 17px; }
 .rows .kind { flex: none; font-size: 12px; padding: 3px 7px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); }

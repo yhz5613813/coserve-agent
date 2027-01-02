@@ -165,7 +165,6 @@ function renderTab(
   const navigation = createNavigationStore().create()
   const props: PluginManagerPageProps = {
     close: vi.fn(),
-    createHeaderRef: vi.fn(() => vi.fn()),
     useStore: bindSnapshotSelector(navigation), actions: navigation.actions,
     ...standard,
     t,
@@ -189,9 +188,9 @@ function renderTab(
     },
     renderSlot: (name, owner, opts) => {
       const body = bodies[`${name}:${opts?.only ?? opts?.entryKey ?? ''}`]
-      if (body === undefined) return null
+      if (body === undefined) return opts?.fallback ?? null
       if (name === 'plugins.bundle.activation') return body('activation', owner)
-      if (name === 'plugins.add.actions') return body('add', owner)
+      if (name === 'plugins.add.actions' || name === 'plugins.add.primary') return body('add', owner)
       if (name === 'plugins.tab') return body('tab', owner)
       if (name.startsWith('plugins.detail.')) return body('detail', owner)
       if (!('view' in owner) || (owner.view !== 'summary' && owner.view !== 'page')) {
@@ -244,7 +243,7 @@ describe('PluginManagerPage', () => {
     expect(screen.queryByRole('tablist')).toBeNull()
     setTabs([{ id: 'discover', label: 'Discover' }])
     expect(screen.getByRole('tab', { name: en.installedTab }).getAttribute('aria-selected')).toBe('true')
-    // The tabs stay in the pinned page head with the title; the tab panel scrolls in the page body.
+    // The tabs stay with the section title.
     expect(screen.getByRole('tablist').closest('header')?.closest('[data-plugin-bar]')).not.toBeNull()
     expect(document.querySelector('[data-plugin-group="bundles"]')).not.toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Discover' }))
@@ -284,20 +283,31 @@ describe('PluginManagerPage', () => {
     expect(screen.getByRole('tabpanel', { name: 'Discover' })).toBeTruthy()
   })
 
-  it('keeps the header controls in the scrolling page without remounting them', () => {
-    const { setTabs, props, hidePage } = renderTab({ packages: [pkg()] })
+  it('keeps settings controls mounted and reveals new views without scrolling on refresh', () => {
+    const { setTabs, set } = renderTab({ packages: [pkg()] })
     const bar = document.querySelector('[data-plugin-bar]')
     const body = document.querySelector('[data-plugin-body]')!
     const refresh = screen.getByRole('button', { name: en.refresh })
     expect(bar?.parentElement).toBe(body)
-    expect(props.createHeaderRef).toHaveBeenCalledTimes(1)
+    expect(body.querySelector('[data-window-drag]')).toBeNull()
+    const scroll = vi.fn()
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: scroll, configurable: true })
+    onTestFinished(() => {
+      if (descriptor === undefined) delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      else Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', descriptor)
+    })
     setTabs([{ id: 'discover', label: 'Discover' }])
     expect(screen.getByRole('tablist').closest('header')?.closest('[data-plugin-bar]')).toBe(bar)
-    act(() => { body.scrollTop = 160; fireEvent.scroll(body) })
     expect(screen.getByRole('button', { name: en.refresh })).toBe(refresh)
-    expect(props.createHeaderRef).toHaveBeenCalledTimes(1)
-    hidePage()
-    expect(document.querySelector('[data-plugin-bar]')).toBeNull()
+    expect(scroll).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'View dsh-better-sidebar' }))
+    const back = screen.getByRole('button', { name: en.backToList })
+    expect(scroll.mock.contexts[0]).toBe(back.closest('header'))
+    set({ packages: [pkg({ enabled: false })] })
+    expect(scroll).toHaveBeenCalledTimes(1)
+    fireEvent.click(back)
+    expect(scroll.mock.contexts[1]).toBe(document.querySelector('[data-plugin-bar]'))
   })
 
   it('keeps the Installed tab panel through loading and the More list out of the tabs, and returns a More plugin opened from Discover to Discover', () => {
@@ -408,6 +418,23 @@ describe('PluginManagerPage', () => {
     expect(actions.cancelInstall).toHaveBeenCalledOnce()
   })
 
+  it('uses the host installer for the plus button and keeps package installation in the arrow menu', () => {
+    const choose = vi.fn()
+    const { actions } = renderTab({}, {}, {
+      'plugins.add.primary:': (_view, owner) => <button onClick={() => {
+        (owner as PluginAddActionsProps).onDismiss()
+        choose()
+      }}>ZIP</button>,
+    })
+    expect(screen.queryByRole('button', { name: en.addPlugin })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'ZIP' }))
+    expect(choose).toHaveBeenCalledOnce()
+    expect(actions.openInstall).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en.chooseAddMethod }))
+    fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(en.installExisting) }))
+    expect(actions.openInstall).toHaveBeenCalledOnce()
+  })
+
   it('opens the add-plugin menu with ArrowDown and returns focus to its trigger on Escape', () => {
     const { actions } = renderTab({}, {}, {
       'plugins.add.actions:': (_view, owner) => <MenuItemButton
@@ -500,7 +527,7 @@ describe('PluginManagerPage', () => {
     expect(document.querySelector('[data-plugin-package="dsh-better-sidebar"]')).not.toBeNull()
   })
 
-  it('shows a bundle\'s detail document first among its sections, and its failures with a retry', () => {
+  it('leads with the detail document when the bundle has no configuration, and offers retry on failure', () => {
     const b = renderTab({ packages: [pkg()] })
     act(() => { b.navigation.actions.setView({ kind: 'package', name: 'dsh-better-sidebar' }) })
     expect(b.actions.loadDetail).toHaveBeenCalledWith('dsh-better-sidebar', '0.16.0', 'en', false)
@@ -970,7 +997,7 @@ describe('PluginManagerPage', () => {
     const image = () => document.querySelector<HTMLImageElement>('[data-plugin-package] img, [data-plugin-detail] img')!
     expect(image().getAttribute('src')).toBe(icon)
     expect(image().getAttribute('alt')).toBe('')
-    expect(image().width).toBe(36)
+    expect(image().width).toBe(28)
     fireEvent.error(image())
     expect(document.querySelector('[data-plugin-package] img')).toBeNull()
     expect(document.querySelector('[data-plugin-package] svg')).not.toBeNull()
@@ -991,7 +1018,7 @@ describe('PluginManagerPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Configure dsh-better-sidebar' }))
     const detailImage = document.querySelector<HTMLImageElement>('[data-plugin-row-detail] img')!
     expect(detailImage.getAttribute('src')).toBe(icon)
-    expect(detailImage.width).toBe(36)
+    expect(detailImage.width).toBe(28)
   })
 
   it('shows metadata diagnostics without blocking management or displaying legacy descriptions', () => {
@@ -999,12 +1026,14 @@ describe('PluginManagerPage', () => {
     const { actions, set, setLanguage } = renderTab({
       packages: [pkg({ enabled: false, description: 'Legacy description.', meta: { error } })],
     })
-    expect(screen.getByText(en.metadataError.replace('{error}', error))).toBeTruthy()
+    fireEvent.click(screen.getByText(en.metadataError.replace('{error}', error)))
+    expect(document.querySelector('[data-plugin-detail]')).toBeNull()
     expect(screen.queryByText('Legacy description.')).toBeNull()
     const enable = screen.getByRole('switch', { name: en.enableToggle.replace('{name}', 'dsh-better-sidebar') })
     expect(enable).toHaveProperty('disabled', false)
     fireEvent.click(enable)
     expect(actions.setEnabled).toHaveBeenCalledExactlyOnceWith('dsh-better-sidebar', true)
+    expect(document.querySelector('[data-plugin-detail]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.openDetail.replace('{name}', 'dsh-better-sidebar') }))
     expect(screen.getByText(en.metadataError.replace('{error}', error))).toBeTruthy()
     const uninstall = screen.getByRole('button', { name: en.uninstallLabel.replace('{name}', 'dsh-better-sidebar') })
@@ -1212,7 +1241,7 @@ describe('PluginManagerPage', () => {
           pkg({ name: '@acme/new-official', official: true }),
           pkg(),
         ] },
-        { items: [{ id: 'bash', label: 'Shell' }] },
+        { items: [{ id: 'bash', label: 'Shell' }, { id: 'native-example', label: 'Native example' }] },
         bodies,
       )
       const basic = document.querySelector('[data-plugin-group="basic"]') as HTMLElement
@@ -1220,7 +1249,8 @@ describe('PluginManagerPage', () => {
       expect(document.querySelector('[data-plugin-group="more"]')).toBeNull()
       expect([...document.querySelectorAll('[data-plugin-group]')].map(group => group.getAttribute('data-plugin-group')))
         .toEqual(['basic', 'extensions', 'bundles'])
-      expect(within(basic).getAllByRole('listitem').map(card => card.getAttribute('data-plugin-item'))).toEqual(['bash'])
+      expect(within(basic).getByRole('heading', { name: /^Plugin settings$/ })).toBeTruthy()
+      expect(within(basic).getAllByRole('listitem').map(card => card.getAttribute('data-plugin-item'))).toEqual(['bash', 'native-example'])
       expect(within(extensions).getByRole('heading', { name: en.extensionsTitle })).toBeTruthy()
       expect(within(extensions).getByRole('button', { name: en.moreAction }).textContent).toBe(en.moreAction)
       expect(within(extensions).getAllByRole('listitem').map(card => card.getAttribute('data-plugin-package')))
@@ -1436,10 +1466,14 @@ describe('PluginManagerPage', () => {
     })
 
     it('renders a bundle\'s own configuration on its page, and no configure control on a row without one', () => {
-      renderTab({ packages: [pkg({ rows: [row()] })] }, { bundles: new Set(['dsh-better-sidebar']) }, bodies)
+      const { setDetails } = renderTab({ packages: [pkg({ rows: [row()] })] }, { bundles: new Set(['dsh-better-sidebar']) }, bodies)
       fireEvent.click(screen.getByRole('button', { name: en.openDetail.replace('{name}', 'dsh-better-sidebar') }))
       const detail = document.querySelector('[data-plugin-detail]') as HTMLElement
-      expect(within(detail).getByRole('form', { name: 'sidebar form' })).toBeTruthy()
+      const form = within(detail).getByRole('form', { name: 'sidebar form' })
+      const key = bundleDetailKey('dsh-better-sidebar', '0.16.0', 'en')
+      setDetails({ [key]: { status: 'ready', detail: { status: 'found', origin: 'locale', path: 'DETAIL.md', markdown: '# Guide' } } })
+      const guide = within(detail).getByRole('heading', { name: 'Guide' })
+      expect(form.compareDocumentPosition(guide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(within(detail).queryByRole('button', { name: en.configureRow.replace('{name}', 'dsh-better-sidebar') })).toBeNull()
     })
 
@@ -2399,8 +2433,8 @@ describe('PluginManagerPage', () => {
   it('scrolls to and marks the package an install enabled, then lets the mark go', () => {
     vi.useFakeTimers()
     const scrollIntoView = vi.fn()
-    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
-    Object.defineProperty(Element.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true })
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLLIElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLLIElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true })
     try {
       const { actions, set } = renderTab({ packages: [pkg(), pkg({ name: '@deepseek-ai/dsh-experimental-session-titles-bundle', official: true })] })
       // A package the list does not show has nothing to scroll to; the mark still times out.
@@ -2417,8 +2451,8 @@ describe('PluginManagerPage', () => {
       set({ highlight: null })
       expect(document.querySelector('[data-plugin-package="dsh-better-sidebar"]')?.hasAttribute('data-plugin-highlight')).toBe(false)
     } finally {
-      if (descriptor === undefined) delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-      else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      if (descriptor === undefined) delete (HTMLLIElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      else Object.defineProperty(HTMLLIElement.prototype, 'scrollIntoView', descriptor)
       vi.useRealTimers()
     }
   })
@@ -2427,8 +2461,8 @@ describe('PluginManagerPage', () => {
     vi.useFakeTimers()
     const name = '@deepseek-ai/dsh-experimental-session-titles-bundle'
     const scrollIntoView = vi.fn()
-    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
-    Object.defineProperty(Element.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true })
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLLIElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLLIElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true })
     try {
       const { actions, set } = renderTab({ packages: [
         pkg({ name, official: true, enabled: false }),
@@ -2455,8 +2489,8 @@ describe('PluginManagerPage', () => {
       act(() => { vi.advanceTimersByTime(1) })
       expect(actions.clearHighlight).toHaveBeenCalledTimes(1)
     } finally {
-      if (descriptor === undefined) delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
-      else Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      if (descriptor === undefined) delete (HTMLLIElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      else Object.defineProperty(HTMLLIElement.prototype, 'scrollIntoView', descriptor)
       vi.useRealTimers()
     }
   })

@@ -33,7 +33,16 @@ it('distinguishes missing files from absent fields without creating a file durin
   } })
 })
 
+it('loads both preferences from existing UTF-8 BOM settings without rewriting the file', async () => {
+  const raw = '\uFEFF{"updates":{"channel":"stable","allowTestAuthPopupWindow":true}}\r\n'
+  const { root, file } = await fixture(raw)
+  expect((await readDesktopSettings(root)).updates.allowTestAuthPopupWindow).toBe(true)
+  expect(await new DesktopUpdateSettings(root, 'nightly').load()).toEqual({ kind: 'ready', channel: 'stable' })
+  expect(await readFile(file.path, 'utf8')).toBe(raw)
+})
+
 it.each([
+  ['\uFEFF{broken', 'json'], ['\uFEFF\uFEFF{}', 'json'],
   ['{secret-value', 'json'], ['null', 'structure'], ['[]', 'structure'],
   ['{"updates":null}', 'structure'], ['{"updates":[]}', 'structure'], ['{"updates":true}', 'structure'],
 ])('classifies malformed documents and refuses to replace them: %s', async (raw, reason) => {

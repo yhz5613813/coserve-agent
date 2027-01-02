@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalRow } from '../shared/constraint-rows.js';
+import { canonicalRow, referenceConstraint } from '../shared/constraint-rows.js';
 import { parameterLinks } from '../shared/parameter-links.js';
 import { dimension, linkDimension } from '../src/scene/measurements.js';
+
+test('separate human review of design intent from measurable values without parsing drawing coordinates as dimensions', () => {
+  for (const row of ['左右齐平', '外壳 · 用户要求椭圆形', '两侧有连接件', '参考图6做框架', '蒙皮 · 数量 1 层',
+      '图2 · 轮廓【附图2 左上起 X33% Y50%】', '【参考】厚度 5 mm', 'Front view · uses a flange']) assert.equal(referenceConstraint(row), true, row);
+  for (const row of ['高度 15 mm', 'Ø8 通孔', '8 个安装孔', 'Mounting holes · count 8', '保持法兰外径和板厚不变', '角度 15°']) assert.equal(referenceConstraint(row), false, row);
+});
 
 test('Chinese rows, markers and units are read unchanged', () => {
   const rows = ['中心通孔 · 直径 76 mm ±0.1 mm', '法兰盘体 · 外径 165 mm', '安装孔 · 数量 8 个', '立板自底板底面 · 高度 80 mm',

@@ -39,6 +39,7 @@ import type {
 } from '@earendil-works/pi-ai'
 import {
   attributionHeaders,
+  conversationOutputDefault,
   contentHasImage,
   hasCadImages,
   errorChain,
@@ -61,6 +62,7 @@ import type {
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
+import { CapacityCache } from './capacity.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
@@ -83,10 +85,14 @@ interface PiAiSnapshot {
   profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /** Providers for exactly those profiles; never mutated once published. */
   models: Models
+  /** Lookup results are never shared across profile changes. */
+  capacities: CapacityCache
 }
 
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
 export interface PiAiAdapterOptions {
+  /** Disposing the plugin cancels shared model listing requests. */
+  lifetime?: AbortSignal
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /**
@@ -304,7 +310,7 @@ export class PiAiAdapter extends LlmAdapter {
     for (const profile of profiles.values()) {
       if (profile.piProvider !== undefined) models.setProvider(profile.piProvider)
     }
-    this.snapshot = { profiles, models }
+    this.snapshot = { profiles, models, capacities: new CapacityCache() }
     return this.snapshot
   }
 
@@ -360,42 +366,44 @@ export class PiAiAdapter extends LlmAdapter {
     })
   }
 
-  override resolveModel(
-    provider: string,
-    model: string,
-    _signal?: AbortSignal,
-  ): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve().then(() => {
-      const snapshot = this.current()
-      return this.modelInfo(snapshot, provider, model)
-    })
+  private sizedModel(snapshot: PiAiSnapshot, provider: string, model: string, signal?: AbortSignal) {
+    const profile = this.profileOf(snapshot, provider)
+    return snapshot.capacities.resolve(profile, this.modelOf(snapshot, provider, model),
+      () => this.config.resolveApiKey(provider, profile), signal, this.config.lifetime)
   }
 
-  private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    const snapshot = this.current()
+    return this.modelInfo(snapshot, provider, await this.sizedModel(snapshot, provider, model, signal))
+  }
+
+  /** The SDK sends model.maxTokens when omitted. Price that same default in preflight. */
+  private outputDefault(profile: ResolvedPiAiProviderProfile, model: Model<Api>): number {
+    return conversationOutputDefault(model.contextWindow, profile.configuredMaxTokens.get(model.id) ?? model.maxTokens)
+  }
+
+  private modelInfo(snapshot: PiAiSnapshot, provider: string, resolvedModel: Model<Api>): LlmResolvedModelInfo {
     const profile = this.profileOf(snapshot, provider)
-    const resolvedModel = this.modelOf(snapshot, provider, model)
     const defaultLevel = describableReasoningLevel(resolvedModel, profile.reasoning)
-    // Only a cap the deployment configured is a request default; the
-    // catalog's `maxTokens` sizes the model and stops there.
-    const configuredMaxTokens = profile.configuredMaxTokens.get(model)
     return {
       provider,
-      id: model,
+      id: resolvedModel.id,
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
       context: { contextWindow: resolvedModel.contextWindow },
-      ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
+      defaultMaxTokens: this.outputDefault(profile, resolvedModel),
       ...reasoningInfo(resolvedModel, defaultLevel),
       ...conversationUpdates(resolvedModel),
     }
   }
 
-  override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
     const snapshot = this.current()
-    return Promise.resolve({
-      model: this.modelInfo(snapshot, provider, model),
-      stream: options => this.streamWithSnapshot(options, snapshot),
-    })
+    const sized = await this.sizedModel(snapshot, provider, model, signal)
+    return {
+      model: this.modelInfo(snapshot, provider, sized),
+      stream: options => this.streamWithSnapshot(options, snapshot, sized),
+    }
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -405,6 +413,7 @@ export class PiAiAdapter extends LlmAdapter {
   private async * streamWithSnapshot(
     options: GenerateOptions,
     snapshot: PiAiSnapshot,
+    prepared?: Model<Api>,
   ): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
@@ -415,7 +424,7 @@ export class PiAiAdapter extends LlmAdapter {
     // mid-request builds a separate snapshot, so this request finishes under
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
-    const model = this.modelOf(snapshot, options.provider, options.model)
+    const model = prepared ?? await this.sizedModel(snapshot, options.provider, options.model, options.signal)
     const customTransport = model.api === 'openai-completions' || model.api === 'openai-responses' || model.api === 'anthropic-messages'
     if (customTransport) checkModelEndpoint(model.baseUrl)
     const vision = customTransport && hasCadImages(options) ? new URL(model.baseUrl).origin : undefined
@@ -474,23 +483,41 @@ export class PiAiAdapter extends LlmAdapter {
             throw new LlmError('CAD vision endpoint changed.', 'UNSUPPORTED_CONTENT')
           const response = await modelFetch(input, init)
           fetchFailure = undefined
-          return response
+          watchdog.pulse()
+          if (!response.ok || !response.body) return response
+          // The SDK parses streaming responses even when a gateway omits or
+          // mislabels Content-Type. Heartbeats and split frames count as activity
+          // before the SDK emits an assistant chunk.
+          const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            transform(bytes, controller) {
+              if (bytes.byteLength) watchdog.pulse()
+              controller.enqueue(bytes)
+            },
+          }))
+          return new Response(body, response)
         } catch (error) {
           fetchFailure = error
           throw error
         }
       }
-      const events = snapshot.models.streamSimple(model, context, {
+      const maxTokens = options.maxTokens ?? this.outputDefault(profile, model)
+      // The Messages SDK adds reasoning to its response allowance up to the
+      // model ceiling. Keep it inside the reservation used by the preflight.
+      const wireModel = model.api === 'anthropic-messages' && maxTokens < model.maxTokens
+        ? { ...model, maxTokens } : model
+      const events = snapshot.models.streamSimple(wireModel, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...customTransport ? { fetch: requestFetch } : {},
         ...vision ? { transport: 'sse' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
-        ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
+        maxTokens,
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id)[Symbol.asyncIterator]()
+      const iterator = toStreamChunks(
+        events, model.contextWindow, options.signal, model.id, options.preserveEmptyStop, tools.length > 0,
+      )[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

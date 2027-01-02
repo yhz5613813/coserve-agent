@@ -71,8 +71,9 @@ describe('castudio-context through the production headless profile', () => {
       .join('\n')
     expect(contextText).toMatch(/^CAStudio CAD service \(turn \d+\):\n/)
     expect(contextText).toContain('"Fixture Bracket" — id fixture-project')
-    expect(contextText).toContain('/api/projects/<id>')
-    expect(contextText).toContain("do not call the service's /prompt endpoint")
+    expect(contextText).toContain('This conversation is not in a CAD project, so CAD work here is read only')
+    expect(contextText).toContain('do not build, publish, edit parameters, run simulations, or write project files, and do not call the service API')
+    expect(contextText).not.toContain('/api/projects/<id>')
     // Each project carries its absolute castudio skill path plus the parametric
     // environment status line.
     expect(contextText).toContain(

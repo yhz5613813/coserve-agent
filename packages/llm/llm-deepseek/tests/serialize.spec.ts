@@ -333,6 +333,24 @@ describe('Messages request conversion', () => {
     expect(request.output_config).toEqual(effort === 'off' ? undefined : { effort })
   })
 
+  it.each([
+    [32_768, undefined, 16_384],
+    [131_072, 128_000, 65_536],
+    [200_000, undefined, 100_000],
+    [204_800, 128_000, 102_400],
+    [200_000, 16_384, 16_384],
+    [204_800, 32_768, 32_768],
+    [32_768, 4_096, 4_096],
+  ])('shares the default output reservation for a %i window and %s cap', (contextWindow, cap, expected) => {
+    const short = resolveAdapterOptions({ models: [{
+      id: MODEL, contextWindow, ...cap === undefined ? {} : { maxTokens: cap },
+    }] })
+    expect(modelInfo(short, 'deepseek-official', MODEL).defaultMaxTokens).toBe(expected)
+    expect(serialize(options(), short, [user()], new Map(), () => undefined).max_tokens).toBe(expected)
+    const explicit = cap === undefined ? 20_000 : 813
+    expect(serialize(options({ maxTokens: explicit }), short, [user()], new Map(), () => undefined).max_tokens).toBe(explicit)
+  })
+
   it('disables thinking for the off effort, passes temperature with thinking and refuses unsupported effort', () => {
     expect(body([user()], { reasoningEffort: ReasoningEffortId('off'), temperature: 0 }))
       .toMatchObject({ thinking: { type: 'disabled' }, temperature: 0 })

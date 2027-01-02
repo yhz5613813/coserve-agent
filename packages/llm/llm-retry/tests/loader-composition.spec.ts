@@ -9,7 +9,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import LlmRuntime, { createUserMessage, LlmAdapter, LlmError, resolveRetryPolicy  } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, LlmAdapter, LlmError, resolveRetryPolicy, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -86,22 +86,75 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
   return context
 }
 
+const shippingLoop = [
+  "- name: '@deepseek-ai/dsh-llm'",
+  "- name: '@deepseek-ai/dsh-session'",
+  "- name: '@deepseek-ai/dsh-session-projection'",
+  "- name: '@deepseek-ai/dsh-system-prompt'",
+  "- name: '@deepseek-ai/dsh-tools'",
+  "- name: '@deepseek-ai/dsh-tool-executor-native'",
+  "- name: '@deepseek-ai/dsh-agent'",
+  "- name: '@deepseek-ai/dsh-llm-retry'",
+  "- name: '@deepseek-ai/dsh-agent-loop'",
+]
+
 describe('real Loader composition', () => {
+  it.each(['switch', 'exhausted', 'veto', 'disabled', 'partial-only'] as const)('handles a cutoff in the open turn with policy %s', async mode => {
+    const loaded = await loadYaml(mode === 'disabled'
+      ? shippingLoop.flatMap(line => line.includes('dsh-llm-retry') ? [line, '  config:', '    maxOutputContinuations: 0'] : line)
+      : shippingLoop)
+    const requests: GenerateOptions[] = []
+    class Limited extends LlmAdapter {
+      async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        requests.push(options)
+        if (mode === 'partial-only' && requests.length === 1) {
+          yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+          yield { type: 'tool-call-delta', index: 0, id: ToolCallId('empty'), name: 'write', argumentsDelta: '{"incomplete":' }
+          yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          return
+        }
+        const text = 'segment-' + requests.length
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        if ((mode === 'switch' && requests.length === 4) || mode === 'partial-only') {
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield { type: 'block-start', index: 1, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 1, id: ToolCallId('partial'), name: 'write', argumentsDelta: '{"incomplete":' }
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+      }
+    }
+    loaded.llm.registerAdapter(['first', 'next'], new Limited())
+    const agent = await loaded.agentLoop.create(SessionId('limit-' + mode), { provider: 'first', model: 'large' })
+    loaded.on('agent/output-limit', () => {
+      if (mode === 'veto') return 'stop' as const
+      if (mode === 'switch') agent.model.select({ provider: 'next', model: 'small' })
+    }, { prepend: true })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'answer' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    const events = agent.session.snapshotEvents()
+    expect(events.findLast(e => e.type === 'turn/end')?.data.reason).not.toMatchObject({ kind: 'error' })
+    expect(requests).toHaveLength(({ switch: 4, exhausted: 6, veto: 1, disabled: 1, 'partial-only': 2 })[mode])
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind))
+      .toEqual([mode === 'switch' || mode === 'partial-only' ? 'completed' : 'max-tokens'])
+    expect(events.filter(e => e.type === 'user/message' && e.data.source.kind === 'llm-retry')).toHaveLength(requests.length - 1)
+    expect(events.some(e => e.type === 'tool/call' || e.type === 'llm/retry')).toBe(false)
+    expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('incomplete')
+    if (mode === 'switch') {
+      expect(requests[0]).toMatchObject({ provider: 'first', model: 'large' })
+      expect(requests.at(-1)).toMatchObject({ provider: 'next', model: 'small' })
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain('segment-3')
+    }
+  })
+
+
   // Real-Loader composition resolves workspace packages through tsx at test
   // time; first resolution after the host/client program split is slow enough
   // to trip the default 5s budget on cold caches.
   it('loads provider-supplied policy and records recovery through the shipping loop', { timeout: 60_000 }, async () => {
-    const loaded = await loadYaml([
-      "- name: '@deepseek-ai/dsh-llm'",
-      "- name: '@deepseek-ai/dsh-session'",
-      "- name: '@deepseek-ai/dsh-session-projection'",
-      "- name: '@deepseek-ai/dsh-system-prompt'",
-      "- name: '@deepseek-ai/dsh-tools'",
-      "- name: '@deepseek-ai/dsh-tool-executor-native'",
-      "- name: '@deepseek-ai/dsh-agent'",
-      "- name: '@deepseek-ai/dsh-llm-retry'",
-      "- name: '@deepseek-ai/dsh-agent-loop'",
-    ])
+    const loaded = await loadYaml(shippingLoop)
 
     const unloaded = [...loaded.loader.entries()]
       .filter(entry => entry.fiber === undefined && !entry.disabled)

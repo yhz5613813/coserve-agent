@@ -39,14 +39,26 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
   };
   app.get('/api/structural/runtime',async(_req,res)=>{const c=await config();res.json({configured:!!c,analyses:['solid_static'],version:'0.2.0'});});
   // Faces of a solid STEP for support and load selection; results are cached per file hash under the work root.
-  const inspectGeometry=async(runtime:any,src:string,hash:string)=>{
-    const folder=path.join(workRoot(runtime),'inspect',hash);
+  const inspectGeometry=async(runtime:any,src:string,hash:string,bytes?:Buffer)=>{
+    // The old cache could describe a file replaced between hashing and inspection.
+    const cache=path.join(workRoot(runtime),'inspect-v2'),folder=path.join(cache,hash);
     let geometry=await jsonRead<any>(path.join(folder,'geometry.json'),null);
     if(!geometry){
-      let log='';
-      const result=await runProcess(runtime.python,['-u','-m','structural_sim','inspect',src,'--output',folder],{cwd:runtime.packageRoot,timeout:10*60*1000,output:t=>{log=(log+t).slice(-8000);}});
-      geometry=await jsonRead<any>(path.join(folder,'geometry.json'),null);
-      if(result.code!==0||!geometry)throw new HttpError(422,tr('模型检查失败：', 'Model check failed: ')+(log.trim().split('\n').pop()||tr('未知错误', 'Unknown error')));
+      await fs.mkdir(cache,{recursive:true});
+      const temp=await fs.mkdtemp(path.join(cache,'pending-')),output=path.join(temp,'result');
+      try{
+        const snapshot=bytes?path.join(temp,'source.step'):src;
+        if(bytes)await fs.writeFile(snapshot,bytes);
+        let log='';
+        const result=await runProcess(runtime.python,['-u','-m','structural_sim','inspect',snapshot,'--output',output],{cwd:runtime.packageRoot,timeout:10*60*1000,output:t=>{log=(log+t).slice(-8000);}});
+        geometry=await jsonRead<any>(path.join(output,'geometry.json'),null);
+        if(result.code!==0||!geometry)throw new HttpError(422,tr('模型检查失败：', 'Model check failed: ')+(log.trim().split('\n').pop()||tr('未知错误', 'Unknown error')));
+        // A concurrent inspector may already have published both geometry and display.
+        try{await fs.rename(output,folder);}catch(error){
+          geometry=await jsonRead<any>(path.join(folder,'geometry.json'),null);
+          if(!geometry)throw error;
+        }
+      }finally{await fs.rm(temp,{recursive:true,force:true});}
     }
     return {geometry,folder};
   };
@@ -55,15 +67,31 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
     const runtime=await config();if(!runtime)throw new HttpError(422,tr('尚未配置结构求解环境', 'The structural solver environment is not configured'));
     const src=await safePath(store.workspace(id),String(req.body.source||''));
     if(!/\.(step|stp)$/i.test(src))throw new HttpError(400,tr('请选择 STEP 文件', 'Choose a STEP file'));
-    const hash=createHash('sha256').update(await fs.readFile(src)).digest('hex');
-    const {geometry,folder}=await inspectGeometry(runtime,src,hash);
+    const bytes=await fs.readFile(src),hash=createHash('sha256').update(bytes).digest('hex');
+    const {geometry,folder}=await inspectGeometry(runtime,src,hash,bytes);
     const display=await jsonRead<any>(path.join(folder,'display.json'),null);
     res.json({sourceHash:hash,bounds_m:geometry.bounds_m,components:geometry.components.map((c:any)=>({id:c.id,name:c.name})),
       named_selections:geometry.named_selections,surfaces:geometry.surfaces.map((s:any)=>({id:s.id,name:s.name,area_m2:s.area_m2})),display});
   });
+  // The panel polls every two seconds. Only hash its selected STEP when the file changes.
+  let lastSource:{key:string;hash:string}|undefined;
+  const currentHash=async(id:string,source:string)=>{
+    const file=await safePath(store.workspace(id),source);
+    const stat=await fs.stat(file,{bigint:true});
+    const key=[file,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('|');
+    if(lastSource?.key===key)return lastSource.hash;
+    const hash=createHash('sha256').update(await fs.readFile(file)).digest('hex');
+    lastSource={key,hash};
+    return hash;
+  };
   app.get('/api/projects/:id/structural',async(req,res)=>{
     await store.project(req.params.id);const names=await fs.readdir(root(req.params.id)).catch(()=>[]);
     const rows=await Promise.all(names.filter(n=>/^[a-f0-9-]{36}$/.test(n)).map(n=>read(req.params.id,n)));
+    const source=req.query.source;
+    if(typeof source==='string'&&rows.some(r=>r.source===source)){
+      const hash=await currentHash(req.params.id,source).catch(()=>null);
+      for(const row of rows)if(row.source===source)Object.assign(row,{stale:!hash||hash!==row.sourceHash});
+    }
     res.json(rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)));
   });
   app.get('/api/projects/:id/structural/:run',async(req,res)=>res.json(await read(req.params.id,req.params.run)));
@@ -87,6 +115,8 @@ export function structuralRoutes(app:Express,store:Store,changed:(id:string)=>vo
       const bytes=await fs.readFile(src);
       r.output=path.join(workRoot(runtime),rid);
       r.sourceHash=createHash('sha256').update(bytes).digest('hex');
+      if(req.body.expectedHash!==undefined&&req.body.expectedHash!==r.sourceHash)
+        throw new HttpError(412,tr('STEP 已更新，请重新选择约束和载荷面后再计算。','The STEP file changed. Select the support and load faces again.'));
       await fs.mkdir(folder,{recursive:true});
       const snapshot=path.join(folder,'source.step');await fs.writeFile(snapshot,bytes);
       const loadCase={...req.body.case};

@@ -34,8 +34,8 @@ export function createBrowserBridge(base: URL): StudioBridge {
       streams.get(subscriptionId)?.close()
       // EventSource resends Last-Event-ID on its own reconnects, so no event is replayed twice.
       const source = new EventSource(url(`/api/projects/${encodeURIComponent(projectId)}/events`))
-      source.onmessage = (message) => { emit({ subscriptionId, event: JSON.parse(message.data) as StudioEvent }) }
-      source.onerror = () => { if (source.readyState === EventSource.CLOSED) emit({ subscriptionId, error: 'CAStudio event stream closed' }) }
+      source.onmessage = (message) => { if (streams.get(subscriptionId) === source) emit({ subscriptionId, event: JSON.parse(message.data) as StudioEvent }) }
+      source.onerror = () => { if (streams.get(subscriptionId) === source && source.readyState === EventSource.CLOSED) emit({ subscriptionId, error: 'CAStudio event stream closed' }) }
       streams.set(subscriptionId, source)
     },
     async unsubscribe(subscriptionId) {

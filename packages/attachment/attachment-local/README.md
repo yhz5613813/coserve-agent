@@ -67,6 +67,8 @@ An image can be refused when you attach it: unsupported format, over the byte, p
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
+`cropImage` verifies the stored image digest and metadata before extracting a single region. It rejects animated objects and never reads from the generic file store. The crop shares the compression queue and passes through image admission and normalization without enlargement.
+
 <details>
 <summary>Implementation internals — click to expand</summary>
 

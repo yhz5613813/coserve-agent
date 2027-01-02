@@ -1,15 +1,16 @@
+import type { ParameterEdits } from '../parameter-review';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Artifact, BuildRun, RuntimeProbe } from '../../shared/types';
 import { api } from '../api';
 import { ParameterEditor } from './ParameterEditor';
 import { tr } from '../../shared/i18n';
 const label = (state: BuildRun['state']) => ({ preparing: tr('准备构建', 'Preparing build'), running: tr('正在执行', 'Running'), succeeded: tr('脚本执行完成', 'Script finished'), failed: tr('构建失败', 'Build failed'), cancelled: tr('已取消', 'Cancelled'), interrupted: tr('服务中断', 'Service interrupted') })[state];
-export function BuildPanel({ projectId, files, initialSource, sourceDirty, busy, published, filesChanged, editState, confirmDiscard }: { projectId: string; files: Artifact[]; initialSource: string; sourceDirty: boolean; busy: boolean; published: (path: string) => void; filesChanged: () => Promise<void>; editState: (state: { dirty: boolean; working: boolean }) => void; confirmDiscard: (dirty: boolean, text: string, proceed: () => void) => void }) {
+export function BuildPanel({ projectId, files, initialSource, sourceDirty, busy, published, filesChanged, editState, confirmDiscard }: { projectId: string; files: Artifact[]; initialSource: string; sourceDirty: boolean; busy: boolean; published: (path: string) => void; filesChanged: () => Promise<void>; editState: (state: ParameterEdits) => void; confirmDiscard: (dirty: boolean, text: string, proceed: () => void) => void }) {
   const [executable, setExecutable] = useState(''), [probe, setProbe] = useState<RuntimeProbe | null>(null), [checking, setChecking] = useState(false);
   const [runs, setRuns] = useState<BuildRun[]>([]), [source, setSource] = useState(initialSource), [selected, setSelected] = useState(''), [error, setError] = useState(''), [working, setWorking] = useState(false);
   const scripts = files.filter(f => /\.py$/i.test(f.name)), run = runs.find(r => r.id === selected) || runs[0], active = runs.some(r => r.state === 'preparing' || r.state === 'running');
   const edits = useRef({ dirty: false, working: false });
-  const trackEdits = useCallback((state: { dirty: boolean; working: boolean }) => { edits.current = state; editState(state); }, [editState]);
+  const trackEdits = useCallback((state: ParameterEdits) => { edits.current = state; editState(state); }, [editState]);
   const changeSource = (proceed: () => void) => { if (!edits.current.working) confirmDiscard(edits.current.dirty, tr('参数有未保存修改，切换源码会丢弃这些修改。', 'Parameters have unsaved changes. Switching the source discards them.'), proceed); };
   useEffect(() => { let live = true; void api.runtime().then(c => { if (live) setExecutable(c.executable); }).catch(e => { if (live) setError(e.message); }); return () => { live = false; }; }, []);
   useEffect(() => { if (!source) setSource(scripts[0]?.path || ''); }, [files]);

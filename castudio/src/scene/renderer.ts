@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { visibleRegion, type FaceRef } from './region-pick';
+import { FaceRegion, selectionScope, visibleRegion, type FaceRef } from './region-pick';
+import { bodySurface, connectedFaces } from './body-pick';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { atIso, viewDirection, type StandardView } from './orientation';
 import { StudioGrid, studioEnvironment } from './studio-look';
 import { faceForTriangle, type CadFaceSelection, type StepEvidence } from './step';
 import { explodeMeshes } from './explode';
@@ -13,13 +15,19 @@ import type { ReviewAnchor } from '../../shared/types';
 import { resolveReview, type PreviewIdentity } from './review-selection';
 import { metricInput } from './metric-input';
 import { measureInWorker } from './measure';
-import type { ViewportState } from '../../shared/viewport';
+import type { BodySelection, ViewportState } from '../../shared/viewport';
 import { tr } from '../../shared/i18n';
 
 /** View direction, distance relative to a fitted view and target relative to the model centre in model radii. */
-export type Stance = { direction: [number, number, number]; zoom: number; pan: [number, number, number] };
+type Point3 = [number, number, number];
+export type Stance = {
+  direction: Point3; zoom: number; pan: Point3;
+  /** Exact workspace bookmark. Relative poses used for comparing other models omit this. */
+  frame?: { eye: Point3; target: Point3; half: number; width: number; height: number; scale: number; offset: { x: number; y: number } };
+};
 /** Camera distance per model radius that fits the model into the 34° view. */
 const fitDistance = 1.04 / Math.sin(THREE.MathUtils.degToRad(17));
+const halfFovTangent = Math.tan(THREE.MathUtils.degToRad(17));
 /** A changed version grows or shrinks out of the previous one slowly enough to follow the changed region. */
 const morphMs = 2400;
 /** Violation tint fades in and out instead of switching. */
@@ -27,23 +35,26 @@ const tintMs = 420;
 /** Fit all eight projected corners with a margin for controls. Returns half-height in orthographic mode. */
 export function fitBox(size: THREE.Vector3, direction: THREE.Vector3, width: number, height: number, ortho: boolean) {
   const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), direction).normalize();
+  if (!right.lengthSq()) right.set(1, 0, 0);
   const up = direction.clone().cross(right);
   let distance = 0;
   for (const x of [-.5, .5]) for (const y of [-.5, .5]) for (const z of [-.5, .5]) {
     const corner = new THREE.Vector3(x, y, z).multiply(size);
     const half = Math.max(Math.abs(corner.dot(right)) / width, Math.abs(corner.dot(up)) / height) / .8;
-    distance = Math.max(distance, ortho ? half : corner.dot(direction) + half / Math.tan(THREE.MathUtils.degToRad(17)));
+    distance = Math.max(distance, ortho ? half : corner.dot(direction) + half / halfFovTangent);
   }
   return distance;
 }
 
-export type MeshInfo = { id: string; name: string; triangles: number; visible: boolean; group?: string; componentId?: string; stepHash?: string; faceCount?: number; units?: 'mm' };
-export type Selection = { regionContext?: ReturnType<typeof import('./feature-regions').localFeatures>; feature?: { name: string; faces: { mesh: number; face: number }[] }; meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
-export type ViewOptions = { edges: boolean; grid: boolean; ortho: boolean; section: number; sectionAxis?: 'x' | 'y' | 'z'; explode: number; mode: 'component' | 'face' | 'region' };
+export type MeshInfo = { id: string; name: string; triangles: number; visible: boolean; group?: string; componentId?: string; stepHash?: string; faceCount?: number; units?: 'mm'; boundsMm?: number[] };
+export type Selection = { scope?: ReturnType<typeof selectionScope>; body?: BodySelection; regionContext?: ReturnType<typeof import('./feature-regions').localFeatures>; feature?: { name: string; faces: FaceRef[] }; meshId: string; name: string; triangle?: number; point?: number[]; bounds: number[]; triangles: number; cadFace?: CadFaceSelection; faceCount?: number; units?: 'mm'; sourceHash?: string; packageMesh?: PackageMesh; review?: Omit<ReviewAnchor, 'file'> };
+export type ViewOptions = ViewportState['options'];
 /** A CAD face marked on the model: `swept` also shows the volume it passed through since the previous version. */
 export type Mark = { mesh: number; face: number; color: string; opacity?: number; swept?: boolean };
 export class CadRenderer {
   onProjectPins?: () => void;
+  /** Read the camera used for this frame, including moves followed from a comparison viewport. */
+  onOrientation?: () => void;
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
@@ -70,7 +81,7 @@ export class CadRenderer {
   /** Called when the user or a fit moves the camera, so a compared model can show the same view. */
   onMove?: () => void;
   /** Running shape change from the previous version; `rows` hold each position array with its start and end. */
-  private morph?: { began: number; zoom: number; time: number; rows: { attribute: THREE.BufferAttribute; from: Float32Array; to: Float32Array }[] };
+  private morph?: { began: number; rows: { attribute: THREE.BufferAttribute; from: Float32Array; to: Float32Array }[] };
   private growth?: { last?: number; elapsed: number; base: THREE.Vector3 };
   /** Running change between two construction steps; `still` once the user has taken the camera. */
   private blend?: {
@@ -113,11 +124,21 @@ export class CadRenderer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.12;
     this.renderer.localClippingEnabled = true; this.renderer.shadowMap.enabled = true;
+    this.renderer.domElement.tabIndex = 0;
+    this.renderer.domElement.addEventListener('keydown', this.resetKey);
     this.renderer.domElement.setAttribute('aria-label', tr('三维模型视口', '3D model viewport')); host.append(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.01, 100000); this.camera.up.set(0, 0, 1);
     this.camera.position.set(140, -180, 140);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement); this.controls.enableDamping = true;
-    this.controls.addEventListener('change', () => { this.needsRender = true; if (!this.following) this.onMove?.(); });
+    this.controls.addEventListener('change', () => {
+      this.needsRender = true;
+      if (this.following) return;
+      // An explicit isometric view temporarily uses parallel projection until the user orbits away.
+      if (!this.options.ortho && this.camera instanceof THREE.OrthographicCamera && !atIso(this.camera.quaternion)) {
+        this.setProjection(false);
+      }
+      this.onMove?.();
+    });
     this.controls.addEventListener('start', () => { cancelAnimationFrame(this.focusFrame); if (this.blend) this.blend.still = true; });
     this.scene.environment = studioEnvironment(this.renderer);
     this.key.castShadow = true;
@@ -153,6 +174,7 @@ export class CadRenderer {
       if (this.showing) this.stepMarks((performance.now() - this.showing.began) / 280);
       if (this.needsRender) {
         this.renderer.render(this.scene, this.camera); this.needsRender = false;
+        this.onOrientation?.();
         this.onProjectPins?.();
       }
       this.frameId = requestAnimationFrame(loop);
@@ -166,9 +188,6 @@ export class CadRenderer {
       else for (let i = 0; i < array.length; i++) array[i] = from[i] + (to[i] - from[i]) * t;
       attribute.needsUpdate = true;
     }
-    // The camera follows half of the size change in log scale: growth still shows on screen, and repeated edits do not drift the view.
-    const pull = this.morph!.zoom ** (t - this.morph!.time); this.morph!.time = t;
-    if (pull !== 1) this.camera.position.sub(this.controls.target).multiplyScalar(pull).add(this.controls.target);
     if (done) this.morph = undefined;
     reportMorph(done ? null : t); this.needsRender = true;
   }
@@ -202,7 +221,7 @@ export class CadRenderer {
     const old = this.model.children[0] as THREE.Group, before = this.volume();
     const from = { position: this.camera.position.clone(), target: this.controls.target.clone(), half: this.orthoHalf() };
     this.model.remove(old);
-    this.setModel(group, false, frame);
+    this.setModel(group, keepCamera ? 'replay' : false, frame);
     const to = { position: this.camera.position.clone(), target: this.controls.target.clone(), half: this.orthoHalf() };
     const removing = this.volume() < before, overlay = removing ? old : group, base = removing ? group : old;
     const surfaces: THREE.MeshStandardMaterial[] = [], lines: THREE.LineBasicMaterial[] = [], depth: THREE.Mesh[] = [];
@@ -220,7 +239,6 @@ export class CadRenderer {
       mask.raycast = () => {}; mask.renderOrder = 1; mesh.add(mask); depth.push(mask);
     }
     this.scene.add(old); old.updateMatrixWorld(true);
-    if (keepCamera) this.placeCamera(from.position, from.target, from.half);
     this.blend = { began: performance.now(), duration, removing, old, group, surfaces, lines, depth, from, to, still: keepCamera };
     this.stepBlend(0);
   }
@@ -303,6 +321,8 @@ export class CadRenderer {
   }
   private focusBox(box: THREE.Box3, direction?: THREE.Vector3) {
     cancelAnimationFrame(this.focusFrame);
+    // A turn leaves temporary ISO. Capture the starting distance in the projection used throughout the turn.
+    if (direction) this.setProjection(this.options.ortho);
     const start = performance.now(), from = this.controls.target.clone(), to = box.getCenter(new THREE.Vector3());
     const offset = this.camera.position.clone().sub(from), initial = this.camera.zoom;
     const turn = direction && new THREE.Quaternion().setFromUnitVectors(offset.clone().normalize(), direction);
@@ -325,7 +345,7 @@ export class CadRenderer {
     return this.meshes.map(mesh => ({ matrix: mesh.matrixWorld.clone(), positions: mesh.geometry.getAttribute('position').array, index: mesh.geometry.index?.array ?? null, faces: (mesh.userData.step as StepEvidence | undefined)?.faces }));
   }
   /** Lets the new version grow out of the previous one when both have the same parts. */
-  private startMorph(before: ReturnType<CadRenderer['shapes']>, growth: number, initial?: Float32Array) {
+  private startMorph(before: ReturnType<CadRenderer['shapes']>, initial?: Float32Array) {
     // Interpolating more vertices than this every frame stutters; large models switch at once.
     if (before.reduce((sum, shape) => sum + shape.positions.length / 3, 0) > 400_000) return;
     if (before.length !== this.meshes.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -345,15 +365,20 @@ export class CadRenderer {
       rows.push({ attribute: line, from: begins, to: ends });
     });
     if (!moved) return;
-    this.morph = { began: 0, zoom: Math.sqrt(growth), time: 0, rows }; this.stepMorph(0);
-    // setModel reframed before the morph existed; that pan now drifts with the shape.
-    if (this.glide) this.glide.duration = morphMs;
+    this.morph = { began: 0, rows }; this.stepMorph(0);
   }
-  private region = new Map<string, FaceRef>();
+  private region = new FaceRegion();
   private marquee?: HTMLDivElement;
+  private resetKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Home' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    this.fit();
+  };
   private pointerDown = (e: PointerEvent) => {
     this.down.set(e.clientX, e.clientY);
     if (e.button !== 0 || this.options.mode !== 'region' || this.field.children.length) return;
+    // OrbitControls rotates with Alt+left and pans with Shift/Ctrl/Meta+left or right.
+    if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
     e.stopImmediatePropagation();
     cancelAnimationFrame(this.focusFrame);
     this.renderer.domElement.setPointerCapture(e.pointerId);
@@ -373,18 +398,17 @@ export class CadRenderer {
     });
   };
   private cancelRegion = () => { this.marquee?.remove(); this.marquee = undefined; };
-  /** Adds faces to the selected set; with `toggle`, a face that is already selected is removed instead. */
-  private updateRegion(faces: FaceRef[], toggle = false) {
-    if (!faces.length) return;
-    for (const f of faces) {
-      const key = f.mesh + ':' + f.face;
-      if (toggle && this.region.has(key)) this.region.delete(key);
-      else this.region.set(key, f);
-    }
-    const rows = [...this.region.values()];
+  refineSelectedMesh(mesh: number, faces: FaceRef[], action: 'remove' | 'keep-only') {
+    if (!this.region.size) this.region.add(faces, 'feature');
+    this.region.refineMesh(mesh, action);
+    this.showRegion();
+  }
+  private showRegion(hit?: THREE.Intersection) {
+    const rows = this.region.faces;
     if (rows.length === 1) {
       const mesh = this.meshes[rows[0].mesh];
-      this.select(mesh.uuid, (mesh.userData.step as StepEvidence).faces[rows[0].face].first, undefined, true);
+      const first = (mesh.userData.step as StepEvidence).faces[rows[0].face].first;
+      this.select(mesh.uuid, hit?.faceIndex ?? first, hit?.point, true);
     } else if (rows.length) this.selectFeature(tr('选区 · ' + rows.length + ' 面', `Selection · ${rows.length} faces`), rows, true);
     else this.select(null);
   }
@@ -394,19 +418,21 @@ export class CadRenderer {
     const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1), this.camera);
     return { ray, hit: ray.intersectObjects(this.meshes.filter(m => m.visible && m.userData.packageMesh?.selectable !== false), false).find(h => !this.renderer.clippingPlanes.some(p => p.distanceToPoint(h.point) < 0)) };
   }
-  /** The CAD face under a hit, in face and region modes only. */
+  /** The CAD face under a hit, for modes that use STEP face indices. */
   private hitFace(hit: THREE.Intersection | undefined): FaceRef | undefined {
     if (!hit || hit.faceIndex == null || this.options.mode === 'component') return;
     const face = faceForTriangle(hit.object.userData.step, hit.faceIndex);
     return face && { mesh: this.meshes.indexOf(hit.object as THREE.Mesh), face: face.index };
   }
   private pointerUp = (e: PointerEvent) => {
+    if (this.options.mode === 'region' && !this.field.children.length && !this.marquee) return;
     this.settle();
     if (this.marquee && e.button === 0) {
       this.cancelRegion();
       const end = new THREE.Vector2(e.clientX, e.clientY);
       if (this.down.distanceTo(end) > 5) {
-        this.updateRegion(visibleRegion(this.renderer, this.camera, this.meshes, new THREE.Box2().setFromPoints([this.down, end])), false);
+        const faces = visibleRegion(this.renderer, this.camera, this.meshes, new THREE.Box2().setFromPoints([this.down, end]));
+        if (faces.length) { this.region.add(faces, 'box'); this.showRegion(); }
         return;
       }
     }
@@ -417,11 +443,21 @@ export class CadRenderer {
       if (face != null) this.fieldPick?.(face);
       return;
     }
-    // A click adds a CAD face and a second click on a selected face removes it; a click on empty space in face mode clears them.
+    // A blank click clears both face and box picks.
     const face = this.hitFace(hit);
-    if (face) { this.updateRegion([face], true); return; }
-    if (this.options.mode === 'region') return;
+    if (this.options.mode === 'body') {
+      if (face && hit) this.selectBody(face, hit.point);
+      else this.select(null);
+      return;
+    }
+    if (face) {
+      const fresh = !this.region.size;
+      this.region.add([face], 'click');
+      this.showRegion(fresh ? hit : undefined);
+      return;
+    }
     if (!hit) { this.select(null); return; }
+    if (this.options.mode === 'region') return;
     this.select(hit.object.uuid, this.options.mode === 'face' ? hit.faceIndex ?? undefined : undefined, hit.point);
   };
   private clearHighlight() { this.highlight.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) { o.geometry.dispose(); const mats = Array.isArray(o.material) ? o.material : [o.material]; mats.forEach(m => m.dispose()); } }); this.highlight.clear(); }
@@ -458,7 +494,8 @@ export class CadRenderer {
     const size = box.getSize(new THREE.Vector3());
     const units = evidence?.units || (mesh.userData.packageMesh ? 'mm' : undefined);
     const review: Omit<ReviewAnchor, 'file'> | undefined = this.identity ? { ...this.identity, meshKey: mesh.userData.reviewKey, name: mesh.name, kind: cadFace ? 'step-face' : triangle !== undefined ? 'triangle' : 'component', faceIndex: cadFace?.index, triangleIndex: triangle, nodeId: mesh.userData.packageMesh?.nodeId, definitionId: mesh.userData.packageMesh?.definitionId, bounds: size.toArray(), units } : undefined;
-    this.onPick({ meshId: mesh.uuid, name: mesh.userData.componentName ?? mesh.name, triangle, point: point?.toArray(), bounds: size.toArray(), triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, cadFace, faceCount: evidence?.faces.length, units, sourceHash: evidence?.sourceHash, packageMesh: mesh.userData.packageMesh, review });
+    const scope = cadFace ? selectionScope(this.meshes, this.measurementFrames, [{ mesh: this.meshes.indexOf(mesh), face: cadFace.index }], this.region.boxed) : undefined;
+    this.onPick({ meshId: mesh.uuid, name: mesh.userData.componentName ?? mesh.name, triangle, point: point?.toArray(), bounds: size.toArray(), triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, cadFace, faceCount: evidence?.faces.length, units, sourceHash: evidence?.sourceHash, packageMesh: mesh.userData.packageMesh, review, scope });
   }
   /** The CAD faces of every mesh for comparing two versions, or null for a model without CAD faces. */
   faceMeshes(): FaceMesh[] | null {
@@ -574,6 +611,7 @@ export class CadRenderer {
   }
   /** The visible triangle of a face closest to its middle, or null when the face is hidden. */
   visibleTriangle(meshIndex: number, face: number): number | null {
+    if (!this.meshes[meshIndex]?.visible) return null;
     const mesh = this.meshes[meshIndex], corners = this.faceTriangles(mesh, face), ray = new THREE.Raycaster(), first = (mesh.userData.step as StepEvidence).faces[face].first;
     const centers = Array.from({ length: corners.length / 3 }, (_, i) => ({ i, at: corners[i * 3].clone().add(corners[i * 3 + 1]).add(corners[i * 3 + 2]).divideScalar(3) }));
     const middle = new THREE.Box3().setFromPoints(corners).getCenter(new THREE.Vector3()), slack = this.bounds.getSize(new THREE.Vector3()).length() * 1e-4;
@@ -630,7 +668,12 @@ export class CadRenderer {
     return Math.abs(seen.x) > 0.98 || Math.abs(seen.y) > 0.98 || (hit && hit.distance < ray.ray.origin.distanceTo(at) - size * 5e-3) ? null : { x: (seen.x + 1) / 2, y: (1 - seen.y) / 2 };
   }
   locateReview(anchor: ReviewAnchor) {
-    try { const { mesh, triangle } = resolveReview(this.meshes, this.identity, anchor); mesh.visible = true; this.select(mesh.uuid, triangle); return { meshId: mesh.uuid }; }
+    try {
+      const { mesh, triangle } = resolveReview(this.meshes, this.identity, anchor);
+      if (!mesh.visible) return { error: tr('请先显示批注所在的网格', 'Show the annotated mesh first') };
+      this.select(mesh.uuid, triangle);
+      return { meshId: mesh.uuid };
+    }
     catch (e) { return { error: (e as Error).message }; }
   }
   measure(anchor: ReviewAnchor, signal: AbortSignal) {
@@ -639,6 +682,32 @@ export class CadRenderer {
     const frame = this.measurementFrames.get(mesh.uuid); if (!frame) throw new Error(tr('测量坐标系已失效，请重新载入模型', 'The measurement frame is no longer valid. Reload the model'));
     const face = faceForTriangle(mesh.userData.step as StepEvidence | undefined, triangle);
     return measureInWorker(metricInput(mesh, frame, face?.firstTriangle ?? triangle ?? 0, face?.lastTriangle ?? triangle), signal);
+  }
+  private selectBody(seed: FaceRef, point: THREE.Vector3) {
+    const mesh = this.meshes[seed.mesh], step = mesh.userData.step as StepEvidence;
+    const ids = connectedFaces(mesh.geometry, step.faces, seed.face);
+    const faces = ids.map(face => ({ mesh: seed.mesh, face }));
+    const surface = bodySurface(mesh.geometry, ids.map(i => step.faces[i]));
+    const local = surface.boundingBox!;
+    const localBoundsMm = [...local.min.toArray(), ...local.max.toArray()];
+    const localPointMm = mesh.worldToLocal(point.clone()).toArray();
+    surface.applyMatrix4(mesh.matrixWorld);
+    this.clearHighlight();
+    this.region.clear();
+    this.region.add(faces, 'body');
+    this.highlight.add(new THREE.Mesh(surface, new THREE.MeshStandardMaterial({
+      color: '#927ad5', metalness: 0.25, roughness: 0.45, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1,
+    })));
+    this.needsRender = true;
+    const name = (mesh.userData.componentName ?? mesh.name) + tr(` · 连通体 · ${ids.length} 面`, ` · Connected shell · ${ids.length} faces`);
+    const body: BodySelection = { method: 'edge-connected', mesh: seed.mesh, meshIndex: step.meshIndex,
+      sourceHash: step.sourceHash, componentId: mesh.userData.ownerComponentId, seedFace: seed.face,
+      faceCount: ids.length, localPointMm, localBoundsMm };
+    this.onPick({ meshId: mesh.uuid, name, body, feature: { name, faces }, point: point.toArray(),
+      scope: selectionScope(this.meshes, this.measurementFrames, faces),
+      bounds: surface.boundingBox!.getSize(new THREE.Vector3()).toArray(), triangles: surface.attributes.position.count / 3,
+      units: step.units, sourceHash: step.sourceHash, faceCount: step.faces.length });
   }
   selectFeature(name: string, faces: FaceRef[], region = false) {
     this.settle();
@@ -654,7 +723,11 @@ export class CadRenderer {
       for (const p of points) box.expandByPoint(p);
     }
     this.light(faces.map(f => ({ ...f, color: '#927ad5' })));
-    this.onPick({ meshId: first.uuid, name, feature: { name, faces }, triangles,
+    const scope = selectionScope(this.meshes, this.measurementFrames, faces, this.region.boxed);
+    if (region && scope.mixed) name = scope.componentCount !== undefined
+      ? tr(`${scope.componentCount} 个组件 · ${faces.length} 面`, `${scope.componentCount} ${scope.componentCount === 1 ? 'component' : 'components'} · ${faces.length} faces`)
+      : tr(`${scope.meshCount} 个网格 · ${faces.length} 面`, `${scope.meshCount} meshes · ${faces.length} faces`);
+    this.onPick({ meshId: first.uuid, name, feature: { name, faces }, triangles, scope,
       bounds: box.getSize(new THREE.Vector3()).toArray(), units: 'mm' });
     if (!region) this.focusBox(box);
   }
@@ -787,32 +860,60 @@ export class CadRenderer {
   /** Overall size of the model in mm, or null without one. */
   size(): [number, number, number] | null { return this.bounds.isEmpty() ? null : this.bounds.getSize(new THREE.Vector3()).toArray(); }
   /** The view relative to the model, so it can be applied to a model of another size. */
-  stance(): Stance | null {
+  stance(bookmark = false): Stance | null {
     if (this.bounds.isEmpty() || !this.scale) return null;
     const away = this.camera.position.clone().sub(this.controls.target), radius = this.bounds.getSize(new THREE.Vector3()).length() / 2;
-    const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / this.camera.zoom : away.length() / (radius * this.scale * fitDistance);
-    return { direction: away.normalize().toArray(), zoom, pan: this.controls.target.clone().sub(this.bounds.getCenter(new THREE.Vector3())).divideScalar(radius).toArray() };
+    // Restore temporary ISO in the preferred projection at the same target-plane scale.
+    const distance = this.camera instanceof THREE.OrthographicCamera ? this.orthoHalf() / halfFovTangent : away.length();
+    const zoom = this.options.ortho ? 1 / this.camera.zoom : distance / (radius * this.scale * fitDistance);
+    const pose: Stance = { direction: away.normalize().toArray(), zoom, pan: this.controls.target.clone().sub(this.bounds.getCenter(new THREE.Vector3())).divideScalar(radius).toArray() };
+    if (bookmark) pose.frame = {
+      eye: this.camera.position.toArray(), target: this.controls.target.toArray(), half: this.orthoHalf(),
+      width: this.host.clientWidth, height: this.host.clientHeight, scale: this.scale, offset: { ...this.offset },
+    };
+    return pose;
   }
   /** Takes over the view direction, distance and centre of another renderer. */
-  look(other: CadRenderer) {
-    this.following = true; if (this.glide) this.glide.zoom = 1;
+  look(other: CadRenderer, sameCanvas = false) {
+    this.following = true;
+    if (sameCanvas) {
+      // Handoff between replay and published model must include the inspector offset.
+      this.glide = undefined;
+      this.offset = { ...other.offset };
+    } else if (this.glide) this.glide.zoom = 1;
+    this.setProjection(other.camera instanceof THREE.OrthographicCamera);
+    if (this.camera instanceof THREE.OrthographicCamera && other.camera instanceof THREE.OrthographicCamera) {
+      const aspect = this.camera.right / this.camera.top;
+      this.camera.top = other.camera.top; this.camera.bottom = -this.camera.top;
+      this.camera.right = this.camera.top * aspect; this.camera.left = -this.camera.right;
+    }
     this.camera.position.copy(other.camera.position); this.controls.target.copy(other.controls.target); this.camera.zoom = other.camera.zoom; this.scale = other.scale;
     this.camera.near = other.camera.near; this.camera.far = other.camera.far;
+    if (sameCanvas) this.applyOffset();
     this.camera.updateProjectionMatrix(); this.controls.update(); this.needsRender = true; this.following = false;
   }
-  /** `keepView` leaves the camera where the user put it, for a rebuild of the model already shown. */
-  setModel(group: THREE.Group, keepView = false, frame?: THREE.Box3, firstBuild = false, stance?: Stance): MeshInfo[] {
+  /** Revisions keep the current eye and target. Replay frames already have their own crossfade. */
+  setModel(group: THREE.Group, keepView: boolean | 'replay' = false, frame?: THREE.Box3, firstBuild = false, stance?: Stance): MeshInfo[] {
     this.settle();
-    const old = keepView ? this.faceMeshes() : null;
-    const previous = keepView && !this.bounds.isEmpty() ? this.bounds.getSize(new THREE.Vector3()).length() : 0;
-    const before = previous ? this.shapes() : [];
+    const retain = !!keepView && !this.bounds.isEmpty();
+    const morph = retain && keepView === true;
+    const old = morph ? this.faceMeshes() : null;
+    const before = morph ? this.shapes() : [];
     this.disposeModel(); this.identity = group.userData.previewIdentity; this.model.add(group); group.updateMatrixWorld(true);
     const outlines = new Map<THREE.BufferGeometry, THREE.EdgesGeometry>();
+    const extents = new Map<string, number[]>();
     const outlineMaterial = new THREE.LineBasicMaterial({ color: this.edgeColor, transparent: true, opacity: 0.68, depthWrite: false });
     group.traverse(object => {
       if (!(object instanceof THREE.Mesh)) return;
       object.castShadow = true;
       this.measurementFrames.set(object.uuid, object.matrixWorld.clone());
+      // Capture placed vertices before explode or animation, excluding edges and overlays.
+      if (object.userData.step?.units === 'mm') {
+        const box = new THREE.Box3(), point = new THREE.Vector3(), vertices = object.geometry.getAttribute('position');
+        const index = object.geometry.index!;
+        for (let i = 0; i < index.count; i++) box.expandByPoint(point.fromBufferAttribute(vertices, index.getX(i)).applyMatrix4(object.matrixWorld));
+        extents.set(object.uuid, [...box.min.toArray(), ...box.max.toArray()]);
+      }
       object.userData.reviewKey = `mesh/${this.meshes.length}`;
       if (!object.name) object.name = tr(`部件 ${this.meshes.length + 1}`, `Part ${this.meshes.length + 1}`);
       let outline = outlines.get(object.geometry);
@@ -823,10 +924,16 @@ export class CadRenderer {
     this.bounds.setFromObject(group); const size = this.bounds.getSize(new THREE.Vector3());
     if (!Number.isFinite(size.length()) || size.length() === 0) throw new Error(tr('模型没有可显示的有效几何', 'The model has no valid geometry to display'));
     this.frameGround(this.bounds);
-    this.setOptions(this.options);
-    const refit = !previous || size.length() > previous * 3 || size.length() < previous / 2;
-    // Fit the finished geometry before starting growth. A later fit would settle the animation.
-    if (refit) this.fit(stance ?? 'iso', frame);
+    // Rebuilding a hole, adding features or changing the stock must not reframe
+    // a close-up. Only an explicit fit or a new model establishes a new view.
+    this.setOptions(this.options, retain);
+    if (!retain) this.fit(stance, frame);
+    // World-space zoom and projection remain unchanged when the new stock
+    // extends past the old clipping range.
+    if (retain || stance?.frame) {
+      const span = size.length() + this.camera.position.distanceTo(this.bounds.getCenter(new THREE.Vector3()));
+      if (span >= this.camera.far) { this.camera.far = span * 2; this.camera.updateProjectionMatrix(); }
+    }
     const next = (old || firstBuild) ? this.faceMeshes() : null, small = (rows: FaceMesh[]) => rows.reduce((sum, row) => sum + row.positions.length / 3, 0) < 150_000 && rows.reduce((sum, row) => sum + row.faces.length, 0) < 2000;
     // The shape change writes into the live positions, so the comparison keeps its own.
     if (old && next && small(old) && small(next)) this.replaced = { before: old, after: next.map(row => ({ ...row, positions: Float32Array.from(row.positions) })) };
@@ -855,7 +962,7 @@ export class CadRenderer {
           }
         }
       }
-      this.startMorph(before, refit ? 1 : size.length() / previous,initial);
+      this.startMorph(before, initial);
     }
     else if (firstBuild) {
       const blank = next?.length === 1 && small(next) && next[0].faces.length === 3 ? plate(readFaces(next)) : null;
@@ -863,7 +970,7 @@ export class CadRenderer {
         const axis = blank.rim.surface.axis.findIndex(v => Math.abs(v)>0.999999);
         const from = Float32Array.from(next![0].positions);
         for (let i=axis; i<from.length; i+=3) from[i] = blank.rim.low[axis];
-        this.startMorph(this.shapes(),1,from);
+        this.startMorph(this.shapes(), from);
       } else this.grow();
     }
     this.needsRender = true;
@@ -875,15 +982,16 @@ export class CadRenderer {
           componentId = parent.userData.componentId;
           group = parent.userData.assembly_group;
           mesh.userData.componentName = group;
+          mesh.userData.ownerComponentId = componentId;
           break;
         }
         parent = parent.parent;
       }
       const evidence = mesh.userData.step as StepEvidence | undefined;
-      return { id: mesh.uuid, name: mesh.name, triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, visible: mesh.visible, group, componentId, stepHash: evidence?.sourceHash, faceCount: evidence?.faces.length, units: evidence?.units };
+      return { id: mesh.uuid, name: mesh.name, triangles: (mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count ?? 0) / 3, visible: mesh.visible, group, componentId, stepHash: evidence?.sourceHash, faceCount: evidence?.faces.length, units: evidence?.units, boundsMm: extents.get(mesh.uuid) };
     });
   }
-  setOptions(options: ViewOptions) {
+  setOptions(options: ViewOptions, preserveView = false) {
     const old = this.options;
     if (old.mode !== options.mode && old.edges === options.edges && old.grid === options.grid && old.ortho === options.ortho && old.section === options.section && old.sectionAxis === options.sectionAxis && old.explode === options.explode) {
       if (this.region.size) this.select(null);
@@ -893,12 +1001,7 @@ export class CadRenderer {
     this.stopAssembly?.();
     const wasOrtho = this.options.ortho; this.options = options;
     this.grid.visible = options.grid && !this.bounds.isEmpty(); this.edges.forEach(e => e.visible = options.edges);
-    if (wasOrtho !== options.ortho) {
-      const old = this.camera, distance = old.position.distanceTo(this.controls.target), half = distance * Math.tan(THREE.MathUtils.degToRad(17)), aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
-      const camera = options.ortho ? new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, 0.01, 1000000) : new THREE.PerspectiveCamera(34, aspect, 0.01, 1000000);
-      camera.position.copy(old.position); camera.up.set(0, 0, 1); camera.lookAt(this.controls.target);
-      this.camera = camera; this.controls.object = camera; this.controls.update();
-    }
+    if (wasOrtho !== options.ortho) { this.setProjection(options.ortho); this.controls.update(); }
     if (!this.bounds.isEmpty()) {
       const center = this.bounds.getCenter(new THREE.Vector3()), size = this.bounds.getSize(new THREE.Vector3());
       const axis = options.sectionAxis ?? 'z', normal = new THREE.Vector3();
@@ -907,25 +1010,70 @@ export class CadRenderer {
       explodeMeshes(this.meshes, this.originals, center, size.length() * options.explode / 180);
     }
     if (!this.region.size || old.explode !== options.explode) this.select(null);
-    this.resize();
+    if (!preserveView) this.resize();
   }
-  setVisible(id: string, visible: boolean) { const m = this.meshes.find(m => m.uuid === id); if (m) m.visible = visible; this.needsRender = true; this.select(null); }
-  fit(view: 'iso' | 'top' | 'front' | 'right' | Stance = 'iso', frame?: THREE.Box3) {
+  setVisible(id: string, visible: boolean) { this.setVisibility(new Map([[id, visible]])); }
+  /** Apply viewport-only flags together without reframing the camera.
+   * @param flags Visibility keyed by live mesh UUID.
+   * @param keepSelection Only for isolation, where all selected meshes remain visible. Other changes clear picks.
+   * @returns False when no target belongs to this load, including stale restoration requests.
+   */
+  setVisibility(flags: ReadonlyMap<string, boolean>, keepSelection = false) {
+    if (!this.meshes.some(mesh => flags.has(mesh.uuid))) return false;
+    this.settle();
+    for (const mesh of this.meshes) mesh.visible = flags.get(mesh.uuid) ?? mesh.visible;
+    if (keepSelection) this.needsRender = true;
+    else this.select(null);
+    return true;
+  }
+  /** Keep the visible height at the target when switching projection. */
+  private setProjection(ortho: boolean) {
+    const old = this.camera;
+    if (ortho === (old instanceof THREE.OrthographicCamera)) return;
+    const aspect = Math.max(this.host.clientWidth, 1) / Math.max(this.host.clientHeight, 1);
+    const target = this.controls.target;
+    const half = old.position.distanceTo(target) * halfFovTangent;
+    const camera = ortho ? new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, old.near, old.far)
+      : new THREE.PerspectiveCamera(34, aspect, old.near, old.far);
+    camera.position.copy(old.position); camera.up.copy(old.up); camera.quaternion.copy(old.quaternion);
+    if (!ortho) camera.position.sub(target).setLength(this.orthoHalf() / halfFovTangent).add(target);
+    this.camera = camera; this.controls.object = camera; this.applyOffset();
+  }
+  /** With no preset, fit the diagonal using the workbench projection preference. */
+  fit(view?: StandardView | Stance, frame?: THREE.Box3) {
     cancelAnimationFrame(this.focusFrame);
     this.glide = undefined;
+    if (this.morph) this.stepMorph(1);
     if (this.growth) this.stepGrowth(1);
     if (this.blend) this.blend.still = true;
     const box = frame ?? new THREE.Box3().setFromObject(this.field.children.length ? this.field : this.model); if (box.isEmpty()) return;
+    // Consume pending orbit/pan inertia before placing the eye, without moving the linked viewport.
+    this.following = true;
+    const damping = this.controls.enableDamping;
+    this.controls.enableDamping = false; this.controls.update(); this.controls.enableDamping = damping;
+    this.following = false;
+    const saved = typeof view === 'object' ? view.frame : undefined;
+    if (saved && saved.width === this.host.clientWidth && saved.height === this.host.clientHeight &&
+        saved.scale > 0 && saved.half >= 0 && (saved.half > 0 || !this.options.ortho)) {
+      this.setProjection(saved.half > 0);
+      this.offset = { ...saved.offset };
+      this.scale = saved.scale;
+      this.placeCamera(new THREE.Vector3(...saved.eye), new THREE.Vector3(...saved.target), saved.half);
+      this.applyOffset();
+      return;
+    }
+    this.setProjection(view === 'iso' || this.options.ortho || !!saved?.half);
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
     const { width, height, left, right, top, bottom, scale } = coveredArea(this.host, () => false), aspect = width / height; this.scale = scale;
     const radius = size.length() * 0.5, stance = typeof view === 'object' ? view : undefined;
     if (stance) center.addScaledVector(new THREE.Vector3(...stance.pan), radius);
-    const direction = stance ? new THREE.Vector3(...stance.direction) : view === 'top' ? new THREE.Vector3(0, -0.001, 1) : view === 'front' ? new THREE.Vector3(0, -1, 0.001) : view === 'right' ? new THREE.Vector3(1, 0, 0.001) : new THREE.Vector3(0.78, -1.35, 0.72);
-    direction.normalize();
+    const direction = typeof view === 'object' ? new THREE.Vector3(...view.direction).normalize() : viewDirection(view ?? 'iso');
     const ortho = this.camera instanceof THREE.OrthographicCamera;
     const distance = stance ? radius * scale * fitDistance * stance.zoom
       : fitBox(size, direction, (width - left - right) / height, (height - top - bottom) / height, ortho);
     const zoom = stance?.zoom ?? distance / (radius * scale * 1.3);
+    // OrbitControls clamps polar angles to 1e-6. Approach both poles from −Y to keep +X screen-right.
+    if (!direction.x && !direction.y) direction.set(0, -1e-6, direction.z).normalize();
     this.camera.position.copy(center).addScaledVector(direction, ortho ? radius * 4 : distance); this.camera.near = Math.max(0.001, distance / 10000); this.camera.far = Math.max(radius, distance) * 100;
     if (this.camera instanceof THREE.OrthographicCamera) { const half = radius * scale * 1.3; this.camera.left = -half * aspect; this.camera.right = half * aspect; this.camera.top = half; this.camera.bottom = -half; this.camera.zoom = 1 / zoom; }
     this.offset = { x: (right - left) / 2, y: (bottom - top) / 2 }; this.applyOffset(); this.controls.target.copy(center); this.controls.update();
@@ -989,5 +1137,5 @@ export class CadRenderer {
     this.clearHighlight(); this.disposeGroup(this.model);
     this.model.clear(); this.meshes = []; this.edges = []; this.originals.clear(); this.measurementFrames.clear(); this.identity = undefined;
   }
-  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.remove(); }
+  dispose() { this.settle(); this.disposed = true; cancelAnimationFrame(this.frameId); this.observer.disconnect(); this.controls.dispose(); this.disposeModel(); this.scene.environment?.dispose(); this.key.dispose(); this.ground.material.dispose(); this.grid.dispose(); this.disposeGroup(this.field); this.renderer.dispose(); this.renderer.domElement.removeEventListener('keydown', this.resetKey); this.renderer.domElement.removeEventListener('pointerdown', this.pointerDown, true); this.renderer.domElement.removeEventListener('pointermove', this.dragRegion); this.renderer.domElement.removeEventListener('lostpointercapture', this.cancelRegion); this.renderer.domElement.removeEventListener('pointerup', this.pointerUp); this.renderer.domElement.remove(); }
 }

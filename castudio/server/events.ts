@@ -1,3 +1,4 @@
+import { ASSEMBLY_FILE, rootOf } from './storage.js';
 import type { Response } from 'express';
 import type { StudioEvent } from '../shared/types.js';
 export class Events {
@@ -9,6 +10,9 @@ export class Events {
   constructor(private watch?: (project: string) => () => void) {}
   dispose() { for (const stop of this.stops.values()) stop(); this.stops.clear(); }
   emit(project: string, type: string, data: Record<string, unknown>) {
+    // A child open command belongs only to that part. Root viewers recheck their assembly dependencies.
+    if (type === 'artifacts_changed' && rootOf(project) !== project)
+      this.emit(rootOf(project), type, {paths: [ASSEMBLY_FILE]});
     const event = { id: ++this.counter, type, data };
     const history = this.history.get(project) ?? [];
     history.push(event); if (history.length > 300) history.shift(); this.history.set(project, history);

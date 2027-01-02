@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Columns2, Download, LoaderCircle, Plus, RefreshCw, RotateCcw } from 'lucide-react';
-import type { Revision, RevisionComparison, RevisionFileDiff } from '../../shared/types';
+import type { Revision, RevisionComparison, RevisionDesignDiff, RevisionFileDiff, RevisionParameterValue } from '../../shared/types';
 import { api } from '../api';
 import { Dialog } from './Dialogs';
 import { tr } from '../../shared/i18n';
+import { parameterLabel } from './parameter-label';
 
 const bytes = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
 const kind = (value: string) => ({ manual: tr('手动', 'Manual'), 'before-save': tr('保存前', 'Before save'), 'after-save': tr('保存后', 'After save'), 'before-agent': tr('Agent 前', 'Before agent'), 'after-agent': tr('Agent 后', 'After agent'), 'before-import': tr('导入前', 'Before import'), 'after-import': tr('导入后', 'After import'), 'before-restore': tr('恢复前', 'Before restore'), 'after-restore': tr('已恢复', 'Restored') } as Record<string, string>)[value];
@@ -15,6 +16,36 @@ function DiffText({ value, other, side }: { value: string | null; other: string 
   while (suffix < Math.min(lines.length, opposite.length) - first && lines[lines.length - suffix - 1] === opposite[opposite.length - suffix - 1]) suffix++;
   return <pre className="revision-code">{lines.map((line, index) => <span key={index} className={index >= first && index < lines.length - suffix ? `changed ${side}` : ''}><i>{index + 1}</i>{line || ' '}</span>)}</pre>;
 }
+function parameterValue(p?: RevisionParameterValue) {
+  if (!p) return '—';
+  return p.unit && p.unit !== 'unitless' ? String(p.value) + ' ' + p.unit : String(p.value);
+}
+
+function DesignChanges({ change }: { change: RevisionDesignDiff }) {
+  const {source, published, parameters, features} = change;
+  const status = { added: tr('新增', 'Added'), removed: tr('删除', 'Removed'), modified: tr('修改', 'Modified'), affected: tr('受影响', 'Affected'), renamed: tr('重命名', 'Renamed') };
+  return <section className="revision-design">
+    <h3>{published ? tr('发布版本对比', 'Published revisions') : tr('工作区参数', 'Workspace parameters')} · {source}</h3>
+    {published && <small title={published.before + ' → ' + published.after}>{published.before.slice(0, 8)} → {published.after.slice(0, 8)}</small>}
+    {!!parameters.length && <table>
+      <thead><tr><th>{tr('参数', 'Parameter')}</th><th>{tr('所选版本', 'Selected version')}</th><th>{published ? tr('最新发布', 'Latest release') : tr('当前工作区', 'Workspace')}</th></tr></thead>
+      <tbody>{parameters.map(({name, before, after}) => {
+        const old = before && parameterLabel({name, label: before.label ?? name});
+        const current = after && parameterLabel({name, label: after.label ?? name});
+        const label = old && current && old !== current ? old + ' → ' + current : current ?? old;
+        return <tr key={name}><th scope="row">{label}{label !== name && <code>{name}</code>}</th><td>{parameterValue(before)}</td><td>{parameterValue(after)}</td></tr>;
+      })}</tbody>
+    </table>}
+    {!!features.length && <details open={features.length <= 8}>
+      <summary>{published ? tr('特征变化与影响', 'Feature changes and impact') : tr('所选版本中依赖这些参数的特征', 'Dependent features in the selected version')} ({features.length})</summary>
+      <ul>{features.map(feature => <li key={feature.id}>
+        <span>{status[feature.status]}</span>
+        <span title={feature.id}>{feature.previousLabel && feature.previousLabel + ' → '}{feature.label} <code>{feature.op}</code></span>
+      </li>)}</ul>
+    </details>}
+  </section>;
+}
+
 export function HistoryDialog({ projectId, busy, close, restored, preview }: { projectId: string; busy: boolean; close: () => void; restored: () => Promise<void>; preview: (revision: Revision, file: { path: string; size: number }) => void }) {
   const [revisions, setRevisions] = useState<Revision[]>([]), [listed, setListed] = useState(false), [selected, setSelected] = useState(''), [label, setLabel] = useState('');
   const [comparison, setComparison] = useState<RevisionComparison | null>(null), [diff, setDiff] = useState<RevisionFileDiff | null>(null), [file, setFile] = useState('');
@@ -51,6 +82,7 @@ export function HistoryDialog({ projectId, busy, close, restored, preview }: { p
         <div className="revision-summary"><div><strong>{comparison.revision.label}</strong><p>{tr(`相对此版本，当前项目有 ${comparison.changes.length} 个文件变化`, `${comparison.changes.length} files in the current project differ from this version`)}</p></div><button className="button" disabled={busy || working || !comparison.changes.length} onClick={() => setConfirm(!confirm)}><RotateCcw size={14}/>{tr('恢复此版本', 'Restore this version')}</button></div>
         {confirm && <div className="restore-review"><p>{tr('将恢复该版本的源码和模型，并撤回此后新增的项目文件。当前成果会先保存为「恢复前」版本，对话记录保留。', 'Restores this version\'s source and models and removes project files added since. The current work is first saved as a "Before restore" version; the chat history is kept.')}</p><button className="button primary" disabled={working || busy} onClick={() => void restore()}>{working ? <LoaderCircle className="spin" size={14}/> : <Check size={14}/>}{tr('备份当前成果并恢复', 'Back up current work and restore')}</button><button className="text-button" disabled={working} onClick={() => setConfirm(false)}>{tr('取消', 'Cancel')}</button></div>}
         {!!comparison.models.length && <details className="revision-models"><summary><Columns2 size={14}/>{tr(`查看此版本的模型（${comparison.models.length}）`, `Models in this version (${comparison.models.length})`)}</summary>{comparison.models.map(model => <div key={model.path}><span title={model.path}>{model.path.split('/').pop()}</span><button className="text-button" disabled={working} onClick={() => preview(comparison.revision, model)}>{tr('设为对比参考', 'Use as comparison reference')}</button><a className="icon-button" aria-label={tr(`下载历史 ${model.path}`, `Download historical ${model.path}`)} download={model.path.split('/').pop()} href={api.revisionFileUrl(projectId, selected, model.path)}><Download size={14}/></a></div>)}</details>}
+        {comparison.design?.map(change => <DesignChanges key={change.published?.after ?? change.source} change={change}/>)}
         <div className="revision-changes">{comparison.changes.map(change => <button key={change.path} disabled={working} className={file === change.path ? 'active' : ''} onClick={() => void inspect(change.path)}><span className={`change-status ${change.status}`}>{change.status === 'added' ? tr('新增', 'Added') : change.status === 'deleted' ? tr('删除', 'Deleted') : tr('修改', 'Modified')}</span><span>{change.path}</span><small>{bytes(change.beforeSize)} → {bytes(change.afterSize)}</small></button>)}{!comparison.changes.length && <div className="small-empty"><Check size={16}/>{tr('项目文件与此版本一致', 'Project files match this version')}</div>}</div>
         {file && !diff && !error && <div className="small-empty">{tr('正在读取文件差异…', 'Reading file diff…')}</div>}{diff && <div className="revision-diff"><h3>{diff.path}</h3>{diff.binary || diff.truncated ? <p className="hint">{diff.binary ? tr('二进制文件：可下载历史文件，或将历史模型设为对比参考。', 'Binary file: download the historical file, or use the historical model as a comparison reference.') : tr('文件较大，请下载历史文件对比。', 'The file is large; download the historical file to compare.')}</p> : <div className="revision-diff-columns"><div><h4>{tr('保存的版本', 'Saved version')}</h4><DiffText value={diff.before} other={diff.after} side="before"/></div><div><h4>{tr('当前项目', 'Current project')}</h4><DiffText value={diff.after} other={diff.before} side="after"/></div></div>}</div>}
       </>}</div></div>

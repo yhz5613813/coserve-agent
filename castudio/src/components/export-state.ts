@@ -1,8 +1,8 @@
-import type { Artifact } from '../../shared/types';
-import type { CadConverterStatus, UploadResult } from '../api';
+import type { Artifact, BuildRun, Part } from '../../shared/types';
+import type { UploadResult } from '../api';
 import { tr } from '../../shared/i18n';
 
-export type ExportId = 'original' | 'glb' | 'stl' | 'obj' | 'step' | 'CATPart' | 'CATProduct';
+export type ExportId = 'original' | 'glb' | 'stl' | 'obj' | 'step';
 /** `save` is false when the file already lives in the project (the original). `reason` explains a disabled item. */
 export type ExportOption = { id: ExportId; label: string; enabled: boolean; reason?: string; save: boolean };
 
@@ -10,37 +10,62 @@ const stepName = /\.(step|stp)$/i, catiaName = /\.(CATPart|CATProduct)$/i;
 const dirOf = (file: string) => file.slice(0, file.lastIndexOf('/') + 1);
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '');
 
-/** The STEP file the shown model can be exported from: the model itself, or the STEP beside it (builds/<id>, parametric/exports/<rid>, imports/<id>/converted). */
+export type ExportContext = {
+  part?: Pick<Part, 'currentRevision' | 'formats'>;
+  run?: Pick<BuildRun, 'state' | 'baseRevision' | 'publishedRevision'> | null;
+  building?: boolean;
+  updating?: boolean;
+  draft?: boolean;
+  checking?: boolean;
+  unavailable?: boolean;
+};
+
+/** Only files in this publication can be downloaded as a previous version.
+ * @param context Current part and changes that have yet to reach the viewport.
+ * @param asset Selected model.
+ * @param step Matching STEP sibling, if available.
+ * @returns A hold reason and an optional immutable alternative to the live export.
+ */
+export function exportState(context: ExportContext, asset: Artifact | null, step?: Artifact) {
+  const { part, run, building, updating, draft, checking, unavailable } = context;
+  const revision = part?.currentRevision;
+  const published = revision && asset && part.formats?.includes(asset.path) ? revision : undefined;
+  const relevant = run && (run.baseRevision === undefined || run.baseRevision === (revision ?? null));
+  const pending = relevant && !run.publishedRevision ? run.state : undefined;
+  const reason = building || pending === 'running' || pending === 'preparing'
+    ? tr('正在重建，请等待新版本发布', 'Rebuilding. Wait for the new version to publish.')
+    : updating ? tr('正在更新模型，请等待版本同步', 'Updating the model. Wait for the version to sync.')
+    : pending === 'failed' ? tr('重建失败，本次修改未发布', 'Rebuild failed. Changes were not published.')
+    : pending === 'cancelled' || pending === 'interrupted' ? tr('重建已停止，本次修改未发布', 'Rebuild stopped. Changes were not published.')
+    : pending === 'succeeded' ? tr('已构建，本次修改尚未发布', 'Built but not yet published.')
+    : draft ? tr('参数修改尚未发布', 'Parameter changes are unpublished.')
+    : checking ? tr('正在核对构建状态', 'Checking build status.')
+    : unavailable ? tr('无法核对构建状态', 'Build status unavailable.')
+    : undefined;
+  const file = published && asset && !updating && !checking
+    ? step && part?.formats?.includes(step.path) ? step : asset
+    : undefined;
+  return { reason, published, previous: reason && published && file ? { revision: published, file } : undefined };
+}
+
+/** The STEP file the shown model can be exported from: the model itself, or its same-stem STEP sibling (builds/<id>, parametric/exports/<rid>, imports/<id>/converted). */
 export function findStepSource(asset: Artifact | null, files: Artifact[]): Artifact | undefined {
   if (!asset) return undefined;
   if (stepName.test(asset.name)) return asset;
-  const beside = files.filter(f => stepName.test(f.name) && dirOf(f.path) === dirOf(asset.path));
-  return beside.find(f => stemOf(f.name) === stemOf(asset.name)) ?? beside.find(f => f.name.toLowerCase() === 'model.step') ?? (beside.length === 1 ? beside[0] : undefined);
+  return files.find(f => stepName.test(f.name) && dirOf(f.path) === dirOf(asset.path) && stemOf(f.name) === stemOf(asset.name));
 }
 
-function catiaReason(format: 'CATPart' | 'CATProduct', step: Artifact | undefined, converter: CadConverterStatus | null) {
-  if (!step) return tr('没有 STEP 源文件（网格模型不能导出为 STEP）', 'No STEP source file (mesh models cannot be exported as STEP)');
-  if (!converter) return tr('正在检测 CATIA 转换器…', 'Checking the CATIA converter…');
-  if (!converter.installed) return tr('未安装 CATIA 转换器', 'CATIA converter not installed');
-  if (converter.code) return tr(`CATIA 转换器不可用：${converter.message ?? converter.code}`, `CATIA converter unavailable: ${converter.message ?? converter.code}`);
-  if (!converter.write) return tr('转换器缺少写入授权', 'The converter has no write license');
-  if (converter.formats?.length && !converter.formats.some(f => f.toLowerCase() === format.toLowerCase())) return tr(`转换器不支持 ${format}`, `The converter does not support ${format}`);
-  return undefined;
-}
-
-/** Export items for the shown model. `visibleMeshes` is the number of visible meshes in the viewer; `converter` is null while the status is unknown. */
-export function exportOptions({ asset, files, converter, visibleMeshes }: { asset: Artifact | null; files: Artifact[]; converter: CadConverterStatus | null; visibleMeshes: number }): { step?: Artifact; options: ExportOption[] } {
-  const assembly = asset?.path === 'assembly.json' ? tr('装配不支持原生 CATIA 导出', 'Assemblies cannot be exported to native CATIA') : undefined;
+/** Built-in exports only. Installed providers supply their own actions. */
+export function exportOptions({ asset, files, visibleMeshes }: { asset: Artifact | null; files: Artifact[]; visibleMeshes: number }): { step?: Artifact; options: ExportOption[] } {
+  const assembly = asset?.path === 'assembly.json';
   const step = assembly ? undefined : findStepSource(asset, files);
   const noModel = asset ? undefined : tr('没有打开的模型', 'No model is open');
   const mesh = (id: 'glb' | 'stl' | 'obj', label: string): ExportOption => { const reason = noModel ?? (visibleMeshes > 0 ? undefined : tr('没有可见的网格', 'No visible meshes')); return { id, label, enabled: !reason, reason, save: true }; };
-  const catia = (id: 'CATPart' | 'CATProduct', label: string): ExportOption => { const reason = noModel ?? assembly ?? catiaReason(id, step, converter); return { id, label, enabled: !reason, reason, save: true }; };
   const stepReason = noModel ?? (assembly || step ? undefined : tr('网格模型不能导出为 STEP', 'Mesh models cannot be exported as STEP'));
   return { step, options: [
-    { id: 'original', label: tr('下载原文件', 'Download original file'), enabled: !noModel, reason: noModel, save: false },
-    mesh('glb', tr('GLB（二进制 glTF）', 'GLB (binary glTF)')), mesh('stl', tr('STL（二进制）', 'STL (binary)')), mesh('obj', 'OBJ'),
+    { id: 'original', label: tr('原文件', 'Original file'), enabled: !noModel, reason: noModel, save: false },
+    mesh('glb', 'GLB'), mesh('stl', 'STL'), mesh('obj', 'OBJ'),
     { id: 'step', label: 'STEP', enabled: !stepReason, reason: stepReason, save: true },
-    catia('CATPart', 'CATPart'), catia('CATProduct', 'CATProduct'),
   ] };
 }
 

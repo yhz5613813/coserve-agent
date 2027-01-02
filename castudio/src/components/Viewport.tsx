@@ -1,7 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { AlertCircle, Box, LoaderCircle } from 'lucide-react';
 import { CadRenderer, type MeshInfo, type Selection, type ViewOptions } from '../scene/renderer';
-import { initialView, type ViewMemory } from '../scene/initial-view';
+import type { StandardView } from '../scene/orientation';
+import { OrientationWidget } from './OrientationWidget';
+import { initialView, viewFile, viewSlot, type ViewMemory } from '../scene/initial-view';
 import { loadAssembly, loadModel } from '../scene/loaders';
 import type { StepQuality } from '../scene/step';
 import type { PackageInfo } from '../scene/package';
@@ -10,24 +12,37 @@ import type { PreviewState } from '../scene/review-selection';
 import type { MeshMetrics } from '../../shared/measurements';
 import type { ViewportState } from '../../shared/viewport';
 import { tr } from '../../shared/i18n';
-export type ViewportHandle = { fit: (view?: 'iso' | 'top' | 'front' | 'right') => void; snapshot: () => void; snapshotData: () => string | null; state: () => { camera: ViewportState['camera'] }; select: (id: string | null) => void; selectFace: (id: string, face: number) => boolean; visible: (id: string, visible: boolean) => void; locateReview: (anchor: ReviewAnchor) => { meshId?: string; error?: string }; measure: (anchor: ReviewAnchor, signal: AbortSignal) => Promise<MeshMetrics>; exportModel: (format: 'glb' | 'stl' | 'obj') => Promise<Blob>; field: CadRenderer['setField']; refresh: () => void; engine: () => CadRenderer | null };
+export type ViewportHandle = { fit: (view?: StandardView) => void; snapshot: () => void; snapshotData: () => string | null; state: () => { camera: ViewportState['camera'] }; select: (id: string | null) => void; selectFace: (id: string, face: number) => boolean; visible: (id: string, visible: boolean) => void; locateReview: (anchor: ReviewAnchor) => { meshId?: string; error?: string }; measure: (anchor: ReviewAnchor, signal: AbortSignal) => Promise<MeshMetrics>; exportModel: (format: 'glb' | 'stl' | 'obj') => Promise<Blob>; field: CadRenderer['setField']; refresh: () => void; engine: () => CadRenderer | null };
 export type { ViewMemory } from '../scene/initial-view';
-type Props = { memory?: { store: ViewMemory; part: string }; appearance?: { background: string; dark: boolean }; url?: string; name?: string; options: ViewOptions; quality?: StepQuality; onMeshes?: (meshes: MeshInfo[]) => void; onSelection?: (selection: Selection | null) => void; onPackage?: (info: PackageInfo | null) => void; onPreview?: (state: PreviewState) => void; label?: string };
+type Props = { memory?: { store: ViewMemory; part: string; file?: string }; appearance?: { background: string; dark: boolean }; url?: string; name?: string; options: ViewOptions; quality?: StepQuality; onMeshes?: (meshes: MeshInfo[]) => void; onSelection?: (selection: Selection | null) => void; onPackage?: (info: PackageInfo | null) => void; onPreview?: (state: PreviewState) => void; label?: string };
 export const Viewport = forwardRef<ViewportHandle, React.PropsWithChildren<Props>>(function Viewport({ memory, appearance, url, name, options, quality = 'standard', onMeshes, onSelection, onPackage, onPreview, label, children }, ref) {
   const host = useRef<HTMLDivElement>(null), engine = useRef<CadRenderer | null>(null);
   const appearanceRef = useRef(appearance); appearanceRef.current = appearance;
   const callbacks = useRef({ onMeshes, onSelection, onPackage, onPreview }); callbacks.current = { onMeshes, onSelection, onPackage, onPreview };
-  const [error, setError] = useState(''), [loading, setLoading] = useState(false), [ready, setReady] = useState(false);
+  const [error, setError] = useState(''), [loading, setLoading] = useState(false), [ready, setReady] = useState<CadRenderer>();
   useEffect(() => { if (appearance && ready) engine.current?.setAppearance(appearance.background, appearance.dark); }, [appearance?.background, appearance?.dark, ready]);
   const [progress, setProgress] = useState(() => tr('正在载入几何', 'Loading geometry')), [retry, setRetry] = useState(0);
   const cancel = useRef<AbortController | null>(null), shown = useRef('');
+  // A file can disappear briefly during an atomic publish or a failed preview.
+  const interrupted = useRef<{ file: string; view: NonNullable<ReturnType<CadRenderer['stance']>> } | null>(null);
+  const file = viewFile(memory?.file ?? name);
+  function clear() {
+    const view = engine.current?.stance(true);
+    if (view && shown.current) {
+      interrupted.current = { file: shown.current, view };
+      if (memory) memory.store.parts.set(viewSlot(memory.part, shown.current), view);
+    }
+    shown.current = '';
+    engine.current?.clearModel();
+    callbacks.current.onMeshes?.([]);
+  }
   useImperativeHandle(ref, () => ({ field: (group, pick) => engine.current?.setField(group, pick), refresh: () => engine.current?.refresh(), engine: () => engine.current, fit: view => engine.current?.fit(view), exportModel: format => engine.current ? engine.current.exportModel(format) : Promise.reject(new Error(tr('视口尚未就绪', 'The viewport is not ready yet'))),measure: (anchor, signal) => engine.current ? engine.current.measure(anchor, signal) : Promise.reject(new Error(tr('视口尚未就绪', 'The viewport is not ready yet'))), snapshot: () => { const link = document.createElement('a'); link.download = 'cad-viewport.png'; link.href = engine.current?.snapshot() || ''; link.click(); }, snapshotData: () => engine.current?.snapshot() ?? null, state: () => ({ camera: engine.current?.cameraState() ?? null }), select: id => engine.current?.select(id), selectFace: (id, face) => engine.current?.selectFace(id, face) ?? false, visible: (id, visible) => engine.current?.setVisible(id, visible), locateReview: anchor => engine.current?.locateReview(anchor) || { error: '视口尚未就绪' } }), []);
   useEffect(() => {
-    try { engine.current = new CadRenderer(host.current!, s => callbacks.current.onSelection?.(s)); setReady(true); }
+    try { engine.current = new CadRenderer(host.current!, s => callbacks.current.onSelection?.(s)); setReady(engine.current); }
     catch (e) { setError(tr(`无法创建三维视口：${(e as Error).message}`, `Cannot create the 3D viewport: ${(e as Error).message}`)); }
     return () => {
-      const stance = engine.current?.stance();
-      if (memory && stance) memory.store.parts.set(memory.part, stance);
+      const stance = engine.current?.stance(true);
+      if (memory && stance && shown.current) memory.store.parts.set(viewSlot(memory.part, shown.current), stance);
       engine.current?.dispose(); engine.current = null;
     };
   }, []);
@@ -35,11 +50,11 @@ export const Viewport = forwardRef<ViewportHandle, React.PropsWithChildren<Props
     if (!ready || !engine.current) return;
     const controller = new AbortController(); cancel.current = controller; let cancelled = false; setError(''); setProgress(tr('正在读取模型文件…', 'Reading model file…')); setLoading(false);
     // A new version of the file on screen replaces it only once it is ready, so a rebuild never blanks the canvas or moves the camera.
-    const keep = !!name && shown.current === name;
-    if (!keep) { engine.current.clearModel(); callbacks.current.onMeshes?.([]); }
+    const keep = !!url && !!file && shown.current === file;
+    if (!keep) clear();
     async function load() {
       callbacks.current.onPackage?.(null);
-      if (!url) { shown.current = ''; return; }
+      if (!url) return;
       callbacks.current.onPreview?.({ url, status: 'loading' });
       setLoading(true);
       try {
@@ -48,17 +63,19 @@ export const Viewport = forwardRef<ViewportHandle, React.PropsWithChildren<Props
         const group = name === 'assembly.json' ? await loadAssembly(await response.json(), options) : await loadModel(name || 'model.glb', await response.arrayBuffer(), options);
         if (cancelled || controller.signal.aborted) { group.traverse(o => { const object = o as { geometry?: { dispose(): void }; material?: { dispose(): void } | { dispose(): void }[] }; object.geometry?.dispose(); if (object.material) (Array.isArray(object.material) ? object.material : [object.material]).forEach(m => m.dispose()); }); if (!cancelled) { setError(tr('预览已取消，可点击重试', 'Preview cancelled. Click to retry')); callbacks.current.onPreview?.({ url, status: 'error', error: tr('预览已取消', 'Preview cancelled') }); } return; }
         const { grow, stance } = initialView(memory, !!shown.current);
-        const meshes = engine.current!.setModel(group, keep, undefined, grow, stance);
-        shown.current = name ?? '';
+        const resume = file && interrupted.current?.file === file ? interrupted.current.view : undefined;
+        const meshes = engine.current!.setModel(group, keep, undefined, grow && !resume && !stance?.frame, resume ?? stance);
+        interrupted.current = null;
+        shown.current = file;
         if (appearanceRef.current) engine.current!.setAppearance(appearanceRef.current.background, appearanceRef.current.dark);
         callbacks.current.onMeshes?.(meshes);
         callbacks.current.onPackage?.(group.userData.scenePackage || null);
         callbacks.current.onPreview?.({ url, status: 'ready', identity: group.userData.previewIdentity });
-      } catch (e) { if (!cancelled) { shown.current = ''; const message = controller.signal.aborted ? tr('预览已取消，可点击重试', 'Preview cancelled. Click to retry') : (e as Error).message; setError(message); callbacks.current.onMeshes?.([]); engine.current?.clearModel(); callbacks.current.onPreview?.({ url, status: 'error', error: message }); } }
+      } catch (e) { if (!cancelled) { const message = controller.signal.aborted ? tr('预览已取消，可点击重试', 'Preview cancelled. Click to retry') : (e as Error).message; setError(message); clear(); callbacks.current.onPreview?.({ url, status: 'error', error: message }); } }
       finally { if (!cancelled) setLoading(false); }
     }
     void load(); return () => { cancelled = true; controller.abort(); };
-  }, [url, name, ready, quality, retry]);
+  }, [url, name, file, ready, quality, retry]);
   useEffect(() => { engine.current?.setOptions(options); }, [options, ready]);
   return <div className="viewport" aria-busy={loading}><div className="canvas-host" ref={host}/>{label && <span className="viewport-label">{label}</span>}
     {children}
@@ -66,6 +83,6 @@ export const Viewport = forwardRef<ViewportHandle, React.PropsWithChildren<Props
       <span>{memory ? tr('导入模型或描述零件', 'Import a model or describe a part') : tr('在文件中设置参考模型', 'Set a reference model in Files')}</span></div>}
     {loading && <div className="viewport-notice"><LoaderCircle className="spin" size={17}/>{progress}<button className="text-button" onClick={() => cancel.current?.abort()}>{tr('取消预览', 'Cancel preview')}</button></div>}
     {error && <div className="viewport-error"><AlertCircle size={22}/><strong>{tr('预览暂不可用', 'Preview unavailable')}</strong><p>{error}</p><button className="button" onClick={() => setRetry(n => n + 1)}>{tr('重试预览', 'Retry preview')}</button></div>}
-    <div className="axis-widget"><button title={tr('俯视图', 'Top view')} onClick={() => engine.current?.fit('top')} className="axis-z">Z</button><button title={tr('右视图', 'Right view')} onClick={() => engine.current?.fit('right')} className="axis-x">X</button><button title={tr('前视图', 'Front view')} onClick={() => engine.current?.fit('front')} className="axis-y">Y</button><i/></div>
+    {ready && <OrientationWidget engine={ready}/>}
   </div>;
 });

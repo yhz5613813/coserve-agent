@@ -1,5 +1,4 @@
 - button "返回 @fixture/live-client": "@fixture/live-client"
-- button "夹具操作"
 - heading "@fixture/live-client" [level=3]
 - text: 夹具标签
 - paragraph:
@@ -7,6 +6,7 @@
 - paragraph:
   - code: "@fixture/live-client"
 - paragraph: 示例配置项
+- button "夹具操作"
 - form "动态插件配置":
   - text: 问候语
   - textbox "问候语": 你好

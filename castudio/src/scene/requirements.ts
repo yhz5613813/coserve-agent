@@ -1,7 +1,7 @@
 import type { Face, Surface } from './changes';
 import { dimension, type RowReading } from './measurements';
 import { tr } from '../../shared/i18n';
-import { canonicalRow } from '../../shared/constraint-rows';
+import { canonicalRow, referenceConstraint } from '../../shared/constraint-rows';
 
 type Cylinder = Face & { surface: Extract<Surface, { kind: 'cylinder' }> };
 type Reading = ReturnType<typeof requirement> & { status: 'pass' | 'fail' | 'unknown'; actual: string; faces: Face[] };
@@ -23,7 +23,7 @@ export function splitConfirmed(rows: string[]) {
   const numeric: string[] = [];
   const references: ReturnType<typeof requirement>[] = [];
   for (const row of rows) {
-    if (row.includes('【参考】')) references.push(requirement(row.replaceAll('【参考】','').trim()));
+    if (referenceConstraint(row)) references.push(requirement(row.replaceAll('【参考】','').trim()));
     else numeric.push(row);
   }
   return { numeric, references };
@@ -243,13 +243,20 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
   const box = !current && !shaft && planarEnvelope(faces);
   return rows.map(row => {
     const inspected = published?.get(row);
+    const { title, evidence } = requirement(row);
+    // A scalar reading can disprove a compound row, but cannot prove a visual inference.
+    // A drawing pin or a named datum alone carries no such claim.
+    const inferred = /推断|推测|推定|看似|疑似|目测|看起来|\b(?:inferred|assumed|appears?|looks?|seems?|visually)\b/i.test(title);
+    const visual = /照片|图片|图中|图示|从图|按图|可见|渲染图|视图|\b(?:photo(?:graph)?|image|picture|render(?:ing)?|visible|view)\b/i.test(title);
+    const relation = /位置|位于|朝向|[左右前后上下]侧|[上下前后]方|偏[左右上下]|形状|外形|轮廓|弧形|圆形|矩形|椭圆|凸起|凹陷|\b(?:position|located|left|right|above|below|behind|facing|shape|shaped|outline|profile|oval|round|curved|circular|rectangular)\b/i.test(title);
+    if (inspected?.ok !== false && (inferred || (visual && relation)))
+      return { title, evidence, actual: tr('图示关系待核对', 'Visual inference requires review'), status: 'unknown', faces: [] };
     if (inspected?.ok !== undefined) {
-      const { title, evidence } = requirement(row);
       return { title, evidence, actual: tr('STEP 实测 · ', 'STEP measured · ') + inspected.values.join(' / '), status: inspected.ok ? 'pass' : 'fail', faces: [] };
     }
-    const reading = recognize(row);
-    // An inspection that could not judge the row keeps its reason when the face recognizers know no more.
-    return inspected && reading.status === 'unknown' ? { ...reading, actual: unjudged(inspected.reason) } : reading;
+    // An unresolved STEP binding must not acquire a verdict from a similarly sized preview feature.
+    if (inspected) return { title, evidence, actual: unjudged(inspected.reason), status: 'unknown', faces: [] };
+    return recognize(row);
   });
   function recognize(row: string): Reading {
     const { title, evidence } = requirement(row);
@@ -445,5 +452,9 @@ export function verify(rows: string[], current: ReturnType<typeof plate>, prior?
 
 /** The inspector's reason for an unjudged row, in the user's terms. */
 function unjudged(reason?: string) {
+  if (reason && /anchor|ambiguous subject|confirmed (face|location|point)|selected faces/i.test(reason))
+    return tr('无法唯一定位被测对象，请核对特征和基准', 'Check which feature and datum the dimension refers to');
+  if (reason && /ray|normal is measurement|pitch|projection|direction/i.test(reason))
+    return tr('请核对测量方法和基准方向', 'Check the measurement method and datum direction');
   return reason?.startsWith('Face numbering changed') ? tr('模型结构已变化，原检测面无法对应，需重新检查', 'Model topology changed; the inspected faces no longer match. Re-run the check') : tr('检测未能判定，需重新检查', 'Inspection was inconclusive. Re-run the check');
 }

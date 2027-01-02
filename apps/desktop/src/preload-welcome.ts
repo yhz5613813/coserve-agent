@@ -25,7 +25,7 @@ const api: WelcomeApi = {
     ipcRenderer.on(WELCOME_IPC.state, receive)
     return () => { ipcRenderer.removeListener(WELCOME_IPC.state, receive) }
   },
-  saveApiKey: (value: string, baseURL?: string) => ipcRenderer.invoke(WELCOME_IPC.saveApiKey, value, baseURL) as Promise<WelcomeSaveResult>,
+  saveApiKey: (value, profile) => ipcRenderer.invoke(WELCOME_IPC.saveApiKey, value, profile) as Promise<WelcomeSaveResult>,
   projectsFolder: () => ipcRenderer.invoke(WELCOME_IPC.projectsFolder) as Promise<string | undefined>,
   chooseProjectsFolder: () => ipcRenderer.invoke(WELCOME_IPC.chooseProjectsFolder) as Promise<WelcomeFolderResult>,
   skip: () => ipcRenderer.invoke(WELCOME_IPC.skip) as Promise<void>,

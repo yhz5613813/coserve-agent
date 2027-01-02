@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { Box3 } from 'three';
 import { CadRenderer, type ViewOptions } from '../scene/renderer';
 import { loadModel } from '../scene/loaders';
+import { OrientationWidget } from './OrientationWidget';
 import { StageCard, StageContext } from './Stage';
 import { tr } from '../../shared/i18n';
 
@@ -26,7 +27,7 @@ export function FeatureReplay({ project, run, names, options, appearance, publis
   /** Hands over to the main viewport at rest and in the same view. */
   const leave = () => {
     const main = view.current?.engine();
-    if (main?.size()) { main.settle(); if (moved.current && renderer.current) main.look(renderer.current); }
+    if (main?.size()) { main.settle(); if (moved.current && renderer.current) main.look(renderer.current, true); }
     finish();
   };
   useEffect(() => {
@@ -50,8 +51,12 @@ export function FeatureReplay({ project, run, names, options, appearance, publis
         if (signal.aborted) return;
         // Oversized stock affects only its own frame. All cuts share the finished part's scale.
         const box = frame.clone().expandByObject(group), engine = renderer.current!;
-        if (i === 0) { engine.setModel(group, false, box); engine.grow(); }
-        else engine.advance(group, box, step * .72, moved.current);
+        if (i === 0) {
+          engine.setModel(group, false, box);
+          const main = view.current?.engine();
+          if (!first && main?.size()) engine.look(main, true);
+          else engine.grow();
+        } else engine.advance(group, box, step * .72, !first || moved.current);
         setIndex(i);
         timer = setTimeout(i + 1 === names.length ? () => setPlayed(true) : () => void show(i + 1), i === 0 ? 1020 : step);
       } catch (error) {
@@ -64,9 +69,18 @@ export function FeatureReplay({ project, run, names, options, appearance, publis
     }
     try { renderer.current = new CadRenderer(host.current!, () => {}); }
     catch { finish(); return; }
-    renderer.current.controls.addEventListener('start', () => { moved.current = true; });
+    const interaction = () => { moved.current = true; };
+    renderer.current.controls.addEventListener('start', interaction);
+    const node = host.current!.parentElement!;
+    node.addEventListener('click', interaction);
+    node.addEventListener('keydown', interaction);
     void show(0);
-    return () => { controller.abort(); clearTimeout(timer); renderer.current?.dispose(); renderer.current = null; };
+    return () => {
+      controller.abort(); clearTimeout(timer);
+      node.removeEventListener('click', interaction);
+      node.removeEventListener('keydown', interaction);
+      renderer.current?.dispose(); renderer.current = null;
+    };
   }, [project, run]);
   // The finished shape stays until the published model replaces it, so a first build never leaves an empty canvas in between.
   useEffect(() => {
@@ -80,7 +94,10 @@ export function FeatureReplay({ project, run, names, options, appearance, publis
     renderer.current?.setOptions(options);
   }, [appearance.background, appearance.dark, options]);
   return <>
-    <div ref={host} className="feature-replay" style={{ visibility: index < 0 && !first ? 'hidden' : 'visible' }}/>
+    <div className="feature-replay" data-playing={index >= 0 || undefined} style={{ visibility: index < 0 && !first ? 'hidden' : 'visible' }}>
+      <div ref={host} className="canvas-host"/>
+      {index >= 0 && renderer.current && <OrientationWidget engine={renderer.current}/>}
+    </div>
     <StageCard title={reached.published ? tr('特征回放', 'Feature replay') : tr('候选件回放', 'Candidate replay')} badge={`${index + 1} / ${names.length}`} tone="info"
       aside={<button className="text-button" onClick={leave}>{tr('跳过', 'Skip')}</button>}>
       <div className="feature-name">{names[index] ?? tr('正在载入', 'Loading')}</div>

@@ -190,3 +190,159 @@ describe('native CAD workspace integration', () => {
     expect(controller.snapshot.getSnapshot().openRequests[a]?.path).toBe('a.step')
   })
 })
+
+it('restores only the owning edit target after a historical preview and drops undone targets', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const id = 'a' as SessionId, other = 'b' as SessionId
+  const target = { projectId: 'p', part: 'l-bracket', partId: 'L' }
+  const preview = { projectId: 'p', part: 'z-bracket', partId: 'Z', revision: 'old', readOnly: true }
+  const request = () => controller.snapshot.getSnapshot().openRequests[id]
+  controller.syncTarget(id, target)
+  controller.requestOpen(id, preview)
+  controller.syncTarget(id, { ...target })
+  expect(request()).toMatchObject(preview)
+  controller.syncTarget(other, { ...target, part: 'other' })
+  controller.dismissReference(id, request()!.seq)
+  expect(request()).toMatchObject(target)
+  expect(request()?.readOnly).toBeUndefined()
+  controller.syncTarget(id, undefined)
+  expect(request()).toBeUndefined()
+  expect(controller.snapshot.getSnapshot().openRequests[other]?.part).toBe('other')
+})
+
+it('opens a newly selected target over a reference and ignores the late close from that preview', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const id = 'a' as SessionId
+  controller.requestOpen(id, { projectId: 'p', part: 'z-bracket', revision: 'old', readOnly: true })
+  controller.syncTarget(id, { projectId: 'p', part: 'l-bracket', partId: 'L' }, 'select')
+  controller.dismissReference(id, 1)
+  expect(controller.snapshot.getSnapshot().openRequests[id]).toMatchObject({ seq: 2, part: 'l-bracket', partId: 'L' })
+})
+
+it('ignores the initial status when a later service event arrived first', async () => {
+  const status = Promise.withResolvers<StudioServiceStatus>()
+  const controller = new CadController({ ...harness().transport, service: {
+    restart: async () => {}, status: () => status.promise,
+    onStatus(listener) { listener({ state: 'ready' }); return () => {} },
+  } }, async () => {})
+  status.resolve({ state: 'starting' })
+  await status.promise
+  expect(controller.snapshot.getSnapshot().service?.state).toBe('ready')
+})
+
+it('consumes only a matching one-shot request without forgetting the edit target or active preview', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const a = 'a' as SessionId, b = 'b' as SessionId
+  const target = { projectId: 'root', part: 'lid', partId: 'lid-id' }
+  controller.requestOpen(a, { projectId: 'root', path: 'old.step' })
+  controller.syncTarget(a, target, 'select')
+  controller.requestOpen(b, { ...target, readOnly: true, revision: 'old' })
+  controller.acknowledgeOpen(a, 1)
+  controller.acknowledgeOpen(b, 2)
+  controller.acknowledgeOpen(b, 3)
+  expect(controller.snapshot.getSnapshot().openRequests[a]?.seq).toBe(2)
+  controller.acknowledgeOpen(a, 2)
+  controller.syncTarget(a, target)
+  expect(controller.snapshot.getSnapshot().openRequests[a]).toBeUndefined()
+  expect(controller.snapshot.getSnapshot().openRequests[b]?.seq).toBe(3)
+  controller.requestOpen(a, { ...target, readOnly: true, revision: 'old' })
+  controller.dismissReference(a, 4)
+  expect(controller.snapshot.getSnapshot().openRequests[a]).toMatchObject({ ...target, seq: 5 })
+})
+
+it('keeps a read-only result open during background target changes and returns to the latest target', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const session = 'chat' as SessionId
+  const request = () => controller.snapshot.getSnapshot().openRequests[session]
+  controller.syncTarget(session, { projectId: 'p', part: 'a', partId: 'id-a', revision: 'r1' }, 'select')
+  controller.requestOpen(session, { projectId: 'p', part: 'b', partId: 'id-b', revision: 'r0', readOnly: true })
+  const preview = request()!
+  controller.syncTarget(session, { projectId: 'p', part: 'a' })
+  expect(request()).toEqual(preview)
+  controller.syncTarget(session, { projectId: 'p', part: 'c', partId: 'id-c' })
+  expect(request()).toEqual(preview)
+  controller.dismissReference(session, preview.seq)
+  expect(request()).toEqual({ sessionId: session, seq: 3, projectId: 'p', part: 'c', partId: 'id-c' })
+})
+
+it('distinguishes the pending composer target from both the open result and the committed binding', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const session = 'pending' as SessionId
+  const target = () => controller.snapshot.getSnapshot().editTargets?.[session]
+  controller.syncTarget(session, { projectId: 'p', part: 'a' })
+  const pending = { projectId: 'p', part: 'b', partId: 'id-b', revision: null }
+  controller.syncTarget(session, pending, 'select')
+  controller.acknowledgeOpen(session, 2)
+  expect(target()).toEqual(pending)
+  controller.requestOpen(session, { projectId: 'p', part: 'c', partId: 'id-c', readOnly: true })
+  expect(target()).toEqual(pending)
+  controller.syncTarget(session, { projectId: 'p', part: 'b' })
+  expect(target()).toEqual({ projectId: 'p', part: 'b', partId: 'id-b' })
+  expect(controller.snapshot.getSnapshot().openRequests[session]?.part).toBe('c')
+  controller.syncTarget(session, undefined)
+  expect(target()).toBeUndefined()
+})
+
+it('stages only a verified creation and reads the current selection version without binding', async () => {
+  const { transport } = harness()
+  const row = { id: 'p--lid', partId: 'new', slug: 'lid', name: 'Lid' }
+  const request = vi.fn(async (path: string) => path.endsWith('/parts') ? [row] : { partId: 'old', relationVersion: 4 })
+  const controller = new CadController({ ...transport, request }, async () => {})
+  const session = 'chat' as SessionId
+  await expect(controller.createdPart('p', session, 'new', 'lid', 'stale')).resolves.toMatchObject({ part: row, expectedVersion: 4 })
+  await expect(controller.createdPart('p', session, 'old', 'lid', 'stale')).rejects.toThrow('stale')
+  await expect(controller.createdPart('p', session, 'new', 'other', 'stale')).rejects.toThrow('stale')
+  expect(request).toHaveBeenCalledWith('/api/projects/p/target?selection=1&client=chat')
+  expect(controller.snapshot.getSnapshot().openRequests).toEqual({})
+})
+
+it('requests a fresh part without binding and refuses to reuse a name', async () => {
+  const { transport } = harness()
+  const row = { id: 'p--lid', partId: 'new', slug: 'lid', name: 'Lid' }
+  const request = vi.fn<StudioBridge['request']>().mockResolvedValueOnce([row]).mockResolvedValueOnce([]).mockResolvedValueOnce(row)
+  const controller = new CadController({ ...transport, request }, async () => {})
+  await expect(controller.createPart('p', 'LID', 'taken', 'stale')).rejects.toThrow('taken')
+  expect(request).toHaveBeenCalledOnce()
+  await expect(controller.createPart('p', 'Lid', 'taken', 'stale')).resolves.toMatchObject(row)
+  expect(request).toHaveBeenLastCalledWith('/api/projects/p/parts', 'POST', { name: 'Lid', fresh: true })
+})
+
+it('retires deleted identities across sessions without clearing a replacement or restoring a deleted target', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const a = 'a' as SessionId, b = 'b' as SessionId
+  const old = { projectId: 'p', part: 'lid', partId: 'gone' }
+  const next = { ...old, partId: 'replacement' }
+  controller.syncTarget(a, next)
+  controller.requestOpen(a, { ...old, readOnly: true })
+  controller.syncTarget(b, old)
+  controller.requestOpen(b, { ...next, readOnly: true })
+  controller.partDeleted('p', 'gone', 'lid')
+  const state = controller.snapshot.getSnapshot()
+  expect(state.openRequests[a]).toMatchObject(next)
+  expect(state.openRequests[b]).toMatchObject({ ...next, readOnly: true })
+  expect(state.editTargets?.[b]).toBeUndefined()
+  controller.dismissReference(b, state.openRequests[b]!.seq)
+  expect(controller.snapshot.getSnapshot().openRequests[b]).toBeUndefined()
+})
+
+it('keeps distinct POSIX workspace names separate and folds Windows drive and UNC paths', () => {
+  const projects = [
+    { id: 'a', name: 'a', workspacePath: '/Users/test/Cad', workspaceUrl: 'a' },
+    { id: 'b', name: 'b', workspacePath: '/Users/test/cad', workspaceUrl: 'b' },
+    { id: 'c', name: 'c', workspacePath: '//SERVER/Share/Case', workspaceUrl: 'c' },
+  ]
+  expect(projectForWorkspace(projects, '/Users/test/cad/')?.id).toBe('b')
+  expect(projectForWorkspace(projects, '//server/share/case')?.id).toBe('c')
+})
+
+it('clears the staged revision without reopening the already active part on restore', () => {
+  const controller = new CadController(harness().transport, async () => {})
+  const session = 'committed' as SessionId
+  controller.syncTarget(session, { projectId: 'p', part: 'lid', partId: 'id-lid', revision: 'r1' }, 'select')
+  controller.acknowledgeOpen(session, 1)
+  controller.syncTarget(session, { projectId: 'p', part: 'lid', partId: 'id-lid' })
+  expect(controller.snapshot.getSnapshot().editTargets?.[session]).toEqual({ projectId: 'p', part: 'lid', partId: 'id-lid' })
+  expect(controller.snapshot.getSnapshot().openRequests[session]).toBeUndefined()
+  controller.syncTarget(session, { projectId: 'p', part: 'lid', partId: 'id-lid', revision: 'r2' }, 'select')
+  expect(controller.snapshot.getSnapshot().openRequests[session]).toMatchObject({ seq: 2, part: 'lid', revision: 'r2' })
+})

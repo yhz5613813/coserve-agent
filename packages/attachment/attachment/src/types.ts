@@ -9,6 +9,8 @@ export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/
 
 /** Durable, serializable reference to one immutable normalized image. */
 export interface ImageAttachmentRef {
+  /** Show this occurrence inline without also exposing the local image cache path to the model. */
+  access?: 'inline-only'
   /** Opaque storage identifier; never a filesystem path or bearer URL. */
   attachmentId: AttachmentId
   /** Media type verified from the stored bytes. */
@@ -43,6 +45,8 @@ export interface FileAttachmentRef {
   name: string
   /** Exact byte length. */
   bytes: number
+  /** A workspace-owned tool reads this occurrence. Omit the storage address from model requests. */
+  access?: 'tool-only'
 }
 
 /** Base64-encoded file upload accompanying one wire request. */

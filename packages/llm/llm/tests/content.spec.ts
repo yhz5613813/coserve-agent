@@ -181,6 +181,7 @@ describe('model-facing image access', () => {
       mapped,
       attachment,
     )).toEqual({ readonlyPath: '/workspace/.attachments/object' })
+    expect(resolveImageAttachmentAccess(attachments, mapped, { ...attachment, access: 'inline-only' })).toBeUndefined()
     expect(resolveImageAttachmentAccess(
       attachments,
       () => undefined,
@@ -353,6 +354,18 @@ describe('file projection', () => {
     Object.freeze(content[1])
     Object.freeze(content)
     expect(contentHasFile(content)).toBe(true)
+  })
+
+  it('keeps tool-only occurrences path-free even when the same file is also attached normally', () => {
+    const file = fileBlock('plate.step')
+    const reference = { ...file, attachment: { ...file.attachment, access: 'tool-only' as const } }
+    const input: RequestUserInput = { role: 'user', content: [reference, file] }
+    const expected = '[File "plate.step" (42 bytes). Use the workspace tool for this attachment.]'
+    expect(fileHandleText(reference.attachment, undefined)).toBe(expected)
+    expect(projectFilesToText([input], () => '/private/plate.step')[0]?.content).toEqual([
+      { type: 'text', text: expected },
+      { type: 'text', text: fileHandleText(file.attachment, '/private/plate.step') },
+    ])
   })
 
   it('renders the handle with the read path or the explicit no-path fallback', () => {

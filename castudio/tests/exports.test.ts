@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { createServer } from 'node:http';
@@ -9,7 +11,8 @@ import { createApp } from '../server/app.js';
 import { Events } from '../server/events.js';
 import { exportRoutes } from '../server/exports.js';
 import { History } from '../server/history.js';
-import { Store, scanArtifacts } from '../server/storage.js';
+import { isNativeBoundaryVerification, isNativeSamplingTolerance } from '../shared/types.js';
+import { Store, jsonWrite, scanArtifacts } from '../server/storage.js';
 
 async function tempRoot() { const base = path.resolve('.studio/test-runs'); await fs.mkdir(base, { recursive: true }); return fs.mkdtemp(path.join(base, 'exports-')); }
 async function listen(app: express.Express) {
@@ -22,6 +25,233 @@ const post = async (base: string, format: string, name: string, body: Uint8Array
 };
 const glb = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(20)]);
 
+test('provider menu selections stay bound to the STEP, publication and design record until save', async t => {
+  const root = await tempRoot(), store = new Store(root);
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  await store.init();
+  const {id,partId} = await store.createProject('provider'), workspace = store.workspace(id);
+  const history = new History(store), app = express();
+  app.use(express.json());
+  exportRoutes(app,store,history,async (_id,fn)=>fn(),new Events());
+  app.use((e:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(e.status || 500).send(e.message));
+  const provider = 'fixture', folder = path.join(root,'native-plugins',provider);
+  await fs.mkdir(path.join(folder,'client'),{recursive:true});
+  await fs.writeFile(path.join(folder,'provider.json'),JSON.stringify({apiVersion:1,id:provider,version:'1',entry:'provider.ts',settings:'client/settings.json',format:'CATPart',resources:[]}));
+  for (const file of ['client/settings.json','config.json']) await fs.writeFile(path.join(folder,file),'{}');
+  await fs.writeFile(path.join(folder,'provider.ts'),`
+    import { promises as fs } from 'node:fs';
+    export function createProvider(host) {
+      return {
+        async actions(input) {
+          await host.modelRecord(input.root,input.source,input.bytes,input.archive,input.readPublished);
+          return {offers:[{id:'convert',source:true},{id:'standalone',source:false},{id:'missing',source:true},{id:'legacy',source:true},{id:'bores',source:true},
+            {id:'reference-frames',source:true},{id:'record-frames',source:true}],warnings:[]};
+        },
+        async exportModel(action,input,parameters) {
+          if (input?.reportBoundaryVerification || input?.reportSamplingTolerance) throw new Error('Unexpected CATIA reporter');
+          if (!input) return Buffer.from(action);
+          await fs.appendFile(input.root+'/calls',action);
+          if (parameters.edit) await fs.writeFile(input.root+'/'+parameters.edit,'changed');
+          if (input.resolveComponent) {
+            if (input.reportMethod || input.reportLinks || input.reportBores || input.reportHistory || input.reportFrames) throw new Error('Unexpected assembly reporter');
+            const leaf = await input.resolveComponent(JSON.parse(input.bytes).components[0].children[0]);
+            if (leaf.readPublished) return leaf.readPublished(leaf.archive+'/studio-build-manifest.json');
+            return leaf.bytes;
+          }
+          if (action==='convert') input.reportLinks({linked:[{name:'Width',root:'WidthRoot',path:input.root}],unbound:['Radius'],archive:input.archive});
+          if (action==='missing') input.reportLinks({linked:[],unbound:['Depth']});
+          if (action==='reference-frames') input.reportMethod(parameters.selected);
+          if (action==='reference-frames') input.reportFrames([{prefix:'Frame 01',groupName:'Frame 01',referenceOnly:true,
+            dimensions:{width:'F01_Width',depth:'F01_Depth',height:'F01_Height'}}]);
+          if (action==='record-frames') input.reportFrames([{prefix:'Frame 01',groupName:'Frame 01 A B',referenceOnly:true,
+            workplaneId:'plane:1',workplaneLabel:'A / B',multipleSources:true,mergedPlacements:true}],
+            [{workplaneId:'plane:2',workplaneLabel:'A / B'}]);
+          if (action==='bores') input.reportBores([{bodyName:'Body',treeName:'Hole',positionSketch:'Position',startPlane:'Plane',
+            diameterMm:9,fixedDepthMm:5,localSegment:true,sketchCenterMm:[12,8],sketchInPart:{originMm:[0,0,-1],x:[1,0,0],y:[0,1,0]}}]);
+          return input.bytes;
+        }
+      };
+    }`);
+  const server = await listen(app);
+  t.after(()=>server.close());
+  const url = server.url+'/api/projects/'+id+'/native-export', source = 'part.step';
+  const menu = async (file=source)=>(await (await fetch(url+'/actions?path='+encodeURIComponent(file))).json()).offers;
+  const send = (offer:{id:string;token?:string},file?:string,edit?:string,selected?:string)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({provider,action:offer.id,path:file,token:offer.token,parameters:{edit,selected}})});
+  const archive = 'builds/01234567-abcd-9876-6543-0123456789ab', manifest = archive+'/studio-build-manifest.json';
+  const bytes = Buffer.from('same shape'), source_sha256 = createHash('sha256').update(bytes).digest('hex');
+  await fs.mkdir(path.join(workspace,archive),{recursive:true});
+  const record = (revision:string)=>fs.writeFile(path.join(workspace,manifest),JSON.stringify({source_sha256,revision}));
+  const publish = (requestId:string,base:string|null)=>history.publish(id,{requestId,archive,primarySource:'model.py',sources:['model.py']},new Map([[source,bytes]]),base);
+  await fs.writeFile(path.join(workspace,'model.py'),'model');
+  await record('A');
+  const a = await publish('A',null);
+  const [old] = await menu();
+  await record('B');
+  const b = await publish('B',a.id);
+  assert.equal((await send(old,source)).status,409);
+  const [current,standalone] = await menu();
+  assert.equal(current.format,'CATPart');
+  assert.equal(standalone.format,'CATPart');
+  await fs.writeFile(path.join(workspace,source),'edited');
+  assert.equal((await send(current,source)).status,409);
+  await fs.writeFile(path.join(workspace,source),bytes);
+  const draft = archive+'/draft.step';
+  await fs.writeFile(path.join(workspace,draft),bytes);
+  const [live] = await menu(draft);
+  await record('C');
+  assert.equal((await send(live,draft)).status,409);
+  await assert.rejects(fs.stat(path.join(workspace,'calls')),{code:'ENOENT'});
+  assert.equal((await send(current,source,source)).status,409);
+  await assert.rejects(fs.stat(path.join(workspace,'exports')),{code:'ENOENT'});
+  await fs.writeFile(path.join(workspace,source),bytes);
+  const converted = await send(current,source);
+  assert.equal(converted.status,201);
+  const saved = await converted.json(), parameterLinks = {linked:[{name:'Width',root:'WidthRoot'}],unbound:['Radius']};
+  const receipt = async (file:string)=>JSON.parse(await fs.readFile(path.join(workspace,file+'.json'),'utf8'));
+  const files = (file:string)=>fs.readdir(path.dirname(path.join(workspace,file)));
+  assert.deepEqual(saved.parameterLinks,parameterLinks);
+  assert.deepEqual(await fs.readFile(path.join(workspace,saved.path)),bytes);
+  assert.deepEqual(await receipt(saved.path),{version:1,file:saved.name,provider,action:'convert',source,revision:b.id,sourceSha256:source_sha256,parameterLinks});
+  const [,,missing,legacy,bores,frames,recorded] = await menu(draft);
+  const custom = await (await send(frames,draft)).json();
+  assert.equal(custom.parameterLinks,undefined);
+  assert.deepEqual(custom.referenceFrames,[{prefix:'Frame 01',groupName:'Frame 01',referenceOnly:true,
+    dimensions:{width:'F01_Width',depth:'F01_Depth',height:'F01_Height'}}]);
+  assert.deepEqual(await receipt(custom.path),{version:1,file:custom.name,provider,action:'reference-frames',source:draft,
+    sourceSha256:source_sha256,referenceFrames:custom.referenceFrames});
+  for (const selected of ['control-net','surface-native','future-method','invalid/method']) {
+    const result=await (await send(frames,draft,undefined,selected)).json();
+    const report=await receipt(result.path);
+    assert.equal(report.action,'reference-frames');
+    assert.equal(result.method,selected==='invalid/method' ? undefined : selected);
+    assert.equal(report.method,result.method);
+    assert.deepEqual(report.referenceFrames,custom.referenceFrames);
+  }
+  const named=await (await send(recorded,draft)).json();
+  assert.deepEqual(named.unrepresentedWorkplanes,[{workplaneId:'plane:2',workplaneLabel:'A / B'}]);
+  assert.deepEqual(named.referenceFrames,[{prefix:'Frame 01',groupName:'Frame 01 A B',referenceOnly:true,
+    workplaneId:'plane:1',workplaneLabel:'A / B',multipleSources:true,mergedPlacements:true}]);
+  assert.deepEqual(await receipt(named.path),{version:1,file:named.name,provider,action:'record-frames',source:draft,
+    sourceSha256:source_sha256,referenceFrames:named.referenceFrames,unrepresentedWorkplanes:named.unrepresentedWorkplanes});
+  const indexed = await (await send(bores,draft)).json();
+  assert.equal(indexed.parameterLinks,undefined);
+  assert.equal(indexed.reconstructedBores[0].localSegment,true);
+  assert.equal(indexed.reconstructedBores[0].fixedDepthMm,5);
+  assert.deepEqual(await receipt(indexed.path),{version:1,file:indexed.name,provider,action:'bores',source:draft,
+    sourceSha256:source_sha256,reconstructedBores:indexed.reconstructedBores});
+  const unbound = await (await send(missing,draft)).json();
+  assert.deepEqual(await receipt(unbound.path),{version:1,file:unbound.name,provider,action:'missing',source:draft,
+    sourceSha256:source_sha256,parameterLinks:{linked:[],unbound:['Depth']}});
+  const silent = await (await send(legacy,draft)).json();
+  assert.deepEqual(await files(silent.path),[silent.name]);
+  assert.equal(standalone.token,undefined);
+  const independent = await send(standalone);
+  assert.equal(independent.status,201);
+  const standaloneResult = await independent.json();
+  assert.equal(standaloneResult.parameterLinks,undefined);
+  assert.deepEqual(await files(standaloneResult.path),[standaloneResult.name]);
+  assert.equal((await send({id:'convert'},source)).status,409);
+
+  const assembly = 'assembly.json', pose = {position:[0,0,0],rotation:[0,0,0]};
+  const saveAssembly = (pin={})=>fs.writeFile(path.join(workspace,assembly),JSON.stringify({version:2,components:[
+    {id:'group',...pose,children:[{id:'leaf',part:'default',path:source,...pose,...pin}]},
+  ]}));
+  await saveAssembly();
+  const [group] = await menu(assembly);
+  await record('D');
+  assert.equal((await send(group,assembly)).status,409);
+  const [latest] = await menu(assembly);
+  assert.equal((await send(latest,assembly,source)).status,409);
+  await fs.writeFile(path.join(workspace,source),bytes);
+  const restored = await history.restorePublication(id,a.id,b.id,'restore');
+  await saveAssembly({partId,revision:restored.id});
+  assert.equal((await send(latest,assembly)).status,409);
+  const [pinned] = await menu(assembly);
+  await fs.writeFile(path.join(workspace,source),'workspace edit');
+  const response = await send(pinned,assembly);
+  assert.equal(response.status,201);
+  const groupResult = await response.json();
+  assert.deepEqual(await files(groupResult.path),[groupResult.name]);
+  assert.equal(JSON.parse(await fs.readFile(path.join(workspace,groupResult.path),'utf8')).revision,'A');
+});
+
+test('single CATPart persists sampling limits and native boundary verification independently of links', async t => {
+  const root=await tempRoot(), store=new Store(root), app=express();
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  await store.init();
+  const {id}=await store.createProject('boundary'), workspace=store.workspace(id);
+  const source='part.step', provider='coserve-catia', folder=path.join(root,'native-plugins',provider);
+  await fs.writeFile(path.join(workspace,source),'original');
+  await fs.mkdir(path.join(folder,'client'),{recursive:true});
+  await fs.writeFile(path.join(folder,'provider.json'),JSON.stringify({apiVersion:1,id:provider,version:'1',entry:'provider.ts',settings:'client/settings.json',format:'CATPart',resources:[]}));
+  for (const file of ['client/settings.json','config.json']) await fs.writeFile(path.join(folder,file),'{}');
+  await fs.writeFile(path.join(folder,'provider.ts'),`
+    export function createProvider() {
+      return {
+        async actions() { return {offers:[{id:'convert',source:true}],warnings:[]}; },
+        async exportModel(action,input,{reports,limits=[],proofFirst}) {
+          if (action==='standalone' && input===undefined) return Buffer.from('standalone');
+          if (proofFirst) input.reportBoundaryVerification(reports.shift());
+          for (const limit of limits) input.reportSamplingTolerance(limit);
+          for (const report of reports) input.reportBoundaryVerification(report);
+          return input.bytes;
+        }
+      };
+    }`);
+  app.use(express.json());
+  exportRoutes(app,store,new History(store),async (_id,fn)=>fn(),new Events());
+  app.use((e:Error & {status?:number},_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(e.status || 500).send(e.message));
+  const server=await listen(app);
+  t.after(()=>server.close());
+  const url=server.url+'/api/projects/'+id+'/native-export';
+  const {offers:[{token}]}=await (await fetch(url+'/actions?path='+source)).json();
+  const send=(...reports:unknown[])=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({provider,action:'convert',path:source,token,parameters:{reports}})});
+  const proof={route:'native-intersections',rawStep:'failed',toleranceMm:0.0001,curveCount:2,sampleCount:17,nativeToSourceMm:0,sourceToNativeMm:0.0001};
+  for (const delta of [{route:'repaired'},{rawStep:'passed'},{toleranceMm:0.001},{curveCount:0},{curveCount:1.5},
+    {sampleCount:0},{sampleCount:1.5},{sampleCount:undefined},{nativeToSourceMm:-1},{sourceToNativeMm:0.00010001},{extra:true}])
+    assert.equal((await send({...proof,...delta})).status,502);
+  for (const distance of [NaN,Infinity,-Infinity]) assert.ok(!isNativeBoundaryVerification({...proof,nativeToSourceMm:distance}));
+  assert.equal((await send(proof,proof)).status,502);
+  const sample=(limits:unknown[],reports:unknown[]=[],proofFirst=false)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({provider,action:'convert',path:source,token,parameters:{reports,limits,proofFirst}})});
+  const strict={boundaryMm:0.0001,interiorMm:0.0001};
+  const custom={boundaryMm:0.001,interiorMm:0.00005};
+  for (const key of ['boundaryMm','interiorMm']) {
+    for (const value of [0,-1,0.00101,undefined,null,'0.0001'])
+      assert.equal((await sample([{...strict,[key]:value}])).status,502);
+    for (const value of [Infinity,-Infinity,NaN]) assert.ok(!isNativeSamplingTolerance({...strict,[key]:value}));
+    for (const first of [false,true])
+      assert.equal((await sample([{...strict,[key]:0.0002}],[proof],first)).status,502);
+  }
+  for (const limits of [[strict,strict],[null],[[]],[{...strict,extra:1}]])
+    assert.equal((await sample(limits)).status,502);
+  await assert.rejects(fs.stat(path.join(workspace,'exports/CATPart')),{code:'ENOENT'});
+  const sampled=await (await sample([custom])).json();
+  assert.deepEqual(sampled.samplingTolerance,custom);
+  const samplingReceipt=JSON.parse(await fs.readFile(path.join(workspace,sampled.path+'.json'),'utf8'));
+  assert.deepEqual(samplingReceipt.samplingTolerance,custom);
+  assert.ok(!Object.hasOwn(samplingReceipt,'boundaryVerification'));
+  const combined=await (await sample([strict],[proof],true)).json();
+  assert.deepEqual(combined.samplingTolerance,strict);
+  assert.deepEqual(combined.boundaryVerification,proof);
+  const result=await (await send(proof)).json();
+  assert.ok(!Object.hasOwn(result,'samplingTolerance'));
+  assert.deepEqual(result.boundaryVerification,proof);
+  const receipt=JSON.parse(await fs.readFile(path.join(workspace,result.path+'.json'),'utf8'));
+  assert.deepEqual(receipt.boundaryVerification,proof);
+  assert.equal(receipt.method,undefined);
+  assert.equal(receipt.parameterLinks,undefined);
+  const legacy=await (await send()).json();
+  assert.ok(!Object.hasOwn(legacy,'boundaryVerification'));
+  assert.deepEqual(await fs.readdir(path.dirname(path.join(workspace,legacy.path))),[legacy.name]);
+  const standalone=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({provider,action:'standalone',parameters:{samplingTolerance:custom}})});
+  assert.equal(standalone.status,201);
+  assert.ok(!Object.hasOwn(await standalone.json(),'samplingTolerance'));
+});
+
 test('native exports reject unrelated paths and unsupported requests before invoking a CAD application', async () => {
   const root = await tempRoot(), {app,store} = await createApp(path.join(root,'data'));
   const project = await store.createProject('工作树'), server = await listen(app);
@@ -31,13 +261,157 @@ test('native exports reject unrelated paths and unsupported requests before invo
     assert.equal((await send('../other.step','FCStd')).status,400);
     assert.equal((await send('source.py','FCStd')).status,400);
     assert.equal((await send('model.step','exe')).status,400);
+    assert.equal((await send('model.step','experimental-catpart')).status,400);
     assert.equal((await fetch(url+'?path=../other.step')).status,400);
     if (process.platform !== 'win32') {
       await fs.writeFile(path.join(store.workspace(project.id),'test.step'),'ISO-10303-21;');
-      assert.deepEqual(await (await fetch(url+'?path=test.step')).json(),{freecad:false,catia:false});
-      assert.equal((await send('test.step','CATPart')).status,409);
+      assert.deepEqual(await (await fetch(url+'?path=test.step')).json(),{freecad:false});
+      assert.equal((await send('test.step','CATPart')).status,400);
     }
   } finally { await server.close(); await fs.rm(root,{recursive:true,force:true}); }
+});
+
+test('lab CATPart binds the original STEP and manifest, isolates the writer and saves only a verified result', {skip:process.platform==='win32'}, async t => {
+  const root = await tempRoot(), checkout = path.join(root,'checkout'), python = path.join(root,'python');
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  execFileSync('/usr/bin/git',['init','-q',checkout]);
+  const prior = {...process.env};
+  for (const [name,value] of Object.entries({STUDIO_CATPART_PYTHON:python,STUDIO_CATPART_CHECKOUT:checkout})) {
+    process.env[name] = value;
+    t.after(()=>{ if (prior[name] === undefined) delete process.env[name]; else process.env[name] = prior[name]; });
+  }
+  const {app,store,history} = await createApp(path.join(root,'data'));
+  const project = await store.createProject('lab'), workspace = store.workspace(project.id);
+  const server = await listen(app);
+  t.after(()=>server.close());
+  const url = server.url+'/api/projects/'+project.id+'/native-export';
+  const folder = 'builds/01234567-abcd-9876-6543-0123456789ab', source = folder+'/part.step';
+  await fs.mkdir(path.join(workspace,folder),{recursive:true});
+  const sha = createHash('sha256').update('step fixture').digest('hex');
+  const frame = {origin:[0,0,0],x_axis:[1,0,0],y_axis:[0,1,0],z_axis:[0,0,1]};
+  const design_record = {version:2,engine:'Model',root:'blank',parameters:[{name:'W',value:20},{name:'T',value:7}],
+    nodes:[{id:'blank',id_source:'auto',op:'box',frame,inputs:[],params:{width:20,depth:11,height:7},
+      parameter_refs:{width:['W']},direct_parameters:{width:'W'},untraced_parameters:['T']}]};
+  const manifest = path.join(workspace,folder,'studio-build-manifest.json');
+  const publish = (revision:string)=>fs.writeFile(manifest,JSON.stringify({source_sha256:sha,design_record,design_status:'captured',revision}));
+  const inspect = async (file=source)=>(await fetch(url+'?path='+file)).json();
+  const status = async ()=>(await inspect()).experimentalCatpart;
+  const send = (token:string)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({path:source,format:'experimental-catpart',token,python:'/untrusted',checkout:workspace})});
+  await fs.writeFile(path.join(workspace,source),'step fixture');
+  assert.equal(await status(),undefined);
+  const claim={version:1,analysis:4,parameters:['W','T']};
+  await jsonWrite(manifest,{source_sha256:sha,design_record,design_status:'captured',design_capture:{...claim,control_analysis:2}});
+  assert.equal((await inspect()).catpartLinksWithheld,true,'unpublished claims cannot verify links');
+  await publish('old');
+  assert.ok(!Object.hasOwn(await inspect(),'catpartLinksWithheld'),'explicit graph without a claim');
+  const old = await status();
+  assert.match(old,/^[0-9a-f]{64}$/);
+  await publish('new');
+  assert.equal((await send(old)).status,409);
+  const token = await status();
+  await fs.writeFile(path.join(workspace,source),'changed');
+  assert.equal(await status(),undefined);
+  assert.equal((await send(token)).status,409);
+  await fs.writeFile(path.join(workspace,source),'step fixture');
+  // Simulate the operator's subprocess, without installing OCCT or shipping a writer checkout.
+  const verificationStages={generated:true,opened:false,parameterUpdated:false,reopened:false,geometryCompared:false};
+  const report={source_sha256:sha,format_release:'R21',cross_version_verified:false,catia_verified:false,
+    verification_stages:verificationStages};
+  const stub = (method:string)=>fs.writeFile(python,`#!/bin/sh
+set -eu
+test "$1" = -I && test "$2" = -B || exit 1
+test "$8" = checkout || exit 1
+shift 8
+test "$1" = --catre && test "$3" = --link-parameters || exit 1
+test "$(cat source.step)" = 'step fixture'
+grep -q '"revision":"new"' manifest.json
+printf 'fixture' > result.CATPart
+echo '${JSON.stringify({...report,input_verification:{method},operations:['Pad'],parameter_linkage:'partial',
+    parameter_links:{native_constraints:true,linkage:'partial',parameters_mm:{W:20},unavailable:{T:'untraced source dependency'},
+      limits_enforced_in_catia:false,semantic_limits:[{kind:'through',conditional_reach_parameters:['W'],parameter_intervals:{W:{upper:25}}}]}})}'
+`,{mode:0o700});
+  await stub('analytic-only');
+  assert.equal((await send(token)).status,503);
+  await assert.rejects(fs.stat(path.join(workspace,'exports/CATPart')),{code:'ENOENT'});
+  await stub('occt');
+  const response = await send(token), result = await response.json();
+  assert.equal(response.status,201,JSON.stringify(result));
+  assert.match(result.path,/^exports\/CATPart\/\d+\/part\.experimental\.CATPart$/);
+  assert.equal(result.linkage,'partial');
+  assert.deepEqual(result.unavailable,{T:'untraced source dependency'});
+  const receipt = JSON.parse(await fs.readFile(path.join(workspace,result.path+'.json'),'utf8'));
+  assert.equal(receipt.file,result.name);
+  assert.equal(receipt.sourceSha256,sha);
+  assert.equal(receipt.source,source);
+  assert.equal(receipt.catiaVerified,false);
+  assert.deepEqual(receipt.verificationStages,verificationStages);
+  assert.equal(receipt.linkage,'partial');
+  assert.equal(receipt.limitsEnforcedInCatia,false);
+  assert.deepEqual(result.conditionalReachParameters,['W']);
+  assert.equal(receipt.semanticLimits[0].parameter_intervals.W.upper,25);
+  assert.deepEqual(receipt.semanticLimits,result.semanticLimits);
+  assert.deepEqual(receipt.unavailable,result.unavailable);
+  assert.equal(await fs.readFile(path.join(workspace,result.path),'utf8'),'fixture');
+  const face={id:'blank',id_source:'auto',frame,inputs:[],op:'bezier_surface',parameter_refs:{},
+    params:{points:[[[0,0,0],[0,1,0]],[[1,0,0],[1,1,0.25]]]}};
+  await fs.writeFile(manifest,JSON.stringify({engine:'cadflow',source_sha256:sha,geometry_kind:'surface',
+    design_status:'captured',design_record:{...design_record,parameters:[],nodes:[face]}}));
+  const sheet = await (await fetch(url+'?path='+source)).json();
+  assert.equal(sheet.catpartKind,'surface');
+  assert.ok(!Object.hasOwn(sheet,'catpartLinksWithheld'));
+  assert.equal(sheet.catpartConfigured,true);
+  const writeSheet = (referenceSkeleton:unknown)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({path:source,format:'experimental-catpart',token:sheet.experimentalCatpart,referenceSkeleton})});
+  assert.equal((await send(token)).status,409);
+  assert.equal((await writeSheet('no')).status,400);
+  // A solid result with the same STEP digest is not evidence for a sheet.
+  assert.equal((await writeSheet(true)).status,503);
+  await fs.writeFile(python,`#!/bin/sh
+set -eu
+test "$8" = checkout || exit 1
+shift 8
+test "$1" = --catre && test "$3" = --shape-kind && test "$4" = surface && test "$5" = --reference-skeleton || exit 1
+printf 'sheet' > result.CATPart
+echo '${JSON.stringify({...report,input_verification:{method:'occt',faces:1},shape_kind:'surface',sheet_kind:'experimental_spline',
+    sheets:1,solids:0,sheet_parametric:false,sheet_follows_datums:false,live_geometry:false,parameter_linkage:'none',
+    reference_skeleton:true,edit_scope:'reference-poles-only',reference_issue:'unsupported',geometry_release:'2022Fall@3DExperience',
+    historical_evidence:{scope:'offline-spline-samples',installation:'B33',version:'V5-6R2023 SP4',referenceEditsDriveSurface:false}})}'
+`,{mode:0o700});
+  const surfaceResponse=await writeSheet(true), surface=await surfaceResponse.json();
+  assert.equal(surfaceResponse.status,201,JSON.stringify(surface));
+  assert.equal(surface.catpartKind,'surface');
+  assert.equal(surface.editScope,'reference-poles-only');
+  assert.equal(surface.referenceIssue,'unsupported');
+  assert.equal(surface.referenceSkeleton,true);
+  assert.equal(surface.liveGeometry,false);
+  const proof=JSON.parse(await fs.readFile(path.join(workspace,surface.path+'.json'),'utf8'));
+  assert.equal(proof.catiaVerified,false);
+  assert.deepEqual(proof.verificationStages,verificationStages);
+  assert.equal(proof.sheetKind,'experimental_spline');
+  assert.equal(proof.skeletonDrivesSolid,false);
+  assert.equal((await (await fetch(url+'?path='+source)).json()).referenceSkeleton,
+    prior.STUDIO_CATPART_REFERENCE_SKELETON==='1','one export never changes the default');
+  await publish('new');
+  await fs.writeFile(path.join(checkout,'shadow.py'),'');
+  assert.equal((await send(token)).status,503);
+
+  const script='# ---- params ----\nW = 20\nT = 7\n';
+  await fs.writeFile(path.join(workspace,'part.py'),script);
+  let base:string|null=null;
+  for (const current of [false,true]) {
+    const requestId=randomUUID(), archive='builds/'+requestId;
+    await jsonWrite(path.join(workspace,archive,'studio-build-manifest.json'),{
+      id:requestId,source:'part.py',sourceHash:createHash('sha256').update(script).digest('hex'),
+      source_sha256:sha,design_record,design_status:'captured',design_capture:current ? {...claim,control_analysis:2} : claim,
+    });
+    const release=await history.publish(project.id,{requestId,archive,primarySource:'part.py',sources:['part.py']},
+      new Map([['part.step',Buffer.from('step fixture')]]),base);
+    base=release.id;
+    const solid=await inspect('part.step');
+    assert.equal(solid.catpartKind,'solid');
+    assert.equal(solid.catpartLinksWithheld,current ? undefined : true);
+  }
 });
 
 test('save writes exports/<format>/<timestamp>/<name>, snapshots history, emits artifacts_changed and lists as cad', async () => {
@@ -95,4 +469,334 @@ test('save rejects bodies above the size limit with 413', async () => {
     assert.equal(big.status, 413); assert.match(big.body.error, /不能超过/);
     assert.deepEqual((await scanArtifacts(store.workspace(project.id))).map(a => a.name), ['ok.stl']);
   } finally { await server.close(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('internal STEP-only menu writes full solids and refuses mismatches, wrong revisions and partial spheres',
+  {skip:!process.env.STUDIO_TEST_OCP},async t=>{
+  const root=await tempRoot();
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const python=process.env.STUDIO_TEST_PYTHON!;
+  const before=process.env.STUDIO_CATPART_BUNDLED_PYTHON;
+  process.env.STUDIO_CATPART_BUNDLED_PYTHON=python;
+  t.after(()=>{ if (before===undefined) delete process.env.STUDIO_CATPART_BUNDLED_PYTHON; else process.env.STUDIO_CATPART_BUNDLED_PYTHON=before; });
+  const {app,store,history,builds}=await createApp(path.join(root,'data'));
+  t.after(()=>builds.dispose());
+  const project=await store.createProject('direct'), workspace=store.workspace(project.id);
+  const server=await listen(app);
+  t.after(()=>server.close());
+  const url=server.url+'/api/projects/'+project.id+'/native-export';
+  const inspect=async(file:string)=>(await fetch(url+'?path='+encodeURIComponent(file))).json();
+  const send=(source:string,token:string,referenceSkeleton=false)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({path:source,format:'experimental-catpart',token,referenceSkeleton})});
+  execFileSync(python,['-I','-B','-c',`from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace
+from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+from OCP.gp import gp_Vec
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
+from OCP.gp import gp_Ax2,gp_Pnt,gp_Dir
+block=BRepPrimAPI_MakeBox(40.,30.,5.).Shape()
+bore=BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(12,8,-1),gp_Dir(0,0,1)),3.,7.).Shape()
+side_bore=BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-2,6,2.5),gp_Dir(1,0,0)),1.2,44.).Shape()
+cross_bore=BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0,-32,32),gp_Dir(0,1,0)),6.,64.).Shape()
+cross=BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(20.,70.).Shape(),cross_bore).Shape()
+top_pocket=BRepPrimAPI_MakeBox(gp_Pnt(5,3,2),12.,9.,6.).Shape()
+corner=BRepPrimAPI_MakeBox(gp_Pnt(10,17,-1),35.,20.,9.).Shape()
+def axial(r, a, h):
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(a,6,-12),gp_Dir(1,0,0)),r,h).Shape()
+sleeve=BRepAlgoAPI_Cut(axial(22,0,65),axial(6,-2,72)).Shape()
+sleeve=BRepAlgoAPI_Cut(sleeve,axial(12,48,20)).Shape()
+blind=BRepAlgoAPI_Cut(axial(22,0,65),axial(9,48,20)).Shape()
+polygon=BRepBuilderAPI_MakePolygon()
+for x,y in [(-42,-12),(42,-12),(42,-8),(6,-8),(-8,28),(-42,28),(-42,24),(-11,24),(2,-8),(-42,-8)]:
+    polygon.Add(gp_Pnt(x,y,0))
+polygon.Close()
+zbody=BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(polygon.Wire()).Face(),gp_Vec(0,0,20)).Shape()
+zhole=BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(28,-20,10),gp_Dir(0,1,0)),3.,18.).Shape()
+for path,shape in [('z.step',BRepAlgoAPI_Cut(zbody,zhole).Shape()),('plate.step',BRepAlgoAPI_Cut(block,bore).Shape()),('ball.stp',BRepPrimAPI_MakeSphere(10.).Shape()),
+                   ('side.step',BRepAlgoAPI_Cut(block,side_bore).Shape()),
+                   ('cross.step',cross),
+                   ('recess.step',BRepAlgoAPI_Cut(block,top_pocket).Shape()),
+                   ('sleeve.step',sleeve),('blind.step',blind),
+                   ('trim.stp',BRepPrimAPI_MakeSphere(10.,-1.,1.).Shape()),
+                   ('angle.step',BRepAlgoAPI_Cut(block,corner).Shape())]:
+    writer=STEPControl_Writer()
+    writer.Transfer(shape,STEPControl_AsIs)
+    writer.Write(path)`],{cwd:workspace});
+  const sleeve=await inspect('sleeve.step');
+  assert.equal(sleeve.geometryOnly,true,JSON.stringify(sleeve));
+  assert.equal((await send('sleeve.step',sleeve.experimentalCatpart)).status,201);
+  const blind=await inspect('blind.step');
+  assert.equal(blind.geometryOnly,true,JSON.stringify(blind));
+  const blindResult=await send('blind.step',blind.experimentalCatpart);
+  assert.equal(blindResult.status,201);
+  const blindPath=(await blindResult.json()).path;
+  const blindReceipt=JSON.parse(await fs.readFile(path.join(workspace,blindPath+'.json'),'utf8'));
+  assert.equal(blindReceipt.explicitSolid,true);
+  assert.equal(blindReceipt.catiaVerified,false);
+  const angle=await inspect('angle.step');
+  assert.equal(angle.geometryOnly,true,JSON.stringify(angle));
+  assert.equal((await send('angle.step',angle.experimentalCatpart)).status,201);
+  const source='plate.step', file=path.join(workspace,source);
+  const status=await inspect(source), token=status.experimentalCatpart;
+  assert.equal(status.geometryOnly,true,JSON.stringify(status));
+  assert.equal(status.referenceSkeleton,undefined);
+  const bytes=await fs.readFile(file);
+  await fs.writeFile(path.join(workspace,'copy.step'),bytes);
+  assert.equal((await send('copy.step',token)).status,409);
+  assert.equal((await send(source,token,true)).status,422);
+  await fs.writeFile(file,Buffer.concat([bytes,Buffer.from('\n')]));
+  assert.equal((await send(source,token)).status,409);
+  await fs.writeFile(file,bytes);
+  await fs.writeFile(path.join(workspace,'large.step'),Buffer.alloc(2_000_001));
+  assert.equal((await inspect('large.step')).catpartRefusal.code,'step-size-limit');
+  const sphere=await inspect('ball.stp');
+  assert.equal(sphere.geometryOnly,true,JSON.stringify(sphere));
+  const written=await send('ball.stp',sphere.experimentalCatpart);
+  const closed=await written.json();
+  assert.equal(written.status,201,JSON.stringify(closed));
+  assert.equal(closed.geometryOnly,true);
+  assert.equal(closed.linkage,'none');
+  const receipt=JSON.parse(await fs.readFile(path.join(workspace,closed.path+'.json'),'utf8'));
+  assert.equal(receipt.explicitSolid,true);
+  assert.equal(receipt.geometryRelease,'2022Fall@3DExperience');
+  assert.equal(receipt.catiaVerified,false);
+  // A new, unsupported operation in a valid capture may use the geometry
+  // route. The same STEP with a stale manifest must lose its token.
+  const captured='builds/'+randomUUID();
+  await fs.mkdir(path.join(workspace,captured),{recursive:true});
+  const pathInBuild=captured+'/part.step';
+  const ball=await fs.readFile(path.join(workspace,'ball.stp'));
+  await fs.writeFile(path.join(workspace,pathInBuild),ball);
+  const frame={origin:[0,0,0],x_axis:[1,0,0],y_axis:[0,1,0],z_axis:[0,0,1]};
+  // A valid captured profile has to take the same verified path as a loose STEP.
+  const zFolder='builds/'+randomUUID(), zPath=zFolder+'/part.step';
+  await fs.mkdir(path.join(workspace,zFolder),{recursive:true});
+  const zBytes=await fs.readFile(path.join(workspace,'z.step'));
+  await fs.writeFile(path.join(workspace,zPath),zBytes);
+  const zManifest=async(x:number)=>{
+    const points=[[-42,-12],[42,-12],[42,-8],[6,-8],[-8,28],[-42,28],[-42,24],[-11,24],[2,-8],[-42,-8]];
+    const nodes=[
+      {id:'outline',op:'make_polyline_wire',inputs:[],params:{closed:true,points:points.map(([u,v])=>[u,v,0])}},
+      {id:'face',op:'make_face_from_wire_rface',inputs:['outline'],params:{normal:[0,0,1]}},
+      {id:'body',op:'make_extrude_rsolid',inputs:['face'],params:{direction:[0,0,1],distance:20}},
+      {id:'bore',op:'make_cylinder_rsolid',inputs:[],params:{radius:3,height:18,axis:[0,1,0],bottom_face_center:[x,-20,10]}},
+      {id:'drill',op:'make_cut_rsolid',inputs:['body','bore'],params:{tool_count:1}},
+    ].map(node=>({...node,frame,id_source:'auto',parameter_refs:{}}));
+    await fs.writeFile(path.join(workspace,zFolder,'studio-build-manifest.json'),JSON.stringify({
+      engine:'cadflow',source_sha256:createHash('sha256').update(zBytes).digest('hex'),design_status:'captured',
+      design_record:{version:2,engine:'GraphSession',root:'drill',parameters:[],nodes},
+    }));
+  };
+  await zManifest(28);
+  const z=await inspect(zPath);
+  assert.equal(z.geometryOnly,true,JSON.stringify(z));
+  assert.equal((await send(zPath,z.experimentalCatpart)).status,201);
+  await zManifest(29);
+  assert.equal((await inspect(zPath)).catpartRefusal?.code,'source-mismatch');
+  assert.equal((await send(zPath,z.experimentalCatpart)).status,409);
+  // Older CADFlow publications omit geometry_kind. Their solid still has to
+  // match the replayed graph, even if only the centre of a bore moved.
+  const sideFolder='builds/'+randomUUID(), sidePath=sideFolder+'/part.step';
+  await fs.mkdir(path.join(workspace,sideFolder),{recursive:true});
+  const sideBytes=await fs.readFile(path.join(workspace,'side.step'));
+  await fs.writeFile(path.join(workspace,sidePath),sideBytes);
+  const sideManifest=async(y:number,geometry_kind?:string)=>{
+    const nodes=[
+      {id:'body',op:'make_box_rsolid',inputs:[],params:{width:40,height:30,depth:5,bottom_face_center:[20,15,0]}},
+      {id:'bore',op:'make_cylinder_rsolid',inputs:[],params:{radius:1.2,height:44,axis:[1,0,0],bottom_face_center:[-2,y,2.5]}},
+      {id:'drill',op:'make_cut_rsolid',inputs:['body','bore'],params:{tool_count:1}},
+    ].map(node=>({...node,frame,id_source:'auto',parameter_refs:{}}));
+    await fs.writeFile(path.join(workspace,sideFolder,'studio-build-manifest.json'),JSON.stringify({
+      engine:'cadflow',source_sha256:createHash('sha256').update(sideBytes).digest('hex'),design_status:'captured',geometry_kind,
+      design_record:{version:2,engine:'GraphSession',root:'drill',parameters:[],nodes},
+    }));
+  };
+  await sideManifest(6);
+  const side=await inspect(sidePath);
+  assert.equal(side.geometryOnly,true,JSON.stringify(side));
+  const sideResult=await send(sidePath,side.experimentalCatpart);
+  assert.equal(sideResult.status,201);
+  const sideReceipt=JSON.parse(await fs.readFile(path.join(workspace,(await sideResult.json()).path+'.json'),'utf8'));
+  assert.equal(sideReceipt.explicitSolid,true);
+  assert.equal(sideReceipt.catiaVerified,false);
+  await sideManifest(7);
+  assert.equal((await send(sidePath,side.experimentalCatpart)).status,409);
+  assert.equal((await inspect(sidePath)).catpartRefusal.code,'source-mismatch');
+  await sideManifest(6,'surface');
+  assert.equal((await inspect(sidePath)).experimentalCatpart,undefined);
+  const cross=await inspect('cross.step');
+  assert.equal(cross.geometryOnly,true,JSON.stringify(cross));
+  assert.equal((await send('cross.step',cross.experimentalCatpart)).status,201);
+  const crossFolder='builds/'+randomUUID(), crossPath=crossFolder+'/part.step';
+  await fs.mkdir(path.join(workspace,crossFolder),{recursive:true});
+  const crossBytes=await fs.readFile(path.join(workspace,'cross.step'));
+  await fs.writeFile(path.join(workspace,crossPath),crossBytes);
+  const crossManifest=async(z:number)=>{
+    const nodes=[
+      {id:'stock',op:'make_cylinder_rsolid',inputs:[],params:{radius:20,height:70,axis:[0,0,1],bottom_face_center:[0,0,0]}},
+      {id:'bore',op:'make_cylinder_rsolid',inputs:[],params:{radius:6,height:64,axis:[0,1,0],bottom_face_center:[0,-32,z]}},
+      {id:'cut',op:'make_cut_rsolid',inputs:['stock','bore'],params:{tool_count:1}},
+    ].map(node=>({...node,frame,id_source:'auto',parameter_refs:{}}));
+    await fs.writeFile(path.join(workspace,crossFolder,'studio-build-manifest.json'),JSON.stringify({
+      engine:'cadflow',source_sha256:createHash('sha256').update(crossBytes).digest('hex'),design_status:'captured',
+      geometry_kind:'solid',design_record:{version:2,engine:'GraphSession',root:'cut',parameters:[],nodes},
+    }));
+  };
+  await crossManifest(32);
+  const publishedCross=await inspect(crossPath);
+  assert.equal(publishedCross.geometryOnly,true,JSON.stringify(publishedCross));
+  assert.equal((await send(crossPath,publishedCross.experimentalCatpart)).status,201);
+  await crossManifest(34);
+  assert.equal((await send(crossPath,publishedCross.experimentalCatpart)).status,409);
+  assert.equal((await inspect(crossPath)).catpartRefusal.code,'source-mismatch');
+  // An unsupported feature layout in a world-aligned record can also
+  // produce a static solid. A different tool position must still fail.
+  const pocketFolder='builds/'+randomUUID(), pocketPath=pocketFolder+'/part.step';
+  await fs.mkdir(path.join(workspace,pocketFolder),{recursive:true});
+  const pocketBytes=await fs.readFile(path.join(workspace,'recess.step'));
+  await fs.writeFile(path.join(workspace,pocketPath),pocketBytes);
+  const pocketManifest=async(x:number)=>{
+    const nodes=[
+      {id:'stock',op:'make_box_rsolid',inputs:[],params:{width:40,height:30,depth:5,bottom_face_center:[20,15,0]}},
+      {id:'pocket',op:'make_box_rsolid',inputs:[],params:{width:12,height:9,depth:6,bottom_face_center:[x,7.5,2]}},
+      {id:'cut',op:'make_cut_rsolid',inputs:['stock','pocket'],params:{tool_count:1}},
+    ].map(node=>({...node,frame,id_source:'auto',parameter_refs:{}}));
+    await fs.writeFile(path.join(workspace,pocketFolder,'studio-build-manifest.json'),JSON.stringify({
+      engine:'cadflow',source_sha256:createHash('sha256').update(pocketBytes).digest('hex'),design_status:'captured',
+      geometry_kind:'solid',design_record:{version:2,engine:'GraphSession',root:'cut',parameters:[],nodes},
+    }));
+  };
+  await pocketManifest(11);
+  const pocket=await inspect(pocketPath);
+  assert.equal(pocket.geometryOnly,true,JSON.stringify(pocket));
+  assert.equal((await send(pocketPath,pocket.experimentalCatpart)).status,201);
+  await pocketManifest(13);
+  assert.equal((await inspect(pocketPath)).catpartRefusal.code,'source-mismatch');
+  // A captured sideways cylinder cannot preserve the vertical Pad history.
+  // The fallback must independently match the graph to the STEP, then pin both.
+  const shaftFolder='builds/'+randomUUID(), shaftPath=shaftFolder+'/part.step';
+  await fs.mkdir(path.join(workspace,shaftFolder),{recursive:true});
+  const shaftBytes=await fs.readFile(path.join(workspace,'blind.step'));
+  await fs.writeFile(path.join(workspace,shaftPath),shaftBytes);
+  const capturedCylinder=(id:string,radius:number,x:number,height:number)=>({
+    id,id_source:'auto',op:'make_cylinder_rsolid',frame,inputs:[],parameter_refs:{},
+    params:{radius,height,axis:[1,0,0],bottom_face_center:[x,6,-12]},
+  });
+  const shaftManifest=async(radius:number,hash=createHash('sha256').update(shaftBytes).digest('hex'))=>{
+    const nodes=[capturedCylinder('body',22,0,65),capturedCylinder('hole',radius,48,20),
+      {id:'drill',op:'make_cut_rsolid',frame,id_source:'auto',inputs:['body','hole'],parameter_refs:{},params:{tool_count:1}}];
+    await fs.writeFile(path.join(workspace,shaftFolder,'studio-build-manifest.json'),JSON.stringify({
+      engine:'cadflow',source_sha256:hash,design_status:'captured',geometry_kind:'solid',
+      design_record:{version:2,engine:'GraphSession',root:'drill',parameters:[],nodes},
+    }));
+  };
+  await shaftManifest(9);
+  const shaft=await inspect(shaftPath);
+  assert.equal(shaft.geometryOnly,true,JSON.stringify(shaft));
+  assert.equal(shaft.catpartRefusal,undefined);
+  assert.equal(shaft.unsupportedProfile,undefined);
+  assert.equal((await send(shaftPath,shaft.experimentalCatpart)).status,201);
+  await shaftManifest(8);
+  assert.equal((await send(shaftPath,shaft.experimentalCatpart)).status,409);
+  const mismatched=await inspect(shaftPath);
+  assert.equal(mismatched.experimentalCatpart,undefined);
+  assert.equal(mismatched.catpartRefusal.code,'source-mismatch');
+  await shaftManifest(9,'0'.repeat(64));
+  assert.equal((await inspect(shaftPath)).catpartRefusal.code,'invalid-step-record');
+  const design_record={version:2,engine:'Model',root:'s',parameters:[],
+    nodes:[{id:'s',id_source:'auto',op:'sphere',frame,inputs:[],parameter_refs:{},params:{radius:10}}]};
+  const saveCapture=(source_sha256:string)=>fs.writeFile(path.join(workspace,captured,'studio-build-manifest.json'),
+    JSON.stringify({source_sha256,design_record,design_status:'captured',geometry_kind:'solid'}));
+  await saveCapture(createHash('sha256').update(ball).digest('hex'));
+  const managed=await inspect(pathInBuild);
+  assert.equal(managed.geometryOnly,true,JSON.stringify(managed));
+  await saveCapture('0'.repeat(64));
+  assert.equal((await send(pathInBuild,managed.experimentalCatpart)).status,409);
+  assert.equal((await inspect(pathInBuild)).catpartRefusal.code,'invalid-step-record');
+  const trimmed=await inspect('trim.stp');
+  assert.equal(trimmed.experimentalCatpart,undefined);
+  assert.equal(trimmed.catpartRefusal.code,'unsupported-step-solid');
+  assert.match(trimmed.catpartRefusal.message,/球面|spherical/i);
+  const result=await send(source,token), json=await result.json();
+  assert.equal(result.status,201,JSON.stringify(json));
+  assert.equal(json.geometryOnly,true);
+  assert.equal(json.linkage,'none');
+  assert.equal(json.catiaVerified,false);
+  assert.equal(json.historyFeatures,undefined);
+  const target=path.join(workspace,json.path);
+  assert.equal((await fs.readFile(target)).subarray(0,7).toString(),'V5_CFV2');
+  const evidence=JSON.parse(await fs.readFile(target+'.json','utf8'));
+  assert.equal(evidence.sourceSha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(evidence.geometryOnly,true);
+  const folder='builds/'+randomUUID();
+  await fs.mkdir(path.join(workspace,folder),{recursive:true});
+  await fs.writeFile(path.join(workspace,folder,'direct.step'),bytes);
+  assert.equal((await inspect(folder+'/direct.step')).catpartRefusal.code,'invalid-step-record');
+  await fs.writeFile(path.join(workspace,folder,'studio-build-manifest.json'),JSON.stringify({source_sha256:'0'.repeat(64)}));
+  await fs.writeFile(path.join(workspace,'plate.py'),'# saved');
+  await history.publish(project.id,{requestId:'plate',primarySource:'plate.py',sources:['plate.py'],archive:folder},new Map([['new.step',bytes]]),null);
+  assert.equal((await inspect('new.step')).experimentalCatpart,undefined);
+});
+
+test('FCStd checks the STEP and displayed sibling after acquiring the writer lock', async t => {
+  const root = await tempRoot(), store = new Store(root);
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  await store.init();
+  const {id} = await store.createProject('FCStd'), workspace = store.workspace(id);
+  const source = 'housing.step', mesh = 'housing.stl';
+  for (const file of [source, mesh]) await fs.writeFile(path.join(workspace, file), 'initial');
+  const app = express();
+  app.use(express.json());
+  let rebuild = '';
+  exportRoutes(app, store, new History(store), async (_id, run) => {
+    if (rebuild) await fs.appendFile(path.join(workspace, rebuild), 'changed');
+    return run();
+  }, new Events());
+  app.use((e:Error & {status?:number}, _req:express.Request, res:express.Response, _next:express.NextFunction) => res.status(e.status || 500).send(e.message));
+  const server = await listen(app);
+  t.after(() => server.close());
+  const send = async () => {
+    const selection = await Promise.all([source, mesh].map(async file => {
+      const stat = await fs.stat(path.join(workspace, file));
+      return {path:file, size:stat.size, modified:stat.mtimeMs};
+    }));
+    return fetch(server.url+'/api/projects/'+id+'/native-export', {method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({format:'FCStd', path:source, selection})});
+  };
+  for (rebuild of [source, mesh]) {
+    const response = await send();
+    assert.equal(response.status, 409);
+    assert.match(await response.text(), /模型已更改|model changed/);
+  }
+  rebuild = '';
+  if (process.platform !== 'win32') assert.match(await (await send()).text(), /FreeCADCmd/);
+  await assert.rejects(fs.stat(path.join(workspace, 'exports')), {code:'ENOENT'});
+});
+
+test('ordinary save reports committed bytes when snapshot or timestamp bookkeeping fails', async t => {
+  const root = await tempRoot(), store = new Store(root);
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  await store.init();
+  const {id} = await store.createProject('save'), history = new History(store), events = new Events();
+  const app = express(), emitted:string[] = [];
+  events.emit = (_id,type) => { emitted.push(type); };
+  exportRoutes(app,store,history,async (_id,run)=>run(),events);
+  const server = await listen(app);
+  t.after(() => server.close());
+  const snapshot = history.snapshot.bind(history);
+  let touches = 0;
+  store.touch = async () => { if (++touches > 1) throw new Error('touch'); };
+  history.snapshot = async () => { throw new Error('snapshot'); };
+  t.mock.method(console,'warn',()=>{});
+  for (const failure of ['snapshot', 'touch']) {
+    if (failure === 'touch') history.snapshot = snapshot;
+    emitted.length = 0;
+    const saved = await post(server.url+'/api/projects/'+id, 'glb', failure, glb);
+    assert.equal(saved.status, 201);
+    assert.deepEqual(await fs.readFile(path.join(store.workspace(id),saved.body.path)),glb);
+    assert.match(saved.body.historyWarning, failure === 'snapshot' ? /历史|history/ : /修改时间|modification time/);
+    assert.deepEqual(emitted, failure === 'snapshot' ? ['artifacts_changed'] : ['artifacts_changed', 'history_changed']);
+  }
+  assert.equal(touches, 2);
 });

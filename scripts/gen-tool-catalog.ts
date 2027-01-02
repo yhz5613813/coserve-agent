@@ -667,7 +667,12 @@ const TOOL_PACKAGES: ToolPackage[] = [
   {
     pkg: '@deepseek-ai/dsh-tool-castudio',
     dir: 'tool-castudio',
-    source: 'packages/context/tool-castudio/src/index.ts',
+    source: {
+      cad_part: 'packages/context/tool-castudio/src/index.ts',
+      cad_workbench: 'packages/context/tool-castudio/src/index.ts',
+      catpart_export: 'packages/context/tool-castudio/src/catia.ts',
+      catia_tools: 'packages/context/tool-castudio/src/catia.ts',
+    },
     requires: ['ctx.tools'],
     writes: ['tool/call', 'tool/result'],
     async mount(ctx) {
@@ -676,7 +681,7 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(ToolCastudio)
     },
     note:
-      'cad_workbench inspects and operates the live CAStudio viewport through the loopback service; it changes view state only and writes no project files beyond the service-owned snapshot PNG.',
+      'cad_part works on the bound modeling target. cad_workbench changes the viewport and captures snapshots. With CATIA Use, catpart_export silently converts published geometry and catia_tools models in a separate visible window.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-working-directory',

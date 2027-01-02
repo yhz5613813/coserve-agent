@@ -446,6 +446,8 @@ export class ToolExecutionPipeline {
         approvalCancelled: false,
       }
     }
+    // The never policy also returns rejected. Capture policy before an answerer can change it.
+    const policy = approval.overrideOf(exec.agent.session) ?? approval.config.policy ?? 'ask'
     const outcome = await approval.request({
       agent: exec.agent,
       toolName: exec.name,
@@ -457,7 +459,13 @@ export class ToolExecutionPipeline {
     switch (outcome) {
       case 'allowed-once': return { decision: { kind: 'allow' }, approvalCancelled: false }
       case 'rejected': return {
-        decision: { kind: 'deny', reason: `the user rejected tool "${exec.name}"` },
+        decision: {
+          kind: 'deny',
+          reason: policy === 'never'
+            ? `Session policy automatically denied tool "${exec.name}" because approval prompts are disabled. Do not retry this request.`
+            : `the user rejected tool "${exec.name}"`,
+          ...policy === 'ask' ? { info: { name: 'ApprovalRejectedError', code: 'APPROVAL_REJECTED' } } : {},
+        },
         approvalCancelled: false,
       }
       case 'cancelled': return {

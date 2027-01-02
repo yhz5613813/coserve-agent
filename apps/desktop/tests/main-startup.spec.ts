@@ -28,9 +28,11 @@ vi.mock('../src/web-document.ts', () => ({
 }))
 vi.mock('../src/operation-report-job.ts', () => ({ runOperationReportJob: vi.fn(async () => ({ appended: false, timedOut: false, cancelled: false })) }))
 // The bundled-service lifecycle has its own spec; startup tests must not probe a real port.
+const nativeReader = vi.hoisted(() => vi.fn(() => false))
+const restartStudio = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('../src/castudio-service.ts', () => ({
   allocateCAStudioOrigin: async () => 'http://127.0.0.1:4317',
-  startCAStudioService: () => ({ outcome: Promise.resolve('external'), stop: vi.fn(async () => {}), restart: vi.fn(), status: () => 'ready', onStatus: () => () => {}, settled: Promise.resolve() }),
+  startCAStudioService: () => ({ hasNativeReader: nativeReader, outcome: Promise.resolve('external'), stop: vi.fn(async () => {}), restart: restartStudio, status: () => 'ready', onStatus: () => () => {}, settled: Promise.resolve() }),
 }))
 // Report persistence has its own unit tests; here it resolves within microtasks so the fatal
 // dialog never outlives the test that triggered it.
@@ -182,6 +184,7 @@ const harness = await vi.hoisted(async () => {
     ) { hosts.push(this) }
   }
   const app = Object.assign(new EventEmitter(), {
+    commandLine: { appendSwitch: vi.fn() },
     isPackaged: true,
     name: 'Desktop test',
     whenReady: () => Promise.resolve(),
@@ -461,6 +464,7 @@ function applicationMenuItems(): MenuItemConstructorOptions[] {
 beforeEach(() => {
   vi.resetModules()
   vi.clearAllMocks()
+  nativeReader.mockReset()
   harness.dialog.showMessageBox.mockReset()
   harness.dialog.showMessageBox.mockResolvedValue({ response: 1 })
   testAuth.login.mockReset()
@@ -703,6 +707,12 @@ describe('desktop main startup', () => {
     configureTestAuthPopup(false)
     const path = join(harness.app.getPath('userData'), 'desktop', 'settings.json')
     writeFileSync(path, '{broken')
+    harness.embeddedPolicy = { origin: 'https://policy.example.com', allowedPageOrigins: ['https://downloads.example.com'] }
+    const channels: (string | null)[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async (_url, options) => {
+      channels.push(new Headers(options?.headers).get('x-client-update-channel'))
+      return Response.json({ code: 0, data: { biz_code: 0 } })
+    }))
     await readyForUpdate()
     harness.dialog.showMessageBox.mockImplementationOnce(async (options: import('../src/update-dialog.ts').UpdateDialogOptions) => {
       expect(await options.action!.run()).toBe(false)
@@ -716,6 +726,11 @@ describe('desktop main startup', () => {
     await invoke(DESKTOP_IPC.updatesOpen, 'app')
     const state = await invoke(DESKTOP_IPC.updatesChannelGet, 'app')
     expect(state).toMatchObject({ channel: 'stable', changing: false })
+    const status = await invoke(DESKTOP_IPC.updatesStatus, 'app')
+    expect(status).not.toHaveProperty('configurationError')
+    const presentations = harness.windows[0]!.webContents.send.mock.calls.filter(([name]) => name === DESKTOP_IPC.updatesPresentation)
+    expect(presentations.at(-1)?.[1]).toEqual(status)
+    expect(channels).toEqual(['nightly', 'stable'])
     expect(state).not.toHaveProperty('error')
   })
 
@@ -1614,6 +1629,55 @@ describe('desktop main startup', () => {
     return host
   }
 
+  it('blocks a project folder change before writing while busy and handles a rejected restart', async () => {
+    vi.stubEnv('COSERVE_CASTUDIO_URL', undefined)
+    vi.spyOn(await import('../src/welcome-api.ts'), 'needsWelcome').mockReturnValue(true)
+    const open = vi.spyOn(await import('../src/welcome-window.ts'), 'openWelcomeWindow').mockImplementation(async (_locale, _operations, parent) => parent!)
+    const save = vi.spyOn(await import('../src/projects-folder.ts'), 'saveProjectsFolder').mockImplementation(async (_folder, options) => {
+      options.restart()
+      return undefined
+    })
+    await readyWorkspace()
+    await vi.advanceTimersByTimeAsync(0)
+    const operations = open.mock.calls[0]![1]
+    nativeReader.mockReturnValueOnce(true)
+    await expect(operations.saveProjectsFolder('D:\\Projects')).resolves.toEqual({ status: 'failed' })
+    expect(save).not.toHaveBeenCalled()
+    expect(restartStudio).not.toHaveBeenCalled()
+    restartStudio.mockRejectedValueOnce(new Error('Plugin in use'))
+    await expect(operations.saveProjectsFolder('D:\\Projects')).resolves.toEqual({ status: 'failed' })
+    expect(restartStudio).toHaveBeenCalledOnce()
+  })
+
+  it.each(['before', 'during'])('keeps the window and tray when a CAD plugin starts %s quit inspection', async timing => {
+    const host = await readyWorkspace()
+    const window = harness.windows[0]!
+    if (timing === 'before') {
+      harness.ipcOn.mock.calls.find(call => call[0] === DESKTOP_IPC.localeChanged)![1]({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'zh')
+      nativeReader.mockReturnValue(true)
+    }
+    const notice = Promise.withResolvers<Electron.MessageBoxReturnValue>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(notice.promise)
+    harness.app.quit()
+    nativeReader.mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(0)
+    harness.app.quit()
+    expect(host.inspectQuit).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1)
+    expect(harness.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: timing === 'before' ? 'CAD 插件正在运行，请等操作结束后再退出' : 'A CAD plugin is running. Wait for it to finish before quitting.',
+    }))
+    expect(window.hide).not.toHaveBeenCalled()
+    expect(harness.trays[0]!.destroy).not.toHaveBeenCalled()
+    expect(host.stop).not.toHaveBeenCalled()
+    notice.resolve({ response: 0, checkboxChecked: false })
+    nativeReader.mockReturnValue(false)
+    await vi.advanceTimersByTimeAsync(0)
+    harness.app.quit()
+    await host.stopping.promise
+    host.exited.resolve()
+    await harness.quitCompleted.promise
+  })
+
   it('hides the workspace before intentional Host shutdown can look like reconnection', async () => {
     const host = await readyWorkspace()
     const window = harness.windows[0]!
@@ -1821,6 +1885,7 @@ describe('desktop main startup', () => {
     expect(window.isDestroyed()).toBe(false)
     expect(window.hide).toHaveBeenCalledOnce()
     window.emit('session-end', { reasons: ['shutdown'] })
+    nativeReader.mockReturnValue(true)
     window.close()
     expect(window.isDestroyed()).toBe(true)
     // Electron follows the last closed window with window-all-closed, which quits on Windows.

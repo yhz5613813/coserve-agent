@@ -1,3 +1,5 @@
+import type { ParameterEdits } from '../parameter-review';
+import { ConstraintAcceptance } from './ConstraintAcceptance';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { featureRegions, featureTree, localFeatures, regionLabel, type Feature } from '../scene/feature-regions';
 import { offsetStatus } from '../../shared/offset-status';
@@ -20,22 +22,77 @@ import { judgedCheck, type CadInspectionJob } from '../../shared/cad-inspections
 import { parameterRule, sourceParameters, type ParameterEdit } from '../../shared/source-parameters';
 import { tr } from '../../shared/i18n';
 import { api, request } from '../api';
-import { ParameterControls, type Rebuild } from './ParameterControls';
+import { ManualAdjustments, ParameterControls, type Rebuild, type RebuildResult } from './ParameterControls';
 import { StageCard, StageContext, StageRows, StageValues, type Tone } from './Stage';
 import { faceInBox, readFaces } from '../scene/changes';
 
-const labels = (): Record<string, string> => ({ diameter: tr('直径', 'Diameter'), profile: tr('母线截面', 'Profile section'), tangent: tr('接缝切平面夹角', 'Seam tangent angle'), gap: tr('接缝间隙', 'Seam gap'), alignment: tr('对齐偏差', 'Alignment deviation'), axis_angle: tr('轴线夹角', 'Axis angle'), axis_distance: tr('轴线距离', 'Axis distance') });
+const labels = (): Record<string, string> => ({ diameter: tr('直径', 'Diameter'), profile: tr('母线截面', 'Profile section'), tangent: tr('接缝切平面夹角', 'Seam tangent angle'), gap: tr('接缝间隙', 'Seam gap'), surface_sample: tr('可见表面采样', 'Visible surface sample'), side: tr('图面相对位置', 'Relative position in view'), alignment: tr('对齐偏差', 'Alignment deviation'), axis_angle: tr('轴线夹角', 'Axis angle'), axis_distance: tr('轴线距离', 'Axis distance') });
 const verdicts = () => ({ pass: tr('满足', 'Met'), fail: tr('不满足', 'Not met'), unknown: tr('未验证', 'Unverified') });
 const shorten = (value: number) => String(Number(value.toPrecision(6)));
+type FeatureCheck = NonNullable<NonNullable<CadInspectionJob['result']>['features']>['checks'][number];
+
+function measuredFacesOf(check: FeatureCheck) {
+  if (check.face == null) return [];
+  return typeof check.request.b === 'number' ? [check.face, check.request.b] : [check.face];
+}
+
+function priorAnchor(faces: { face: number; anchor?: string | null }[], index: number | undefined) {
+  if (index == null || faces[index]?.face !== index) return null;
+  return faces[index].anchor ?? null;
+}
+
+/** Only an intact publication can supply a same-STEP measurement for fresh subject verification. */
+export function legacyInspection(pin: InspectionPin | undefined, job: CadInspectionJob | undefined, path: string | undefined, rows: Set<string>) {
+  if (!pin || !job || job.id !== pin.run || job.source.path !== path || job.state !== 'succeeded' ||
+      job.stale || job.staleInputs?.length || job.source.sha256 !== pin.sha256 || job.result?.source.sha256 !== pin.sha256 ||
+      job.result.features?.checks.length !== pin.count) return;
+  if (job.result.features.checks.some(c => judgedCheck(c) && !c.binding && c.status === 'pass' &&
+      typeof c.request.evidence === 'string' && rows.has(c.request.evidence) && c.request.toleranceSource === c.request.evidence)) return job;
+}
+
+/** Recover each row from the newest complete measurement, skipping unresolved intermediate versions. */
+export function automaticChecks(jobs: CadInspectionJob[], path: string | undefined, sha: string | undefined, rows: Set<string>, legacy?: CadInspectionJob) {
+  const remaining = new Set(rows);
+  const result = [];
+  for (const job of jobs) {
+    const features = job.result?.features;
+    if (job.state !== 'succeeded' || job.source.path !== path || (job.source.sha256 === sha && job !== legacy) ||
+        job.result?.source.sha256 !== job.source.sha256 || !features) continue;
+    const checks = features.checks.filter(c => c.request.confirmed === true && judgedCheck(c) &&
+      typeof c.request.evidence === 'string' && c.request.toleranceSource === c.request.evidence);
+    for (const evidence of remaining) {
+      const group = checks.filter(c => c.request.evidence === evidence);
+      if (!group.length) continue;
+      const requests = group.flatMap(check => {
+        // Uniform readings establish a shared value, never the identity of one candidate.
+        if (check.status === 'unknown' || check.binding === 'uniform' || (!check.binding && job !== legacy)) return [];
+        const [a, b] = measuredFacesOf(check);
+        const first = priorAnchor(features.faces, a), second = priorAnchor(features.faces, b);
+        const pair = typeof check.request.b === 'number';
+        if (!first || (pair && !second)) return [];
+        const anchors = { a: first, ...(pair && { b: second }) };
+        // The endpoint requires numeric slots. Neither slot may select a face without relocation.
+        return [{ ...check.request, confirmed: true, evidence, a: Number.MAX_SAFE_INTEGER,
+          ...(pair && { b: Number.MAX_SAFE_INTEGER }), expect: { run: job.id, sha256: job.source.sha256, anchors } }];
+      });
+      if (requests.length !== group.length) continue;
+      result.push(...requests);
+      remaining.delete(evidence);
+    }
+    if (!remaining.size) break;
+  }
+  return result.length ? result : undefined;
+}
 const runs = () => ({ succeeded: [tr('已完成', 'Completed'), 'pass'], failed: [tr('失败', 'Failed'), 'fail'], running: [tr('计算中', 'Running'), 'busy'] } as const);
 const visibleMeshes = 8;
-type Release = { id: string; createdAt: string; formats: string[]; primarySource: string; sources?: string[]; restoredFrom?: string;
+type Release = { manualEdits?: ParameterEdit[]; id: string; createdAt: string; formats: string[]; primarySource: string; sources?: string[]; restoredFrom?: string;
   inspection?: InspectionPin;
   measurements?: { offsets: { a: string; b: string; axis: string; mm: number; tolerance: number; evidence: string; toleranceSource: string; actual: number }[] } };
 type Graph = { parameterLinks?: import('../../shared/parameter-links').ParameterLink[]; revision: string; nodes: Feature[]; models: { path: string; hash: string }[] };
 type Props = {
+  messageScope: { page: string; sessionId?: string };
   meshes: MeshInfo[]; selected?: string; treeRequest: number; visibility(ids: string[], visible: boolean): void;
-  project: Project; files: Artifact[]; path?: string; hash?: string; blocked: boolean;
+  project: Project; files: Artifact[]; path?: string; hash?: string; blocked: boolean; sliderDirty?: boolean;
   confirmedRows?: string[]; reviewId?: string; part?: Part; partName: string; assembly(): void; hasAssembly: boolean;
   /** Whether the inspector is the page shown in the studio card. */
   active: boolean;
@@ -46,11 +103,11 @@ type Props = {
   openSource(path: string): void;
   /** Values a running build applies; undefined when nothing is being rebuilt. */
   edits?: ParameterEdit[]; agent: boolean; source?: string;
-  rebuild(request: Rebuild): Promise<boolean>; onEdit(state: { dirty: boolean; working: boolean }): void;
+  rebuild(request: Rebuild): Promise<RebuildResult>; onEdit(state: ParameterEdits): void;
   assemblyPanel: ReactNode; panels: Record<'structural' | 'thermal', ReactNode>;
   analysisMode: 'structural' | 'thermal' | 'parametric' | 'model';
   inspect(): void; analyze(mode: Props['analysisMode']): void;
-  compare(revision: string, path: string, label: string): void; restored(): void;
+  compare(revision: string, path: string, label: string): void; restored(): Promise<void>; onRestoring(saving: boolean): void; publicationRefresh: number;
 };
 export type Sections = Record<'tree' | 'parameters' | 'features' | 'analysis' | 'history', boolean>;
 /** One line of the constraint list and the card that explains it; `definedIn` is the source that declares it. */
@@ -105,30 +162,36 @@ function Snapshot({ project, revision, node, icon, title, children }: { project:
 }
 
 /** The studio card's sections for the current part: assembly and constraints, features, live parameters, analysis and published versions. */
-export function PartInspector({ project, reviewId, confirmedRows: checklist, files, path, hash, blocked, inspect, assemblyPanel, panels, analysisMode, analyze, compare, restored, meshes, selected, treeRequest, visibility, part, assembly, hasAssembly, edits, agent, source, rebuild, onEdit, partName, active, loading, sections, setSections, openSource }: Props) {
+export function PartInspector({ project, messageScope, reviewId, confirmedRows: checklist, files, path, hash, blocked, sliderDirty, inspect, assemblyPanel, panels, analysisMode, analyze, compare, restored, onRestoring, publicationRefresh, meshes, selected, treeRequest, visibility, part, assembly, hasAssembly, edits, agent, source: linkedSource, rebuild, onEdit, partName, active, loading, sections, setSections, openSource }: Props) {
   // The host resends an equal list with every busy message; only its content restarts a review.
   const confirmedRows = useMemo(() => checklist ?? [], [JSON.stringify(checklist)]);
   const base = 'api/projects/' + encodeURIComponent(project.id);
   const [releases, setReleases] = useState<Release[]>([]);
+  const [retry, setRetry] = useState(0);
+  const [loadedPublication, setLoadedPublication] = useState<string>();
+  const publicationKey = JSON.stringify([publicationRefresh, part?.currentRevision, retry]);
+  const refreshing = loadedPublication !== publicationKey;
   const [graph, setGraph] = useState<Graph>();
   const [jobs, setJobs] = useState<CadInspectionJob[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<{ id: string; base: string }>();
   const current = releases[0];
+  // A publication's revision and entry point must come from the same response.
+  const source = path && current?.formats.includes(path) ? current.primarySource : linkedSource;
   const features = graph && graph.revision === current?.id ? graph.nodes : [];
   useEffect(() => {
     const controller = new AbortController(), signal = controller.signal;
     setError('');
     const fail = (e: Error) => { if (!signal.aborted) setError(e.message); };
     request<Release[]>(base + '/publications', { signal }).then(list => {
-      if (!signal.aborted) setReleases(list);
+      if (!signal.aborted) { setReleases(list); setLoadedPublication(publicationKey); }
     }).catch(fail);
     request<CadInspectionJob[]>(base + '/cad-inspections', { signal }).then(rows => {
       if (!signal.aborted) setJobs(rows);
     }).catch(fail);
     return () => controller.abort();
-  }, [base, files]);
+  }, [base, files, publicationKey]);
   // A check that finishes without a file change sends no event this card sees; read the list again until none is pending.
   const pendingJobs = jobs.some(j => j.state === 'queued' || j.state === 'running');
   useEffect(() => {
@@ -142,22 +205,24 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   useEffect(() => {
     if (!current) return;
     const controller = new AbortController(), signal = controller.signal;
-    request<Graph>(base + '/publications/' + current.id + '/features', { signal })
+    request<Graph>(base + '/publications/' + current.id + '/features?selection=1', { signal })
       .then(data => { if (!signal.aborted) setGraph(data); })
       .catch(e => { if (!signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [base, current?.id]);
 
+  const restoreBlocked = blocked || sliderDirty || saving || refreshing;
   async function restore(id: string) {
-    setSaving(true);
+    if (restoreBlocked || !current || confirm?.base !== current.id || confirm.id !== id) return;
+    setSaving(true); onRestoring(true);
     try {
       await request(base + '/publications/' + id + '/restore', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ partId: project.partId, baseRevision: current.id, requestId: crypto.getRandomValues(new Uint32Array(4)).join('-') }),
       });
-      restored();
+      await restored();
     } catch (e) { setError((e as Error).message); }
-    finally { setSaving(false); setConfirm(undefined); }
+    finally { setSaving(false); onRestoring(false); setConfirm(undefined); }
   }
 
   const [focus, setFocus] = useState(''), [parameterCount, setParameterCount] = useState<number>();
@@ -219,13 +284,30 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     if (checklist || !matching || job.id !== current?.inspection?.run) return [];
     return (job.result?.features?.checks ?? []).map((check, i): Constraint => ({
       key: job.id + ':' + i, title: labels()[String(check.request.kind)] ?? tr('测量', 'Measurement'), state: building ? tr('重建中', 'Rebuilding') : verdicts()[check.status], tone: building ? 'busy' : check.status !== 'unknown' ? check.status : undefined,
-      rows: [[tr('实测', 'Measured'), check.actual == null ? null : `${shorten(check.actual)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined],
+      rows: check.request.kind === 'surface_sample' ? [
+        [tr('首交距离', 'First hit'), check.actual == null ? null : `${shorten(check.actual)} mm`],
+        [tr('交点 (mm)', 'Hit (mm)'), check.point_mm?.map(shorten).join(', ')],
+        [tr('外法向', 'Outward normal'), check.normal?.map(shorten).join(', ')],
+        [tr('主曲率 (mm⁻¹)', 'Principal curvatures (mm⁻¹)'), check.principal_curvatures_per_mm?.map(shorten).join(', ')],
+      ] : check.request.kind === 'side' ? [
+        [tr('投影正方向', 'Positive direction'), Array.isArray(check.request.direction) ? check.request.direction.join(', ') : null],
+        [tr('面 B 相对面 A', 'Face B from face A'), check.actual == null ? null : `${shorten(check.actual)} mm`],
+      ] : [[tr('实测', 'Measured'), check.actual == null ? null : `${shorten(check.actual)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined],
         [tr('目标', 'Target'), typeof check.request.target === 'number' ? `${shorten(check.request.target)} ${check.unit}` : null],
         [tr('允许公差', 'Tolerance'), typeof check.request.tolerance === 'number' ? `± ${shorten(check.request.tolerance)} ${check.unit}` : tr('待确认', 'To be confirmed')],
         [tr('偏差', 'Deviation'), check.deviation == null ? null : `${shorten(check.deviation)} ${check.unit}`, check.status === 'fail' ? 'fail' : undefined]],
-      faces: [check.request.a, check.request.b].flatMap(index => typeof index === 'number' ? job.result!.features!.faces[index]?.bbox_mm ?? [] : []),
+      faces: measuredFacesOf(check).flatMap(index => job.result!.features!.faces[index]?.bbox_mm ?? []),
       evidence: check.request.evidence == null ? undefined : String(check.request.evidence),
-      detail: [check.reason && tr('请核对实体、单位、测量基准和公差来源', 'Check the entities, units, measurement datum and tolerance source'), `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
+      detail: [check.request.kind === 'surface_sample'
+        ? check.available
+          ? tr('仅代表此处的可见表面。主曲率按外法向计算，凸球面为负。', 'Local observation only. With the outward normal, a convex sphere has negative curvature.')
+          : tr('未取得可靠交点。请核对视角、遮挡和模型状态。', 'No reliable hit. Check the view, occlusion and model state.')
+        : check.request.kind === 'side'
+        ? check.side === 'negative' || check.side === 'positive'
+          ? tr('仅测量两面投影中心的相对位置，请对照原图确认方向和形态。', 'Projected face centers only. Check the direction and shape against the drawing.')
+          : tr('无法确定侧别，请核对所选面、方向和单位。', 'Side unresolved. Check the faces, direction and units.')
+        : check.reason, check.face != null && tr('实测面 ', 'Measured faces ') + measuredFacesOf(check).join(', '),
+        `${job.source.path} · ${job.source.sha256.slice(0, 10)}`].filter(Boolean).join(' · '),
     }));
   });
   const declaredValues = sourceParameters(['# ---- params', ...values].join('\n'));
@@ -283,7 +365,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const reviews = canRead && reviewed?.scope === scope ? reviewed.results : [];
   const host = document.referrer ? new URL(document.referrer).origin : 'null';
   function reviewRequest() {
-    return {type:'castudio:review-regions',projectId:project.parentId ?? project.id,partId:project.partId,rows:confirmedRows,references};
+    return {...messageScope,type:'castudio:review-regions',projectId:project.parentId ?? project.id,partId:project.partId,rows:confirmedRows,references};
   }
   useEffect(()=>{
     if (!references.length || window.parent===window) return;
@@ -299,7 +381,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const views=references.some(r=>r.evidence?.width) ? projections(view.current?.engine()?.faceMeshes() ?? null) : undefined;
     window.parent.postMessage({...reviewRequest(),token,views}, host==='null'?'*':host);
     return ()=>window.removeEventListener('message',receive);
-  },[canRead,scope,meshes,host,view]);
+  },[canRead,scope,meshes,host,view,messageScope]);
   const rowScope = JSON.stringify([project.id, project.partId, reviewId, confirmedRows]);
   const actionable = !!checklist && !!project.partId && window.parent !== window;
   const [editing, setEditing] = useState<{ scope: string; row: number; value: string }>();
@@ -316,7 +398,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const token = crypto.randomUUID();
     sentAction.current = { token, scope: rowScope, row };
     setNotice(undefined);
-    window.parent.postMessage({ type: 'castudio:constraint', projectId: project.parentId ?? project.id, partId: project.partId,
+    window.parent.postMessage({ type: 'castudio:constraint', ...messageScope, projectId: project.parentId ?? project.id, partId: project.partId,
       reviewId, rows: confirmedRows, index: row, value, token }, host === 'null' ? '*' : host);
   };
   useEffect(() => {
@@ -347,34 +429,28 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const pin = canRead && matching && current?.inspection?.sha256 === sha ? current?.inspection : undefined;
   // The inspection a publication was gated on decides. Otherwise the newest finished inspection of this
   // exact STEP that quotes confirmed rows decides, such as the automatic re-check below, failures included.
-  const ownJobs = canRead && matching ? jobs.filter(j => j.source.sha256 === sha) : [];
-  const pinned = publishedReadings(pin, jobs.find(j => j.id === pin?.run));
-  const evidenceJob = pinned.size ? jobs.find(j => j.id === pin?.run) : ownJobs.find(j => inspectionReadings(j, sha).size);
+  const ownJobs = canRead && matching ? jobs.filter(j => j.source.sha256 === sha && j.source.path === path &&
+    (!j.source.revision || j.source.revision === current?.id)) : [];
+  const pinJob = jobs.find(j => j.id === pin?.run);
+  const legacy = legacyInspection(pin, pinJob, path, new Set(numeric));
+  const pinned = publishedReadings(legacy ? undefined : pin, pinJob);
+  const evidenceJob = pinned.size ? pinJob : ownJobs.find(j => j !== legacy &&
+    j.result?.features?.checks.some(c => c.request.confirmed === true && numeric.includes(String(c.request.evidence))) && inspectionReadings(j, sha).size);
   const evidenceMap = pinned.size ? pinned : inspectionReadings(evidenceJob, sha);
   const rechecking = ownJobs.some(j => j.state === 'queued' || j.state === 'running');
-  // A later version, from the model or from the sliders, keeps the confirmed numeric rows checked: re-run the newest
-  // row-quoting checks of an earlier STEP on this one. Face numbers carry over only while the surfaces they name match.
-  const recheck = useMemo(() => {
-    const rows = new Set(checkRows);
-    for (const job of jobs) {
-      const faces = job.result?.features?.faces;
-      if (job.state !== 'succeeded' || job.source.sha256 === sha || !faces) continue;
-      const checks = job.result!.features!.checks.filter(c => judgedCheck(c) && typeof c.request.evidence === 'string'
-        && c.request.toleranceSource === c.request.evidence && rows.has(c.request.evidence));
-      if (!checks.length) continue;
-      return checks.map(({ request }) => ({ ...request, expect: { faces: faces.length, surfaces: Object.fromEntries(['a', 'b']
-        .flatMap(name => typeof request[name] === 'number' ? [[name, faces[request[name] as number]?.surface]] : [])) } }));
-    }
-  }, [jobs, sha, JSON.stringify(checkRows)]);
+  const recheck = useMemo(() => automaticChecks(jobs, path, sha, new Set(numeric), legacy), [jobs, path, sha, JSON.stringify(numeric), legacy]);
+  const priorRows = useMemo(() => new Set(jobs.flatMap(j => j.state === 'succeeded' && j.source.path === path &&
+    j.result?.source.sha256 === j.source.sha256 ? (j.result.features?.checks ?? []).flatMap(c =>
+      c.request.confirmed === true && judgedCheck(c) && c.request.evidence === c.request.toleranceSource ? [c.request.evidence] : []) : [])), [jobs, path]);
   const rechecked = useRef(new Set<string>());
   useEffect(() => {
-    if (!recheck || !sha || !path || !current || pin || agent || evidenceJob || rechecking || rechecked.current.has(sha)) return;
-    rechecked.current.add(sha);
+    if (!recheck || !sha || !path || !current || !canRead || (pin && !legacy) || agent || evidenceJob || rechecking || rechecked.current.has(scope)) return;
+    rechecked.current.add(scope);
     request<CadInspectionJob>(base + '/cad-inspections', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: { path, revision: current.id }, expected_source_hash: sha, checks: recheck }) })
       .then(job => setJobs(rows => [job, ...rows]))
-      .catch(() => { rechecked.current.delete(sha); /* the project was busy; the next refresh tries again */ });
-  }, [recheck, sha, path, current?.id, !!pin, agent, !!evidenceJob, rechecking, base]);
+      .catch(() => { rechecked.current.delete(scope); /* the project was busy; the next refresh tries again */ });
+  }, [recheck, sha, path, current?.id, canRead, scope, !!pin, legacy, agent, !!evidenceJob, rechecking, base]);
   const readings = verify(pending, geometry, baseline?.id === previous?.id ? baseline?.value : undefined, surfaces, evidenceMap);
   const failed = [...new Set(readings.filter(row => row.status === 'fail').flatMap(row => row.faces))];
   const failedIds = failed.map(f => f.mesh + ':' + f.face).join(',');
@@ -382,20 +458,36 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     if (active && failed.length && !assemblyPanel && !agent) return view.current?.engine()?.showViolations(failed);
   }, [failedIds, meshes, active, agent, !!assemblyPanel, view]);
   // Without a confirmed list both stay empty, so measured and source-declared rows are never editable.
-  const numericRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [] : [i]);
-  const referenceRows = confirmedRows.flatMap((row, i) => row.includes('【参考】') ? [i] : []);
+  const numericRows = confirmedRows.flatMap((row, i) => numeric.includes(row) ? [i] : []);
+  const referenceRows = confirmedRows.flatMap((row, i) => numeric.includes(row) ? [] : [i]);
   const requirements = readings.map(({ title, actual, status, faces, evidence }, index): Constraint => {
+    const row = pending[index];
+    const inspected = evidenceMap.get(row);
+    const checks = inspected && evidenceJob?.result?.features?.checks.filter(c => c.request.evidence === row && c.request.toleranceSource === row);
+    const ids = checks?.flatMap(measuredFacesOf) ?? [];
+    // An unresolved STEP selection must not fall back to a similarly sized preview feature.
+    if ((inspected && inspected.ok === undefined) || (!inspected && ((numeric.includes(row) && priorRows.has(row)) ||
+        legacy?.result?.features?.checks.some(c => c.request.evidence === row)))) {
+      status = 'unknown';
+      faces = [];
+      actual = checks?.flatMap(c => c.actual == null ? [] : [`${shorten(c.actual)} ${c.unit}`]).join(' / ') || tr('未取得读数', 'No reading');
+    }
     const waiting = loading || morphing || rechecking || (current && graph?.revision !== current.id && !error) || (priorPath && canonicalRow(title).includes('不变') && baseline?.id !== previous?.id);
     const state = building ? tr('重建中', 'Rebuilding') : waiting ? tr('校验中', 'Checking') : !path ? tr('待校验', 'Not checked') : status === 'pass' ? tr('标称吻合', 'Nominal match') : status === 'unknown' ? tr('未验证', 'Unverified') : tr('不满足', 'Not met');
     const ready = !waiting && !building && canRead && !!matching && !assemblyPanel && index < numeric.length;
     const binding = ready && graph?.parameterLinks ? linkDimension(title, graph.parameterLinks) : undefined;
-    const measuredBy = ready && evidenceJob && evidenceMap.has(pending[index]) ? (pin ? tr('发布检测 ', 'Publish inspection ') : tr('STEP 检测 ', 'STEP inspection ')) + evidenceJob.id.slice(0, 8)
+    const measuredBy = ready && evidenceJob && evidenceMap.has(pending[index]) ? (pinned.size ? tr('发布检测 ', 'Publish inspection ') : tr('STEP 检测 ', 'STEP inspection ')) + evidenceJob.id.slice(0, 8)
       : !waiting && !building && status !== 'unknown' ? tr('当前 STEP 几何', 'Current STEP geometry') : undefined;
     return { binding, measuredBy, key: JSON.stringify([project.id, current?.id, path, index, pending[index]]), title, state, row: numericRows[index], tone: building || waiting ? 'busy' : !path || status === 'unknown' ? undefined : status,
-      rows: [[tr('实测', 'Measured'), waiting || building || !path ? null : actual], [tr('版本', 'Version'), current && matching ? current.id.slice(0, 8) : tr('当前预览', 'Current preview')]],
+      rows: [[tr('实测', 'Measured'), waiting || building || !path ? null : actual],
+        [tr('实测面', 'Measured faces'), ready && ids.length ? ids.join(', ') : null],
+        [tr('未验证原因', 'Reason unverified'), ready && status === 'unknown' ? inspected?.reason ??
+          (!inspected && priorRows.has(row) ? tr('缺少可复用的定位证据，请重新选择测量面', 'No reusable location evidence. Select the measurement faces again.') : null) : null],
+        [tr('版本', 'Version'), current && matching ? current.id.slice(0, 8) : tr('当前预览', 'Current preview')]],
       evidence: evidence && tr(`附图 ${evidence.image} · 左上起 X ${evidence.x}% Y ${evidence.y}%`, `Attachment ${evidence.image} · from top left X ${evidence.x}% Y ${evidence.y}%`),
       detail: tr('STEP 标称几何 · 不代替加工公差检验', 'STEP nominal geometry · not a substitute for manufacturing tolerance inspection'),
-      faces: faces.map(f => ({ min: f.low, max: f.high, size: f.high.map((v,i) => v - f.low[i]) })) };
+      faces: ids.length ? ids.flatMap(id => evidenceJob?.result?.features?.faces[id]?.bbox_mm ?? [])
+        : faces.map(f => ({ min: f.low, max: f.high, size: f.high.map((v,i) => v - f.low[i]) })) };
   });
   // A contour comparison only helps the eye, so a reference never takes the pass or fail tone.
   const referenced = references.map(({ title, evidence }, index): Constraint => {
@@ -409,12 +501,12 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
   const count = (test: (c: Constraint) => boolean) => constraints.filter(test).length;
   const review = orientationReview(numeric, geometry);
   const violations = count(c => c.tone === 'fail'), satisfied = count(c => c.tone === 'pass'), busy = count(c => c.tone === 'busy');
-  const similar = count(c => !c.tone && c.reference?.status === 'similar');
-  const open = constraints.length - violations - satisfied - busy - similar;
+  // A similar silhouette cannot confirm the side or relief of a local feature.
+  const open = constraints.length - violations - satisfied - busy;
   const problems = [violations && tr(`${violations} 不满足`, `${violations} not met`), open && tr(`${open} 待核对`, `${open} to review`), busy && tr(`${busy} 处理中`, `${busy} in progress`)].filter(Boolean);
-  const summary = checklist && satisfied > 0 && !busy && !violations && open > 0 && !similar
+  const summary = checklist && satisfied > 0 && !busy && !violations && open > 0
     ? tr(`${satisfied}/${constraints.length} 吻合 · ${open} 待核对`, `${satisfied}/${constraints.length} match · ${open} to review`)
-    : (problems.length ? problems : [satisfied && tr(`${satisfied} 项吻合`, `${satisfied} matched`), similar && tr(`${similar} 项轮廓相近`, `${similar} similar contour${similar === 1 ? '' : 's'}`)].filter(Boolean)).join(' · ');
+    : (problems.length ? problems : satisfied ? [tr(`${satisfied} 项吻合`, `${satisfied} matched`)] : []).join(' · ');
   const priority = (c: Constraint) => c.tone === 'fail' ? 0 : c.tone === 'pass' ? 4 : c.reference?.status === 'different' ? 1 : c.reference?.status === 'similar' ? 3 : 2;
   constraints.sort((a,b) => priority(a) - priority(b));
   const constraintRow = (c: Constraint) => {
@@ -458,7 +550,7 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     const all = readFaces(model);
     engine.focusFaces(measuredFaces.faces!.flatMap(box => faceInBox(all, box) ?? []));
   }, [measuredFaces?.key, measuredFaces?.tone, meshes]);
-  const locked = building ? tr('参数已锁定', 'Parameters locked') : agent ? tr('AI 处理中', 'AI working') : blocked ? tr('源码未保存，暂不可改', 'Source not saved; editing unavailable') : '';
+  const locked = saving || refreshing ? tr('正在同步版本', 'Syncing version') : building ? tr('参数已锁定', 'Parameters locked') : agent ? tr('AI 处理中', 'AI working') : blocked ? tr('源码未保存，暂不可改', 'Source not saved; editing unavailable') : '';
   const { selection, onHint } = useContext(StageContext);
   const [trace, setTrace] = useState<BuildRun>();
   const expanded = !assemblyPanel && ((sections.features && active) || !!selection?.cadFace || !!selection?.feature) && !loading && !morphing;
@@ -551,11 +643,15 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
     } catch (e) { setError((e as Error).message); }
     finally { setPacking(false); }
   };
+  // Keep the same controls mounted until a draft is submitted or explicitly discarded.
+  const notebook = source?.startsWith('parametric/');
+  const sliderSource = assemblyPanel || notebook ? '' : source ?? '';
   const missing = <p>{current ? tr('源码没有特征标注', 'The source has no feature annotations') : tr('还没有发布版本', 'No published versions yet')}</p>;
   const toggles = (['structural', 'thermal'] as const).flatMap(mode => part?.[mode] ? [{ name: mode === 'thermal' ? tr('热', 'Thermal') : tr('结构', 'Structural'), mode, text: runs()[part[mode]][0], tone: runs()[part[mode]][1] }] : []);
   const ran = toggles.find(run => run.tone === 'fail') ?? toggles.find(run => run.tone === 'busy') ?? toggles[0];
   return <div className="part-inspector" ref={root}>
-    {error && <p className="pi-note" role="alert">{error}</p>}
+     {error && <p className="pi-note" role="alert">{error}
+      {refreshing && <button onClick={() => setRetry(n => n + 1)}>{tr('重试', 'Retry')}</button>}</p>}
     {active && focused && <StageCard icon={<Link2/>} title={focused.title} badge={focused.state} tone={focused.tone} aside={<button className="icon-button" aria-label={tr('关闭约束详情', 'Close constraint details')} onClick={() => setFocus('')}><X/></button>}>
       {focused.rows && <StageRows rows={focused.rows}/>}
       {focused.measuredBy && <p>{tr('校验依据', 'Checked by')} · {focused.measuredBy}</p>}
@@ -583,6 +679,8 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
       </div>)}{meshSearch && !filtered.length && <p>{tr('没有匹配的部件', 'No matching parts')}</p>}</div>
       {hasAssembly && <button className="pi-row" onClick={assembly}><MoveHorizontal/><span>{tr('打开总成', 'Open assembly')}</span><ChevronRight className="pi-go"/></button>}
       </>}
+      {matching && current && !building && !agent && files.some(file=>file.constraintRevision===current.id) &&
+        <ConstraintAcceptance key={current.id} project={project.id} revision={current.id}/>}
       {constraints.length > 0 && <div className="pi-checks">
       <div className="pi-row pi-subhead" title={summary}><Link2/><strong>{tr('约束', 'Constraints')}</strong>
         <small data-tone={violations ? 'fail' : busy ? 'busy' : undefined}>{violations ? tr(`${violations} 不满足`, `${violations} not met`) : busy ? tr(`${busy} 处理中`, `${busy} in progress`) : constraints.length}</small></div>
@@ -593,14 +691,14 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
       </div></div>}
     </Section>}
 
-    {!assemblyPanel && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title={tr('参数', 'Parameters')} count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
-      {!source && !changing ? <p>{path ? tr('未关联参数源码', 'No linked parameter source') : tr('暂无模型', 'No model yet')}</p>
-        : source?.startsWith('parametric/') ? <>
+    {(!assemblyPanel || sliderDirty) && <div data-section="parameters"><Section {...section('parameters')} icon={<SlidersHorizontal/>} title={tr('参数', 'Parameters')} count={locked || (source && !source.startsWith('parametric/') ? parameterCount ?? '' : values.length || '')} tone={building || agent ? 'busy' : undefined}>
+      {!sliderDirty && !source && !changing ? <p>{path ? tr('未关联参数源码', 'No linked parameter source') : tr('暂无模型', 'No model yet')}</p>
+        : !sliderDirty && notebook ? <>
           <StageValues rows={declaredValues.map(p => ({ label: parameterLabel(p), value: [p.value, p.unit].filter(v => v != null).join(' ') }))}/>
           <dl>{values.filter(line=>!declaredValues.some(p=>p.name===assignment(line).name)).map((line, i) => { const { name, value, note } = assignment(line); return [<dt key={'t' + i} title={line}>{name}{note && !note.startsWith('ui:') && <small>{note}</small>}</dt>, <dd key={'d' + i}>{value}</dd>]; })}</dl>
-        </> : <ParameterControls key={source} projectId={project.id} source={source ?? ''} version={`${current?.id}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source?.replace(/\.py$/i, '.parameters.json'))?.modified}`}
+        </> : <ParameterControls projectId={project.id} source={sliderSource} baseRevision={current?.id ?? null} version={`${publicationRefresh}/${files.find(f => f.path === source)?.modified}/${files.find(f => f.path === source?.replace(/\.py$/i, '.parameters.json'))?.modified}`}
           locked={!!locked} onCount={setParameterCount} edits={edits ?? []} rebuild={rebuild} onEdit={onEdit}/>}
-      {(!source && !changing || source?.startsWith('parametric/')) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? tr('打开参数程序', 'Open parametric program') : tr('参数化建模', 'Parametric modeling')}</button></nav>}
+      {!sliderDirty && (!source && !changing || notebook) && <nav><button className={source ? 'pi-primary' : undefined} onClick={() => analyze('parametric')}>{source ? tr('打开参数程序', 'Open parametric program') : tr('参数化建模', 'Parametric modeling')}</button></nav>}
     </Section></div>}
 
     {!assemblyPanel && <Section {...section('features')} icon={<ListTree/>} title={tr('特征树', 'Feature tree')} count={operations.length || ''}>
@@ -647,20 +745,21 @@ export function PartInspector({ project, reviewId, confirmedRows: checklist, fil
 
     <Section {...section('history')} icon={<History/>} title={tr('发布历史', 'Publish history')} count={releases.length ? tr(releases.length + ' 版', releases.length + (releases.length === 1 ? ' version' : ' versions')) : ''}>
       {!releases.length && <p>{tr('还没有发布版本', 'No published versions yet')}</p>}
-      {blocked && releases.length > 1 && <p className="pi-note"><Lock/>{tr('处理中或未保存，暂不可恢复', 'Busy or unsaved; restore unavailable')}</p>}
+      {(blocked || sliderDirty) && releases.length > 1 && <p className="pi-note"><Lock/>{tr('处理中或未保存，暂不可恢复', 'Busy or unsaved; restore unavailable')}</p>}
       <ol className="pi-timeline">{releases.map((r, i) => {
         const label = tr('第 ' + (releases.length - i) + ' 版', 'Version ' + (releases.length - i));
         const model = r.formats.find(f => f === path) ?? r.formats.find(f => /\.(step|stp|glb|stl|obj)$/i.test(f));
         return <li key={r.id} data-current={i === 0 || undefined}>
           <header><strong title={r.id}>{label}</strong>{i === 0 && <span className="pi-badge" data-tone={building ? 'busy' : 'pass'}>{building ? tr('重建中', 'Rebuilding') : tr('当前', 'Current')}</span>}{r.restoredFrom && <span className="pi-badge">{tr('恢复', 'Restored')}</span>}
             <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{new Date(r.createdAt).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></header>
+          {!!r.manualEdits?.length && <ManualAdjustments edits={r.manualEdits}/>}
           <a href={api.revisionFileUrl(project.id, r.id, r.primarySource)} download>{r.primarySource}</a>
           {i > 0 && (confirm?.id === r.id && confirm.base === current.id ? <>
             <p>{tr(`将${label}的源码和模型恢复为新版，当前版保留在历史中。`, `Restore the source and model of ${label} as a new version. The current version stays in the history.`)}</p>
-            <nav><button className="pi-primary" disabled={saving || blocked} onClick={() => restore(r.id)}>{tr('确认恢复', 'Confirm restore')}</button>
+            <nav><button className="pi-primary" disabled={restoreBlocked} onClick={() => restore(r.id)}>{tr('确认恢复', 'Confirm restore')}</button>
               <button disabled={saving} onClick={() => setConfirm(undefined)}>{tr('取消', 'Cancel')}</button></nav>
           </> : <nav>{model && <button onClick={() => compare(r.id, model, label)}>{tr('对比', 'Compare')}</button>}
-            <button disabled={saving || blocked || !project.partId} onClick={() => setConfirm({ id: r.id, base: current.id })}>{tr('恢复为新版', 'Restore as new version')}</button></nav>)}
+            <button disabled={restoreBlocked || !project.partId} onClick={() => setConfirm({ id: r.id, base: current.id })}>{tr('恢复为新版', 'Restore as new version')}</button></nav>)}
         </li>;
       })}</ol>
     </Section>

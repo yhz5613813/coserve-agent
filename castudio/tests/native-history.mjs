@@ -10,7 +10,8 @@ import {Events} from '../server/events.ts';
 import {History} from '../server/history.ts';
 import {exportRoutes} from '../server/exports.ts';
 import {namedPartStep} from '../server/step-names.ts';
-import {validateTree,catiaHistory} from '../server/native-export.ts';
+import {validateTree} from '../server/native-export.ts';
+import {catiaHistory} from '../../plugins/coserve-catia/provider.ts';
 
 const out = fs.mkdtempSync(path.resolve('native-run-'));
 console.log(out);

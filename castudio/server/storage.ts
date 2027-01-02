@@ -115,14 +115,37 @@ export class Store {
    * plus the records under `.coserve/<id>/`; it defaults inside the data root and may live on another drive.
    */
   constructor(readonly root: string, readonly projectsDir = path.join(root, 'projects')) {}
-  private mutations = new Map<string, string>();
+  private mutations = new Map<string, {holder:string; waiters?:Set<()=>void>}>();
+  /** Returns one active writer to wait on. Recheck the complete set after each release. */
+  busyWriter(ids:Iterable<string>) {
+    for (const id of ids) if (this.mutations.has(id)) return id;
+  }
+  /** Wait only for the current writer. The caller must still acquire the lock and revalidate its inputs. */
+  async waitForWriter(id:string, signal:AbortSignal) {
+    const current=this.mutations.get(id);
+    if (!current || signal.aborted) return;
+    await new Promise<void>(resolve=>{
+      const waiters=current.waiters ??= new Set();
+      const done=()=>{
+        waiters.delete(done);
+        signal.removeEventListener('abort',done);
+        resolve();
+      };
+      waiters.add(done);
+      signal.addEventListener('abort',done,{once:true});
+    });
+  }
   /** Takes the project's single mutation lock; `holder` names the operation in the 409 that other writers receive. */
   acquire(id: string, holder = '修改'): () => void {
     this.projectRoot(id);
-    const current = this.mutations.get(id);
+    const current = this.mutations.get(id)?.holder;
     if (current) throw new HttpError(409, current === 'Agent' ? tr('项目正在由 Agent 修改，请等待完成或停止 Agent', 'The Agent is modifying the project; wait for it to finish or stop the Agent') : tr(`项目正在${current}，请等待完成后重试`, `The project is busy (${holderNames[current] ?? current}); try again when it finishes`));
-    this.mutations.set(id, holder);
-    return () => { this.mutations.delete(id); };
+    const writer:{holder:string; waiters?:Set<()=>void>} = {holder};
+    this.mutations.set(id, writer);
+    return () => {
+      this.mutations.delete(id);
+      writer.waiters?.forEach(done=>done());
+    };
   }
   async init() {
     const records = path.join(this.projectsDir, RECORDS);
@@ -199,13 +222,14 @@ export class Store {
   /**
    * Moves the part's folder and its record directory (project.json, history, messages) to `<projects dir>/.trash/<timestamp>-<part id>/{workspace,record}`,
    * outside every workspace and on the projects volume, so the moves are renames. Restoring is moving `workspace` back to `parts/<slug>` and `record` to `<projects dir>/.coserve/<part id>`.
-   * Returns the absolute trash folder. The caller checks that no agent run is active on the part.
+   * Checks the confirmed identity inside the parts queue because a recreated part can reuse the slug. Returns the absolute trash folder.
    */
-  deletePart(rootId: string, slug: string): Promise<{ deleted: true; id: string; trash: string }> {
+  deletePart(rootId: string, slug: string, expectedPartId?: string): Promise<{ deleted: true; id: string; trash: string }> {
     return this.serialParts(rootId, async () => {
       const part = (await this.listParts(rootId)).find(p => p.slug === slug);
-      if (slug === 'default') throw new HttpError(400, tr('默认零件不能删除', 'The default part cannot be deleted'));
+      if (slug === 'default' || part?.id === rootId) throw new HttpError(400, tr('默认零件不能删除', 'The default part cannot be deleted'));
       if (!part) throw new HttpError(404, tr('零件不存在', 'Part does not exist'));
+      if (expectedPartId !== undefined && expectedPartId !== part.partId) throw new HttpError(409, tr('零件已变化，请重新选择', 'The part has changed. Select it again.'));
       const release = this.acquire(part.id);
       try {
         const trash = path.join(this.projectsDir, '.trash', `${Date.now()}-${part.id}`);

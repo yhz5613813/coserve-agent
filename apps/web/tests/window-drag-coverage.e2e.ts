@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { initialShortcutConfig } from '@deepseek-ai/dsh-client-shortcuts/protocol'
+import { initialShortcutConfig, type DesktopShortcutInput, type ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/protocol'
 import {
   INTERACTIVE_SELECTOR, RECALL_MARK, isDraggableAt, type RegionRect,
 } from '@deepseek-ai/dsh-client-web/src/window-drag/regions.ts'
@@ -189,6 +189,7 @@ describe('web e2e: macOS window drag coverage', () => {
     scaffold = await launchWebScaffold({
       profile: { packages: [{ dir: join(FIXTURE_PLUGINS, 'fixture-live-client') }] },
     })
+    await scaffold.ctx.settings.update('locale', { preference: 'en' })
     browser = await chromium.launch()
   }, 180_000)
 
@@ -210,7 +211,14 @@ describe('web e2e: macOS window drag coverage', () => {
     await page.addInitScript(({ value, snapshot }) => {
       // The Desktop platform marker requires the preload's keyboard and preference capabilities.
       Object.assign(window, { dshDesktop: { protocolVersion: 1,
-        keyboard: { subscribe: () => () => {}, closeWindow: async () => {} },
+        keyboard: {
+          subscribe(listener: (input: DesktopShortcutInput) => void) {
+            const openSettings = () => listener({ kind: 'menu', commandId: 'settings.open' as ShortcutCommandId, revision: snapshot.revision })
+            window.addEventListener('test-open-settings', openSettings)
+            return () => window.removeEventListener('test-open-settings', openSettings)
+          },
+          closeWindow: async () => {},
+        },
         shortcuts: { get: async () => ({ ...snapshot, status: 'ready' }),
           subscribe: () => () => {}, recording: async () => {},
           edit: async () => ({ status: 'not-ready', snapshot }) },
@@ -266,48 +274,44 @@ describe('web e2e: macOS window drag coverage', () => {
     }
   })
 
-  it.each(['darwin', 'win32'] as const)('%s keeps compact Plugins controls below native chrome in both sidebar states', async (platform) => {
+  async function openPlugins(page: Page): Promise<void> {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.locator('[data-shortcut-modal="settings"]').getByRole('button', { name: 'Plugins', exact: true }).click()
+    await page.locator('[data-plugin-package]').first().waitFor()
+  }
+
+  it.each(['darwin', 'win32'] as const)('%s keeps plugin controls inside Settings in both sidebar states', async (platform) => {
     const { page, tripwire } = await desktopPage(platform)
     try {
       await page.setViewportSize({ width: 1280, height: 480 })
-      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      await page.locator('[data-plugin-package]').first().waitFor()
-      const bar = page.locator('[data-plugin-bar]')
-      const body = page.locator('[data-plugin-body]')
-      const toolbarGeometry = () => bar.evaluate((element) => {
-        const header = element.querySelector('header')!
-        const bounds = element.getBoundingClientRect()
-        const buttons = Array.from(element.querySelectorAll('button'))
-          .filter(button => button.textContent?.trim() === 'Refresh' || button.textContent?.trim() === 'Add plugin')
-        return {
-          top: bounds.top,
-          padding: Number.parseFloat(getComputedStyle(header).paddingTop),
-          buttons: buttons.map((button) => { const rect = button.getBoundingClientRect(); return { x: rect.x, y: rect.y } }),
-        }
-      })
+      const dialog = page.locator('[data-shortcut-modal="settings"]')
+      const settings = page.getByRole('button', { name: 'Settings', exact: true })
       for (const collapsed of [false, true]) {
         if (collapsed) {
+          await page.keyboard.press('Escape')
+          await dialog.waitFor({ state: 'hidden' })
           await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
-        }
+          await settled(page)
+          // The collapsed sidebar clips its launcher. Use the desktop menu through the preload stub.
+          await page.evaluate(() => { window.dispatchEvent(new Event('test-open-settings')) })
+        } else await settings.click()
+        await dialog.getByRole('button', { name: 'Plugins', exact: true }).click()
+        await dialog.locator('[data-plugin-package]').first().waitFor()
         await settled(page)
-        await body.evaluate((element) => { element.scrollTop = 0 })
-        await page.waitForFunction(() => !document.querySelector('[data-plugin-bar]')?.hasAttribute('data-compact'))
-        const before = await toolbarGeometry()
-        expect(before.top).toBe(platform === 'darwin' ? 0 : 40)
-        expect(before.padding).toBe(platform === 'darwin' ? 76 : 28)
-        expect(before.buttons).toHaveLength(2)
-        await body.evaluate((element) => { element.scrollTop = 120 })
-        await page.waitForFunction(() => document.querySelector('[data-plugin-bar]')?.hasAttribute('data-compact'))
-        const after = await toolbarGeometry()
-        // macOS only needs the top strip cleared while the sidebar is collapsed; with it open the
-        // native controls live in the sidebar, so the compact bar keeps its own 16px spacing.
-        const compactTop = platform === 'darwin' && collapsed ? 56 : 16
-        expect(after.padding).toBe(before.padding)
-        expect(await bar.evaluate(element => Number.parseFloat(getComputedStyle(element, '::before').height))).toBe(compactTop + 48)
-        expect(after.buttons).toEqual(before.buttons.map(button => ({ ...button, y: button.y - (before.padding - compactTop) })))
-        expect(after.buttons.every(button => button.y >= (platform === 'darwin' ? compactTop : 16))).toBe(true)
-        expect(await body.evaluate(element => element.getBoundingClientRect().top))
-          .toBe(await bar.evaluate(element => element.getBoundingClientRect().top))
+        const pane = dialog.locator(':scope > [class*="_options"]')
+        const bounds = await pane.boundingBox()
+        if (!bounds) throw new Error('Settings content missing')
+        expect(bounds.y).toBeGreaterThanOrEqual(platform === 'darwin' ? 48 : 40)
+        const toolbar = dialog.locator('[data-plugin-toolbar]')
+        for (const name of ['Refresh', 'Add plugin']) {
+          const button = toolbar.getByRole('button', { name, exact: true })
+          const box = await button.boundingBox()
+          if (!box) throw new Error(`Missing ${name} button`)
+          expect(box.y).toBeGreaterThanOrEqual(bounds.y)
+          expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height)
+          await button.click({ trial: true })
+        }
+        expect(await dialog.locator('[data-plugin-panel] [data-window-drag]').count()).toBe(0)
         if (platform === 'darwin') expect(swallowedBoxes(await collectedRegions(page, INTERACTIVE_SELECTOR))).toEqual([])
       }
       expect(tripwire.pageErrors).toEqual([])
@@ -316,39 +320,38 @@ describe('web e2e: macOS window drag coverage', () => {
 
   it.each([
     ['darwin', false], ['darwin', true], ['win32', false], ['win32', true],
-  ] as const)('%s scopes compact spacing with tabs=%s to the collapsed macOS header at every width', async (platform, hasTabs) => {
+  ] as const)('%s keeps plugin controls aligned with the Settings column with tabs=%s', async (platform, hasTabs) => {
     const host = hasTabs ? await launchWebScaffold({
       profile: { packages: [], bundles: ['@deepseek-ai/dsh-experimental-plugin-market-bundle'] },
     }) : scaffold
     try {
+      if (hasTabs) await host.ctx.settings.update('locale', { preference: 'en' })
       const { page, tripwire } = await desktopPage(platform, host)
       try {
         await page.setViewportSize({ width: 1280, height: 480 })
-        await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-        await page.locator('[data-plugin-package]').first().waitFor()
+        await openPlugins(page)
         const bar = page.locator('[data-plugin-bar]')
-        const body = page.locator('[data-plugin-body]')
+        const pane = page.locator('[data-shortcut-modal="settings"] > [class*="_options"]')
         const control = bar.locator(hasTabs ? '[role="tablist"]' : '[data-plugin-toolbar]')
-        const top = async () => (await control.boundingBox())!.y - (await bar.boundingBox())!.y
-        await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
+        await control.waitFor()
         for (const width of [1280, 801, 520, 1280]) {
           await page.setViewportSize({ width, height: 480 })
           await settled(page)
-          await body.evaluate((element) => { element.scrollTop = 0 })
-          await page.waitForFunction(() => !document.querySelector('[data-plugin-bar]')?.hasAttribute('data-compact'))
-          expect(await bar.locator('h1').evaluate(element => element.getBoundingClientRect().top)
-            - (await bar.boundingBox())!.y).toBe(platform === 'darwin' ? 76 : 28)
-          await body.evaluate((element) => { element.scrollTop = 500 })
-          await page.waitForFunction(() => document.querySelector('[data-plugin-bar]')?.hasAttribute('data-compact'))
-          const inset = platform === 'darwin' ? 56 : 16
-          expect(await top()).toBe(inset)
-          expect(await bar.evaluate(element => Number.parseFloat(getComputedStyle(element, '::before').height)))
-            .toBe(inset + (hasTabs ? 34 : 32) + 16)
+          await pane.evaluate(element => { element.scrollTop = 0 })
+          const column = await pane.boundingBox()
+          const initial = await bar.boundingBox()
+          const target = await control.boundingBox()
+          if (!column || !initial || !target) throw new Error('Missing plugin header or Settings content')
+          expect(initial.y).toBeCloseTo(column.y, 0)
+          expect(target.x).toBeGreaterThanOrEqual(initial.x - 1)
+          // SegmentedTabs adds its inset outside the content width. The whole control must fit in Settings.
+          expect(target.x + target.width).toBeLessThanOrEqual(column.x + column.width)
+          expect(await control.evaluate(element => parseFloat(getComputedStyle(element).width))).toBeLessThanOrEqual(initial.width + 1)
+          const delta = await pane.evaluate(element => { element.scrollTop = 120; return element.scrollTop })
+          expect(delta).toBeGreaterThan(0)
+          expect((await control.boundingBox())!.y).toBeCloseTo(target.y - delta, 1)
+          expect(await pane.boundingBox()).toEqual(column)
         }
-        await page.getByRole('button', { name: 'Open sidebar', exact: true }).last().click()
-        await settled(page)
-        await body.evaluate((element) => { element.scrollTop = 500 })
-        await expect.poll(top).toBe(16)
         expect(tripwire.pageErrors).toEqual([])
       } finally { await page.close() }
     } finally { if (host !== scaffold) await host.close() }
@@ -529,11 +532,11 @@ describe('web e2e: macOS window drag coverage', () => {
     }
   })
 
-  it('keeps an entry page’s chrome row draggable', async () => {
+  it('keeps the Plugins settings header and its content out of the window drag surface', async () => {
     const { page, tripwire } = await desktopPage()
     try {
-      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      const head = page.locator('[class*="pageHead"]').first()
+      await openPlugins(page)
+      const head = page.locator('[data-plugin-bar] > header')
       await head.waitFor({ timeout: 15_000 })
       await settled(page)
       const rect = await head.evaluate((element) => {
@@ -542,15 +545,8 @@ describe('web e2e: macOS window drag coverage', () => {
       })
 
       const regions = await collectedRegions(page, INTERACTIVE_SELECTOR)
-      // The row starts at the window's top edge: a page inset above it would be a strip
-      // no drag region covers, which is the dead band at the very top of this page.
-      expect(rect.y, 'the page head starts at the window’s top edge').toBeLessThanOrEqual(0.5)
-      // The page head owns its run, clearance included: that is the entry page's
-      // window strip, with no frame band behind it.
-      expect(
-        isDraggableAt(regions, rect.x + 40, rect.y + 8),
-        'the plugin manager page head',
-      ).toBe(true)
+      expect(rect.y).toBeGreaterThan(0)
+      expect(isDraggableAt(regions, rect.x + 40, rect.y + 8), 'the plugin settings header').toBe(false)
       expect(
         isDraggableAt(regions, rect.x + 40, rect.y + rect.height + 40),
         'the page body below the head',
@@ -566,18 +562,16 @@ describe('web e2e: macOS window drag coverage', () => {
     }
   }, 120_000)
 
-  it('keeps a detail page’s head row draggable and its body out of the drag surface', async () => {
+  it('keeps the plugin detail header and body out of the drag surface', async () => {
     const { page, tripwire } = await desktopPage()
     try {
-      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await openPlugins(page)
       const cards = page.locator('[data-plugin-package], [data-plugin-item]')
       await cards.first().waitFor({ timeout: 30_000 })
       await settled(page)
       // The card's head carries the one control that opens its page.
       await cards.first().locator('button').first().click()
-      // The mark sits on the head row the detail views share, not on the detail
-      // container: marking the container would drag the window over its text and
-      // form labels wherever no control covers them.
+      // The back button and plugin identity belong to the Settings dialog.
       const detail = page.locator('[data-plugin-item-detail], [data-plugin-detail], [data-plugin-row-detail]').first()
       await detail.waitFor({ timeout: 15_000 })
       const geometry = await detail.evaluate((element) => {
@@ -595,14 +589,8 @@ describe('web e2e: macOS window drag coverage', () => {
       const { detail: detailRect, head: headRect, viewport } = geometry
       const regions = await collectedRegions(page, INTERACTIVE_SELECTOR)
 
-      // The head's top inset is the window clearance above the crumb: blank, so
-      // it drags like the entry page's head. The row also starts at the window's top
-      // edge, or the strip above it belongs to no drag region.
-      expect(headRect.y, 'the detail head row starts at the window’s top edge').toBeLessThanOrEqual(0.5)
-      expect(
-        isDraggableAt(regions, headRect.x + headRect.width / 2, headRect.y + 4),
-        'the detail head row’s top inset',
-      ).toBe(true)
+      expect(headRect.y).toBeGreaterThan(0)
+      expect(isDraggableAt(regions, headRect.x + headRect.width / 2, headRect.y + 4), 'plugin detail header').toBe(false)
 
       // Below the head, a point that no control covers is content: pressing the
       // description, a label, or a gap in the form must reach the page.

@@ -1446,6 +1446,77 @@ describe('agent loop', () => {
     expect(turnEnd!.data.reason).toEqual({ kind: 'max-tokens' })
   })
 
+  it('only admits a dedicated continuation for a settled cutoff, without dispatching its partial tool call', async () => {
+    const adapter = new MockAdapter([[
+      ...maxTokensResponse('first').slice(0, -2),
+      { type: 'block-start', index: 1, blockType: 'tool-call' },
+      { type: 'tool-call-delta', index: 1, id: ToolCallId('cut'), name: 'echo', argumentsDelta: '{"x":' },
+      { type: 'finish', reason: { kind: 'max-tokens' } },
+    ], maxTokensResponse('middle'), textResponse('finished')])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('resume'), { provider: 'mock', model: 'mock' })
+    const counts: number[] = []
+    ctx.on('agent/output-limit', ({ resumed }) => {
+      counts.push(resumed)
+      return createUserMessage({ content: [{ type: 'text', text: 'resume' }], source: { kind: 'max-tokens-test' } })
+    })
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    expect(counts).toEqual([0, 1])
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['completed'])
+    expect(events.some(e => e.type === 'tool/call')).toBe(false)
+    expect(adapter.requests.at(-1)?.messages.map(m => m.content)).toEqual(expect.arrayContaining([
+      [{ type: 'text', text: 'first' }], [{ type: 'text', text: 'middle' }],
+    ]))
+  })
+
+  it('leaves the cutoff visible when pre-step drops the recovery or the policy declines it', async () => {
+    const adapter = new MockAdapter([maxTokensResponse('first'), maxTokensResponse('last')])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('cutoff'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/output-limit', ({ turn }) => turn === 1
+      ? createUserMessage({ content: [{ type: 'text', text: 'resume' }], source: { kind: 'max-tokens-test' } })
+      : undefined)
+    ctx.on('agent/pre-step', async ({ step }, next) => step === 2 ? { kind: 'enter', messages: [] } : next())
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    send(agent, 'more')
+    await waitForIdle(ctx, agent)
+    expect(agent.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind))
+      .toEqual(['max-tokens', 'max-tokens'])
+  })
+
+  it('consumes a tool result after ordinary steering without erasing the earlier cutoff', async () => {
+    const adapter = new MockAdapter([
+      maxTokensResponse('incomplete'),
+      toolCallResponse('c1', 'echo', { text: 'ping' }),
+      textResponse('received'),
+    ])
+    const ctx = await harness(adapter)
+    ctx.tools.register(defineContentToolFixture({
+      name: 'echo',
+      description: 'echo back',
+      parameters: { text: { type: 'string' } },
+      async execute(args) {
+        return [{ type: 'text', text: args.text ?? '' }]
+      },
+    }))
+    const agent = await ctx.agentLoop.create(SessionId('steer-and-use-tool'), { provider: 'mock', model: 'mock' })
+    let stops = 0
+    ctx.on('agent/turn-stopping', ({ agent: active }) => {
+      if (++stops === 1) active.steer(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
+    })
+    send(agent, 'go')
+    await waitForIdle(ctx, agent)
+    expect(adapter.requests).toHaveLength(3)
+    expect(stops).toBe(2)
+    expect(adapter.requests.at(-1)?.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'c1', isError: false })
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'tool/result')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['max-tokens'])
+  })
+
   it('a max-tokens step earlier in a turn still surfaces as max-tokens after a later completed step', async () => {
     // Step 1 is cut off (max-tokens, no tool calls → would stop by default), so continuation
     // must be FORCED to reach step 2 which finishes normally (stop).
@@ -1617,39 +1688,35 @@ describe('agent loop', () => {
     }])
   })
 
-  it('appends an empty completion anchor for a normal stop with no usage', async () => {
-    // A clean content-less call stays absent from derived messages but remains
-    // a durable successful-call boundary for replay consumers.
+  it('records an empty stop as a failed attempt when no recovery listener is mounted', async () => {
     const adapter = new MockAdapter([[{ type: 'finish', reason: { kind: 'stop' } }]])
     const ctx = await harness(adapter)
     const agent = await ctx.agentLoop.create(SessionId('a1'), { provider: 'mock', model: 'mock' })
-
-    const reasons: TurnEndReason[] = []
-    ctx.on('session/event', (_s, event) => { if (event.type === 'turn/end') reasons.push(event.data.reason) })
-
     send(agent, 'go')
-    await waitForIdle(ctx, agent)
-
-    expect(reasons).toEqual([{ kind: 'completed' }])
-    const assistant = agent.session.snapshotEvents().find(e => e.type === 'assistant/message')!
-    expect(assistant.type === 'assistant/message' && assistant.data).toMatchObject({
-      turn: 1,
-      step: 1,
-      message: {
-        id: expect.any(String) as unknown,
-        role: 'assistant',
-        content: [],
-        source: { kind: 'model', provider: 'mock', model: 'mock' },
-      },
+    await agent.whenIdle()
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(e => e.type === 'assistant/attempt')).toHaveLength(1)
+    expect(log.some(e => e.type === 'assistant/message')).toBe(false)
+    expect(log.at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'EMPTY_RESPONSE' } } },
     })
-    expect(assistant.sourceEventSeqs).toBeUndefined()
-    expect(assistant.type === 'assistant/message' ? assistant.data.stream.length : 0).toBe(1)
-    expect(agent.session.deriveMessages().slice(1)).toEqual([{
-      id: expect.any(String) as unknown,
-      role: 'user',
-      content: [{ type: 'text', text: 'go' }],
-      source: { kind: 'user' },
-    }])
+  })
+
+  it('honors a user stop during recovery before accepting another model request', async () => {
+    const adapter = new MockAdapter([textResponse('  \n'), toolCallResponse('late', 'build', {})])
+    const ctx = await harness(adapter)
+    const agent = await ctx.agentLoop.create(SessionId('stop-empty'), { provider: 'mock', model: 'mock' })
+    ctx.on('agent/request-error', async ({ failure }) => {
+      expect(failure.code).toBe('EMPTY_RESPONSE')
+      agent.cancel({ kind: 'user' })
+      return { kind: 'retry' }
+    })
+    send(agent, 'go')
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+    })
   })
 
   it('keeps safe max-tokens assistant content while dropping truncated tool calls', async () => {

@@ -1,5 +1,5 @@
 ---
-description: "Models settings and product-onboarding plugin for the dsh web client: provider rows, API-key management, model lists, and the DeepSeek first-run dialogs."
+description: "Models settings and product-onboarding plugin for the dsh web client: provider rows, API-key management, model lists, and first-run model setup."
 kind: "package-reference"
 ---
 
@@ -11,7 +11,7 @@ Desktop product events use the optional [product analytics service](../product-a
 
 ## Summary
 
-`dsh-client-ui-settings-models` is the Models settings page of the dsh web client: users configure API keys (stored write-only under the profile's credential reference), edit each provider's model list, and hand-declare custom pi-ai routes, with provider rows and one editor card at a time. The page joins the provider directory, the settings document, and the credential descriptions into one shared snapshot, so a row's state stays consistent across all three. A first-run user with no usable provider is asked for the official DeepSeek key.
+`dsh-client-ui-settings-models` is the Models settings page of the dsh web client: users configure API keys (stored write-only under the profile's credential reference), edit each provider's model list, and hand-declare custom pi-ai routes, with provider rows and one editor card at a time. The page joins the provider directory, the settings document, and the credential descriptions into one shared snapshot, so a row's state stays consistent across all three. Users without a usable provider can select a standard protocol and add a connection on first launch.
 
 ## Table of Contents
 
@@ -61,9 +61,9 @@ Drag a model’s reorder handle to change its position within the provider, or f
 
 Expand **Customized settings → Model options** to edit each model. When the model row is narrow, the main row shows only the model ID; expand the row to view or edit its display name. Wider rows show both fields side by side. Focusing a display name expands its row and keeps it open until explicitly collapsed. Tab reaches the option and delete buttons before the display name at every width. Both provider families share the same row layout, labels, and icons: context window and max output tokens occupy two columns, and **Input types** occupies a separate row with **Text** and **Image** checkboxes. A row without an input declaration displays the installed model’s input types, then the provider default, then Text. Known pi-ai providers load their installed catalog without endpoint I/O; opening a row does not write an override. Explicit input selections take precedence, including text-only overrides of vision models. Checkbox edits save the selected types, with at least one type required. DeepSeek writes `inputModalities`; pi-ai writes `input`. Unchecking Image for DeepSeek also removes `imagePixelBudget` and `imageMaxBytes`, because the adapter rejects those limits without image input. Clearing the input field in `cordis.patch.yml` restores adapter inheritance; **Restore default models** resets the entire catalog override. Declare only input types the upstream model can actually process.
 
-A model row on a hand-declared pi-ai route also edits its **Reasoning levels**, the `reasoningEfforts` the adapter already reads from `cordis.patch.yml`; the **?** beside the label explains the two columns. With the switch off the field is absent, so the model does not reason and the model picker offers no level; a stored `false` is kept until the switch is used. Turning it on always starts from rows for off, low, medium, and high; it does not restore levels removed earlier, and **Cancel** discards the edit instead. Each row pairs a level select — the keys `llm-pi-ai`'s configuration schema accepts in `reasoningEfforts`, read from the namespace schema like the protocol choices and today `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`, each usable once — with the **API value** sent for it, which starts as the level name; a field cleared while typing stores the level name and shows it once the field is left. Off only turns reasoning off, so its value field is disabled; a value already written for it in `cordis.patch.yml` is shown and kept. Changing a row's level resets a value still spelled as the old level; a custom value carries over only between two thinking levels, so changing a row to or from Off resets it. A stored key the schema does not list keeps its row and stays selectable there. Rows can be added and deleted and are saved in row order, while the model picker lists the levels in escalation order. The section refuses what the adapter refuses: no level besides Off — including a `reasoningEfforts:` left without a value, which shows the switch on with no rows — or a value that is missing on a level besides Off or empty on any level. A refused value marks its field invalid, and leaving that field fills in the level name. The rows keep no state of their own, so a model row reused after a deletion, a reset, or a fold shows only its own model. Routes served from the installed catalog and the DeepSeek card keep the adapter's levels and show no reasoning control.
+Turn on **Enable thinking** when adding a pi-ai model. After saving, click the model name beside the chat input and choose **Effort**. New models use the levels advertised by the provider. If none are advertised, enabling thinking offers `off`, `low`, `medium` and `high`. Existing models keep their saved API mappings. Turning thinking off saves `reasoningEfforts: false` so discovery cannot re-enable it. Installed models without overrides and direct DeepSeek models inherit their adapter’s capabilities.
 
-Empty pi-ai capacity fields display `1M` for the context window and `128K` for maximum output tokens. These hints use decimal K/M units; leaving the fields empty preserves adapter inheritance. Provider-level defaults can differ from the hints.
+Empty pi-ai context and output fields display “Auto”. Saving a new model fills missing values from advertised capacities. For existing custom models, the adapter looks up missing limits at runtime and uses provider estimates for unavailable values. Explicit model values are preserved.
 
 ### Adding and deleting providers
 
@@ -71,7 +71,7 @@ Empty pi-ai capacity fields display `1M` for the context window and `128K` for m
 
 ### First-run dialogs
 
-The DeepSeek step projects first-run readiness from the same joined snapshot. ANY provider the user can already reach ends it without rendering; otherwise the dialog offers DeepSeek and the available OpenAI and Anthropic protocols. For a custom API, enter its base URL and choose or add models. New model IDs inherit advertised context limits and input types unless explicitly configured. If the endpoint omits input types, discovery sends a synthetic red image with a 16-token output limit. No generated text is needed to discover the context window. Missing limits inherit the provider default. Configure later completes only this coordinator pass, and an absent adapter, inactive route, failed join, read-only deployment, or unusable capability completes the step without rendering — Models remains the diagnostic surface.
+Any usable provider, including a previously saved official DeepSeek connection, skips first-run setup. The editor offers OpenAI Chat Completions, OpenAI Responses and Anthropic Messages when supported by the adapter. Enter a base URL and choose or add models. New model IDs inherit advertised context limits and input types unless explicitly configured. If the endpoint omits input types, discovery sends a synthetic red image with a 16-token output limit. Missing limits inherit the provider default. Configure later skips this pass. An absent adapter, failed load or read-only deployment leaves diagnostics in Models settings.
 
 ### Extension slots
 
@@ -101,7 +101,7 @@ Concurrent `ModelsSettingsStore.load()` callers resolve after the current refres
 
 ### Onboarding coordinator
 
-The DeepSeek step targets `deepseek-official` in `llm-deepseek` and renders the existing `ProviderEditor` in credential-only mode inside the shared onboarding modal; `credentials.set` stays the only secret write, and no provider settings are changed.
+First-run setup and Models settings share `CustomProviderCard`. New connections store their protocol, endpoint and model list in `llm-pi-ai`. The editor saves an optional key separately through `credentials.set` and stores only its reference in settings. Existing `deepseek-official` connections in `llm-deepseek` retain their original endpoint, model list and credential reference. Models settings can still edit or disconnect them.
 
 </details>
 
@@ -139,7 +139,7 @@ None; this package neither assembles nor sends a provider request.
 These limits define the editor's field coverage and the page's reach; they are current package constraints, not a settings roadmap.
 
 - **Only the API key and curated fold fields are editable on the card** — the hand-written editor traded schema-generic field coverage for the mockup layout. Retry policy, timeouts, DeepSeek model descriptions, and other advanced fields remain in `cordis.patch.yml`; existing model fields the editor does not show are preserved.
-- **Credential cleanup is intentionally narrow** — deleting a row removes the configured, writable credential only when its reference is the exact `<ROUTE>_API_KEY` target this page derives. Custom references, environment credentials, and unidentifiable targets are retained because the row cannot prove ownership of them.
+- **Credential cleanup** removes the managed key for a deleted profile. For built-in providers, Delete disconnects an unshared, writable file key under the conventional route reference or the legacy welcome dialog’s `DEEPSEEK_API_KEY`. It clears the user endpoint override and preserves other settings. The built-in provider remains available to add again. Environment keys, account sessions and custom credential references remain intact.
 - **Only pi-ai routes can be hand-declared** — the custom-API form writes into `llm-pi-ai`, the one namespace whose profiles describe a whole provider. A `llm-deepseek` route is a composition fact, not something this page can create.
 - **The catalog select lists route identifiers** — `moonshotai`, `zai`, and the other pi-ai catalog ids appear as they are, with no product names, aliases, or search. A searchable picker with the custom form as one pinned entry would let the mode switch go; it needs the directory to carry display names first.
 - **Interrogation covers OpenAI-compatible and Anthropic Messages endpoints** — OpenAI protocols accept a standard `data` array or an enriched `models` map, while Anthropic uses its native model-listing route; every other protocol reports that it cannot be asked and its models are entered by hand.

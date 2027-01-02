@@ -41,6 +41,7 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
     extraOverlayPath: fixturePatch,
   })
   resources.scaffold = scaffold
+  await scaffold.ctx.settings.update('locale', { preference: 'en' })
   expect((await scaffold.ctx.pluginManager.listBundles()).find(bundle => bundle.name === '@deepseek-ai/dsh-cua-bundle'))
     .toMatchObject({ availability: 'installation', enabled: true, installed: true })
   const browser = await chromium.launch()
@@ -146,16 +147,21 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
   await approval.getByRole('button', { name: 'Always allow', exact: true }).click()
   expect((await grant).results).toMatchObject([{ result: { isError: false } }])
   await approval.waitFor({ state: 'hidden' })
-  await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.locator('[data-shortcut-modal="settings"]')
+  await settings.getByRole('button', { name: 'Plugins', exact: true }).click()
   const card = page.locator('[data-plugin-package="@deepseek-ai/dsh-cua-bundle"]')
   expect(await card.getByRole('button', { name: /Accessibility permission|Screen Recording permission/ }).count()).toBe(0)
   await page.setViewportSize({ width: 1680, height: 600 })
   const plugins = page.locator('[data-plugin-panel]')
   const openDetails = page.getByRole('button', { name: 'View Computer use', exact: true })
-  await openDetails.scrollIntoViewIfNeeded()
-  expect(await plugins.locator('[data-plugin-body]').evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  const pane = settings.locator(':scope > [class*="_options"]')
+  await openDetails.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+  expect(await pane.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
   await openDetails.click()
   const panel = page.locator('[data-cua-settings]')
+  await panel.waitFor()
+  await expect.poll(() => pane.evaluate(element => element.scrollTop)).toBe(0)
   const accessibility = panel.getByRole('group', { name: 'Accessibility', exact: true })
   await accessibility.getByRole('button', { name: 'Request permission', exact: true }).waitFor()
   expect(await panel.getByRole('region', { name: 'Authorize computer use', exact: true }).getByRole('group').count()).toBe(4)
@@ -238,7 +244,7 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
   const trace = await page.evaluateHandle(() => {
     const errors: string[] = []
     const stable = [...document.querySelectorAll('[data-cua-settings] [role="alert"]')].map(node => node.textContent?.trim())
-    const layouts: { height: number; sections: number[]; groups: number[] }[] = []
+    const layouts: { height: number; busy: string | null; sections: number[]; groups: number[] }[] = []
     const documents: number[] = []
     let frame = 0
     const measure = () => {
@@ -247,7 +253,7 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
       const settings = document.querySelector('[data-cua-settings]')
       if (settings) {
         const height = settings.getBoundingClientRect().height
-        if (layouts.at(-1)?.height !== height) layouts.push({ height,
+        if (layouts.at(-1)?.height !== height) layouts.push({ height, busy: settings.getAttribute('aria-busy'),
           sections: [...settings.querySelectorAll('section')].map(node => node.getBoundingClientRect().height),
           groups: [...settings.querySelectorAll('[role="group"]')].map(node => node.getBoundingClientRect().height),
         })
@@ -291,7 +297,7 @@ it.skipIf(process.platform !== 'darwin')('keeps system requests pending until fr
       expect(documentHeights.length).toBeGreaterThan(0)
       expect(Math.max(...documentHeights) - Math.min(...documentHeights)).toBeLessThanOrEqual(1)
       const heights = layouts.map(layout => layout.height)
-      expect(Math.max(...heights) - Math.min(...heights), JSON.stringify(layouts)).toBeLessThanOrEqual(1)
+      expect(Math.max(...heights) - Math.min(...heights), `${width}px: ${JSON.stringify(layouts)}`).toBeLessThanOrEqual(1)
     }
   } finally {
     await trace.evaluate((value) => { value.stop() })

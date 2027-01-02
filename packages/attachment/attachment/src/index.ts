@@ -195,6 +195,20 @@ export abstract class AttachmentStore extends Service {
   abstract readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment>
 
   /**
+   * Store one region of a verified single-frame image without enlarging it.
+   * @param ref - normalized image selected by the caller.
+   * @param region - in-bounds integer pixels from the top left (zero-based), with positive width and height.
+   * @param signal - optional cancellation before publication.
+   * @returns an inline-only image reference without the source name.
+   * @throws an AttachmentError for invalid regions, failed verification or storage errors.
+   */
+  cropImage?(
+    ref: ImageAttachmentRef,
+    region: { left: number; top: number; width: number; height: number },
+    signal?: AbortSignal,
+  ): Promise<ImageAttachmentRef>
+
+  /**
    * Locate the provider-owned normalized object in the harness host filesystem.
    * @param ref - durable normalized attachment reference.
    * @returns an absolute host path, or undefined when this backend is not host-file-backed.

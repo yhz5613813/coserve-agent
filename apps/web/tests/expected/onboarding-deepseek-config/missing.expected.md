@@ -1,9 +1,21 @@
 - dialog "添加一个 API Key 开始使用":
   - heading "添加一个 API Key 开始使用" [level=2]
-  - paragraph: 配置 DeepSeek 官方模型，即可开始使用。
+  - text: API 协议
+  - combobox "API 协议":
+    - option "OpenAI Chat Completions" [selected]
+    - option "OpenAI Responses"
+    - option "Anthropic Messages"
+  - text: API 地址
+  - textbox "API 地址":
+    - /placeholder: https://gateway.example/v1
   - text: API 密钥
-  - button "认证说明": "?"
   - textbox "API 密钥":
     - /placeholder: 输入 API 密钥
+  - region "模型目录":
+    - text: 模型目录
+    - button "获取可用模型" [disabled]
+    - paragraph: 列表为空，仍可输入 ID
+    - button "添加模型"
+  - paragraph: 自定义模型 API 需要填写 API 地址。
   - button "稍后配置"
   - button "保存并继续" [disabled]

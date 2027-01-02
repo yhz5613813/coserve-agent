@@ -40,6 +40,23 @@ test('parameter bounds, integers, units and relational guards reject invalid des
   const unknown = structuredClone(document); unknown.constraints[0].terms.unknown = 1; assert.throws(() => validateParameters(unknown), /未知参数/);
   assert.throws(() => validateParameters({ ...document, formula: 'process.exit()' }), /不支持/);
 });
+test('Unicode sidecar names round-trip with constraints and reject ambiguous identities', async () => {
+  const f = await fixture();
+  try {
+    const doc = structuredClone(document);
+    doc.parameters[0].name = '净宽2';
+    doc.constraints[0].terms = {净宽2:1,hole:-1};
+    await jsonWrite(path.join(f.workspace,'model.parameters.json'),doc);
+    const state = await f.parameters.read(f.id,'model.py');
+    const saved = await f.parameters.save(f.id,'model.py',state.hash,{净宽2:90,hole:12,count:4});
+    assert.equal(saved.document!.parameters[0].value,90);
+    assert.throws(()=>withParameterValues(doc,{净宽2:12,hole:12,count:4}),/孔壁/);
+    for (const name of ['净宽２','2宽','宽-度','constructor','__proto__','Ａ'.repeat(65)]) {
+      doc.parameters[1].name = name;
+      assert.throws(()=>validateParameters(doc),/名称/);
+    }
+  } finally { await f.cleanup(); }
+});
 test('parameter saves preserve history, reject stale schemas and locks, and survive restore', async () => {
   const f = await fixture();
   try {
@@ -107,4 +124,62 @@ test('HTTP parameter editing saves values and rejects stale hashes', async () =>
     assert.equal((await f.parameters.read(f.id, source)).document?.parameters[0].value, 100);
     const other = await f.store.createProject('Other'); assert.equal((await fetch(base.replace(f.id, other.id) + `/parameters?source=${encodeURIComponent(source)}`)).status, 404);
   } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); await f.cleanup(); }
+});
+
+test('manual sidecar rebuild records before and after in the published revision', async () => {
+  const f = await fixture();
+  try {
+    const entry = script + 'Path("model.step").write_text("#1=MANIFOLD_SOLID_BREP(%s)" % values["width"])\n';
+    await fs.writeFile(path.join(f.workspace,'model.py'),entry);
+    const publish = async (hash: string | null) => {
+      const run = await f.builds.start(f.id,'model.py',entry,hash);
+      assert.equal((await finish(f.builds,f.id,run.id)).state,'succeeded');
+      await f.builds.publish(f.id,run.id);
+    };
+    const original = await f.parameters.read(f.id,'model.py');
+    await publish(original.hash);
+    const saved = await f.parameters.save(f.id,'model.py',original.hash,{width:95,hole:12,count:4});
+    await assert.rejects(f.builds.start(f.id,'model.py',entry,saved.hash,'cadflow','width = 80\n'), /参数文件读取/);
+    await publish(saved.hash);
+    const [latest,first] = await f.history.publications(f.id);
+    assert.deepEqual(latest.manualEdits,[{name:'width',label:'宽度',from:80,to:95,unit:'mm'}]);
+    await assert.rejects(f.builds.start(f.id,'model.py',entry,saved.hash,'cadflow', 'width = 80\n'), /参数文件读取/);
+    await f.history.restorePublication(f.id,first.id,latest.id,'restore-original');
+    assert.equal((await f.parameters.read(f.id,'model.py')).document?.parameters[0].value,80);
+  } finally { await f.cleanup(); }
+});
+
+test('slider sidecar values stay private until a matching publication and restore with the geometry', async () => {
+  const f = await fixture();
+  try {
+    const source='model.py', entry=script+'Path("model.step").write_text("#1=MANIFOLD_SOLID_BREP(%s)" % values["width"])\n';
+    await fs.writeFile(path.join(f.workspace,source),entry);
+    const read = () => f.parameters.read(f.id,source);
+    const initial = await read();
+    const original = await f.builds.start(f.id,source,entry,initial.hash);
+    await finish(f.builds,f.id,original.id);
+    await f.builds.publish(f.id,original.id);
+    const first=(await f.history.publications(f.id))[0], partId=(await f.store.project(f.id)).partId;
+    const request={partId,baseRevision:first.id,manualParameters:{width:99,hole:14,count:4}};
+    const rebuild = () => f.builds.start(f.id,source,entry,initial.hash,'cadflow',undefined,request);
+    const candidate=await rebuild();
+    const run=await finish(f.builds,f.id,candidate.id);
+    assert.equal(run.state,'succeeded',run.log);
+    assert.deepEqual(run.manualEdits?.map(e=>[e.name,e.from,e.to]),[['width',80,99],['hole',12,14]]);
+    assert.equal((await read()).hash,initial.hash);
+    assert.equal((await f.history.publications(f.id)).length,1);
+    await f.builds.publish(f.id,run.id);
+    const revision=(await f.history.publications(f.id))[0];
+    assert.deepEqual(revision.manualEdits,run.manualEdits);
+    assert.equal((await read()).hash,run.parameters?.hash);
+    assert.match((await f.history.file(f.id,revision.id,'model.step')).toString(),/BREP\(99\)/);
+    await assert.rejects(rebuild(),{status:409});
+    const changed={...request,baseRevision:revision.id,manualParameters:{width:88,hole:12,count:4}};
+    const next=await f.builds.start(f.id,source,entry,run.parameters?.hash,'cadflow',undefined,changed);
+    await finish(f.builds,f.id,next.id);
+    await f.history.restorePublication(f.id,first.id,revision.id,'restore');
+    await assert.rejects(f.builds.publish(f.id,next.id),{status:409});
+    assert.equal((await read()).hash,initial.hash);
+    assert.match(await fs.readFile(path.join(f.workspace,'model.step'),'utf8'),/BREP\(80\)/);
+  } finally { await f.cleanup(); }
 });

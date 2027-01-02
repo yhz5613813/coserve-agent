@@ -3,27 +3,25 @@
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('coserve-v5-' + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $dir
-$exporter = Join-Path $PSScriptRoot '..\resources\parametric\catia.ps1'
+$resources = Join-Path $PSScriptRoot '..\..\plugins\coserve-catia\resources'
+. (Join-Path $resources 'catia-session.ps1')
+$exporter = Join-Path $resources 'catia.ps1'
 $grid = @(foreach ($row in 1,2) { foreach ($col in 1,2) {
     @{row=$row;column=$col;x=80*$col-120;y=40*$row-60}
 } })
-@{LENGTH=160;WIDTH=100;THICKNESS=8;HOLE_DIAMETER=10;points=$grid} |
+@{kind='plate';LENGTH=160;WIDTH=100;THICKNESS=8;HOLE_DIAMETER=10;points=$grid} |
     ConvertTo-Json -Depth 4 | Set-Content (Join-Path $dir 'plate.json') -Encoding ASCII
 Push-Location $dir
 try {
     & powershell.exe -NoLogo -NoProfile -NonInteractive -File $exporter -ExportPlate
     if ($LASTEXITCODE -ne 0 -or !(Test-Path model.CATPart)) { throw 'CATIA export failed' }
     $cat = [Runtime.InteropServices.Marshal]::GetActiveObject('CATIA.Application')
-    $previous = $null
-    if ($cat.Documents.Count) {
-        try { $previous = $cat.ActiveDocument }
-        catch { Write-Warning 'No active window to restore' }
-    }
-    $original = Join-Path $dir 'Plate.CATPart'
-    $edited = Join-Path $dir 'Edited.CATPart'
-    Rename-Item model.CATPart Plate.CATPart
+    $previous = Get-PreviousDocument $cat
+    $original = Join-Path $dir ('plate-' + [guid]::NewGuid() + '.CATPart')
+    $edited = Join-Path $dir ('edited-' + [guid]::NewGuid() + '.CATPart')
+    Move-Item -LiteralPath model.CATPart -Destination $original
     foreach ($file in $original,$edited) {
-        $doc = $cat.Documents.Open($file)
+        $doc = Open-OwnedDocument $cat $file
         try {
             $part = $doc.Part
             $body = $part.MainBody
@@ -44,10 +42,10 @@ try {
             if ($file -eq $original) {
                 $initial = [double]$doc.Product.Analyze.Volume
                 if ($initial -le 0) { throw 'Missing source volume' }
-                $length.Value = 170
-                $depth.Value = 12
-                $hole.Diameter.Value = 14
-                $centerX.Value = 44
+                $length.Value = [double]170
+                $depth.Value = [double]12
+                $hole.Diameter.Value = [double]14
+                $centerX.Value = [double]44
             }
             $part.Update()
             if ([Math]::Abs($centerX.Value-44) -gt 1e-6 -or [Math]::Abs($centerY.Value-20) -gt 1e-6) { throw 'Hole location changed' }
@@ -60,16 +58,11 @@ try {
             if ([Math]::Abs($doc.Product.Analyze.Volume/$initial - $ratio) -gt 1e-5) { throw 'Rebuilt volume mismatch' }
             if ($file -eq $original) { $doc.SaveAs($edited) }
         } finally {
-            $alerts = $cat.DisplayFileAlerts
-            try { $cat.DisplayFileAlerts = $false; $doc.Close() }
-            finally { $cat.DisplayFileAlerts = $alerts }
+            Close-OwnedDocument $cat $doc
         }
     }
     Write-Output "PASS reopen, edit and persist: $dir"
 } finally {
     Pop-Location
-    if ($previous) {
-        try { $previous.Activate() }
-        catch { Write-Warning 'Original window no longer available' }
-    }
+    Restore-Document $previous
 }

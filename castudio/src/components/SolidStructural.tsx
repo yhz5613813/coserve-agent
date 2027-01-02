@@ -39,7 +39,7 @@ export const initialSolidRows=()=>[row('support',tr('固定约束','Fixed suppor
  * Step 2 of a general solid analysis: inspects the STEP, lets the user pick faces in 3D for each support and load,
  * and builds the strength LoadCase (SI units) passed to `onRun`.
  */
-export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRun,active:visible}:{active:boolean;base:string;source:string;material:{young_modulus_Pa:number;poisson_ratio:number;density_kg_m3:number;yield_strength_Pa?:number};disabled:boolean;rows:SolidRow[];setRows:(update:(rows:SolidRow[])=>SolidRow[])=>void;onRun:(loadCase:unknown)=>void}){
+export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRun,active:visible}:{active:boolean;base:string;source:string;material:{young_modulus_Pa:number;poisson_ratio:number;density_kg_m3:number;yield_strength_Pa?:number};disabled:boolean;rows:SolidRow[];setRows:(update:(rows:SolidRow[])=>SolidRow[])=>void;onRun:(loadCase:unknown,expectedHash:string)=>void}){
  const [geometry,setGeometry]=useState<SolidGeometry>(),[error,setError]=useState(''),[active,setActive]=useState(0),[mesh,setMesh]=useState<number>();
  useEffect(()=>{let live=true;setGeometry(undefined);setError('');
   fetch(base+'/structural/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})}).then(async r=>{const j=await r.json();if(!r.ok)throw Error(j.error||r.statusText);if(live)setGeometry(j);}).catch(e=>{if(live)setError((e as Error).message);});
@@ -53,14 +53,14 @@ export function SolidCaseEditor({base,source,material,disabled,rows,setRows,onRu
  const supports=rows.filter(r=>r.role==='support'),loads=rows.filter(r=>r.role!=='support');
  const multi=(geometry?.components.length??0)>1;
  const problem=!geometry?'':!supports.some(r=>r.faces.length)?tr('至少为一个约束选择固定面','Select fixed faces for at least one support'):rows.find(r=>!r.faces.length)?tr(`「${rows.find(r=>!r.faces.length)!.name}」还没有选面`,`"${rows.find(r=>!r.faces.length)!.name}" has no faces selected`):!loads.length?tr('至少添加一个载荷','Add at least one load'):'';
- const run=()=>{const selection=(r:SolidRow)=>({kind:'faces',face_ids:r.faces});
+ const run=()=>{if(!geometry)return;const selection=(r:SolidRow)=>({kind:'faces',face_ids:r.faces});
   const globalMaterial={name:'用户材料',...material};
   const loadCase={name:'结构静力分析',material:globalMaterial,assembly_mode:multi?'independent':'unconfigured',
    ...(multi&&{component_materials:Object.fromEntries(geometry!.components.map(c=>[c.id,globalMaterial]))}),
    supports:supports.map(r=>({name:r.name,selection:selection(r)})),
    loads:loads.map(r=>r.role==='force'?{name:r.name,kind:'force',selection:selection(r),vector:r.vector}:{name:r.name,kind:'pressure',selection:selection(r),pressure_Pa:r.pressure*1e6}),
    mesh:mesh?{size_m:mesh/1000}:{}};
-  onRun(loadCase);};
+  onRun(loadCase,geometry.sourceHash);};
  if(error)return <p role="alert" className="form-error">{error}</p>;
  if(!geometry)return <div className="ui-actions" role="status"><LoaderCircle className="spin" size={14}/><span className="ui-hint">{tr('正在识别模型表面…','Detecting model surfaces…')}</span></div>;
  return <div className="ui-stack">

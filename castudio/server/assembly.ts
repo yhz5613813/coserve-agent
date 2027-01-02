@@ -8,17 +8,20 @@ import { namedPartStep, stepName } from './step-names.js';
 import type { Express } from 'express';
 import type { Assembly, AssemblyComponent, AssemblyView } from '../shared/types.js';
 import { partSlugPattern } from '../shared/viewport.js';
-import { ASSEMBLY_FILE, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
+import { ASSEMBLY_FILE, PART_SEPARATOR, HttpError, Store, checkRelative, jsonRead, jsonWrite, rootOf, safePath } from './storage.js';
 import type { History } from './history.js';
+import { requireAcceptance } from './constraint-acceptance.js';
 import { checkAssembly } from './relations.js';
 import type { Events } from './events.js';
 import { tr } from '../shared/i18n.js';
+import { Euler, Matrix4, Vector3 } from 'three';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const componentModels = /\.(step|stp|glb|stl)$/i;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-async function publication(history: History, root: string, slug: string, partId: string, revision: string) {
+/** Look up a component by immutable part and publication IDs, even if its slug has been reused. */
+export async function publication(history: History, root: string, slug: string, partId: string, revision: string) {
   const part = (await history.store.parts(root)).find(p => p.slug === slug && p.partId === partId);
   if (!part || !partId) throw new HttpError(409, tr('引用零件不存在或已替换：', 'Referenced part does not exist or was replaced: ') + slug);
   const releases = await history.publications(part.id);
@@ -67,9 +70,161 @@ export function validateAssembly(value: unknown): Assembly {
   return { version: 1, components };
 }
 
+type Pose = Pick<AssemblyComponent,'id'|'position'|'rotation'>;
+type Group = import('../shared/types.js').AssemblyGroup;
+type Layout = Assembly | import('../shared/types.js').NestedAssembly;
+
+function placement({rotation:[x,y,z],position}:Pose) {
+  const rad = Math.PI/180;
+  return new Matrix4().makeRotationFromEuler(new Euler(x*rad,y*rad,z*rad,'XYZ')).setPosition(...position);
+}
+
+function placed(component:AssemblyComponent, transform:Matrix4):AssemblyComponent {
+  const position = new Vector3().setFromMatrixPosition(transform).toArray();
+  // Keep the last rotation near ±90° pitch. Three's display-oriented
+  // singularity threshold otherwise moves a nested instance on export.
+  const m=transform.elements;
+  const cosY=Math.hypot(m[0],m[4]);
+  const x=cosY>1e-8 ? Math.atan2(-m[9],m[10]) : Math.atan2(m[6],m[5]);
+  const y=Math.atan2(m[8],cosY);
+  const z=cosY>1e-8 ? Math.atan2(-m[4],m[0]) : 0;
+  const deg=180/Math.PI;
+  return {...component,position,rotation:[x*deg,y*deg,z*deg]};
+}
+
+/** Keep the stored hierarchy parent-relative. The existing viewer and relation solver consume world poses. */
+function layoutOf(input:unknown) {
+  const groups = new Map<string,string[]>();
+  const leaves:AssemblyComponent[]=[];
+  const ids=new Set<string>();
+  function visit(items:unknown, parent:Matrix4, ancestors:string[]):Group['children'] {
+    if (!Array.isArray(items) || (ancestors.length && !items.length) || ancestors.length>=16)
+      throw new HttpError(422,tr('装配组必须含子件，层级不能超过 16 层','Assembly groups need children and cannot exceed 16 levels'));
+    return items.map(item=>{
+      const {id,position,rotation,children}=item ?? {};
+      if (typeof id!=='string' || !/^[\w.-]{1,80}$/.test(id) || ['-','.','..'].includes(id) || ids.has(id.toLowerCase()) || ids.size>=200)
+        throw new HttpError(422,tr('组件标识无效、重复或节点数超过 200','Invalid component identifier, duplicate or more than 200 nodes'));
+      ids.add(id.toLowerCase());
+      if (children!==undefined) {
+        if (Object.keys(item).some(k=>!['id','position','rotation','children'].includes(k)) ||
+          ![position,rotation].every(v=>Array.isArray(v) && v.length===3 && v.every(Number.isFinite)))
+          throw new HttpError(422,tr('装配组位姿或字段无效','Invalid assembly group placement or fields'));
+        const pose:Pose={id,position,rotation};
+        return {...pose,children:visit(children,parent.clone().multiply(placement(pose)),[...ancestors,id])};
+      }
+      if (Object.keys(item).some(k=>!['id','part','partId','revision','path','name','position','rotation','visible'].includes(k)))
+        throw new HttpError(422,tr('装配零件包含未知字段','Unknown assembly component field'));
+      const [leaf]=validateAssembly({version:1,components:[item]}).components;
+      groups.set(id,ancestors);
+      leaves.push(ancestors.length ? placed(leaf,parent.clone().multiply(placement(leaf))) : leaf);
+      return leaf;
+    });
+  }
+  let document:Layout;
+  if (input && typeof input==='object' && 'version' in input && input.version===2) {
+    if (!('components' in input) || Object.keys(input).some(k=>!['version','components'].includes(k)))
+      throw new HttpError(422,tr('装配文件需要 version 和 components','Expected version and components in assembly'));
+    document={version:2,components:visit(input.components,new Matrix4(),[])};
+  } else document=validateAssembly(input);
+  const components = document.version===2 ? leaves : document.components;
+  return {document,groups,components};
+}
+
+const stepSource = (file: string) => /\.ste?p$/i.test(file) ? file : file.replace(/\.[^./]+$/, '.step');
+
+async function dependencyKey(store: Store, id: string, raw: string, components: AssemblyComponent[]) {
+  // Poll only referenced records. Listing all projects on every connected viewer's poll is expensive.
+  const root = rootOf(id);
+  const slugs = new Set(components.map(c => c.part));
+  const parts = new Map(await Promise.all([...slugs].map(async slug => {
+    const key = slug === 'default' ? root : root + PART_SEPARATOR + slug;
+    const part = await store.project(key).catch(error => {
+      if (error instanceof HttpError && [400, 404].includes(error.status)) return;
+      throw error;
+    });
+    return [slug, part?.id === key && (slug === 'default' || (part.parentId === root && part.slug === slug)) ? part : undefined] as const;
+  })));
+  const files = new Map<string, Promise<string>>();
+  const signature = async (part: string, relative: string) => {
+    try {
+      const file = await safePath(store.workspace(part), relative);
+      const stat = await fs.stat(file, {bigint: true});
+      return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : 'missing';
+    } catch (error) {
+      if (error instanceof HttpError) return 'blocked';
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code) return code;
+      throw error;
+    }
+  };
+  const identities = components.map(c => {
+    const part = parts.get(c.part);
+    if (!part || (c.revision && part.partId !== c.partId)) return null;
+    if (!c.revision) for (const relative of [c.path, stepSource(c.path)]) {
+      const key = JSON.stringify([part.id, relative]);
+      if (!files.has(key)) files.set(key, signature(part.id, relative));
+    }
+    return [part.partId, part.name];
+  });
+  return digest(JSON.stringify([digest(raw), identities, await Promise.all(files.values())]));
+}
+
+/** A broken document remains visible in /files for repair. The assembly reader reports the validation error. */
+export async function assemblyFingerprint(store: Store, id: string) {
+  let raw: string;
+  try {
+    const file = await safePath(store.workspace(id), ASSEMBLY_FILE);
+    raw = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error instanceof HttpError || (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  let layout;
+  try { layout = layoutOf(JSON.parse(raw)); }
+  catch (error) {
+    if (error instanceof SyntaxError || error instanceof HttpError) return digest(raw);
+    throw error;
+  }
+  return dependencyKey(store, id, raw, layout.components);
+}
+
+/** Editing a world-space leaf never flattens its containing groups or changes a sibling's local pose. */
+function updateLayout(saved:ReturnType<typeof layoutOf>, edits:Assembly):Layout {
+  if (saved.document.version===1) return edits;
+  const next=new Map(edits.components.map(c=>[c.id.toLowerCase(),c]));
+  if (next.size!==edits.components.length) throw new HttpError(422,tr('装配标识不能仅大小写不同','Duplicate assembly identifiers ignoring case'));
+  const initial=new Map(saved.components.map(c=>[c.id,c]));
+  function update(nodes:Group['children'], parent:Matrix4):Group['children'] {
+    const result:Group['children']=[];
+    for (const node of nodes) {
+      if ('children' in node) {
+        const children=update(node.children,parent.clone().multiply(placement(node)));
+        if (children.length) result.push({...node,children});
+        continue;
+      }
+      const key=node.id.toLowerCase();
+      const edit=next.get(key);
+      if (!edit) continue;
+      next.delete(key);
+      const old=initial.get(node.id)!;
+      const moved=old.position.some((v,i)=>v!==edit.position[i]);
+      const rotated=old.rotation.some((v,i)=>v!==edit.rotation[i]);
+      // Reconstruct only edited channels. Euler decomposition at a pole loses
+      // the user's choice of angles even when the rotation itself is unchanged.
+      const local=moved || rotated ? placed(edit,parent.clone().invert().multiply(placement(edit))) : node;
+      result.push({...edit,position:moved ? local.position : node.position,rotation:rotated ? local.rotation : node.rotation});
+    }
+    return result;
+  }
+  const components=update(saved.document.components,new Matrix4());
+  components.push(...next.values());
+  return layoutOf({version:2,components}).document;
+}
+
 /**
  * GET /api/projects/:id/parts/:slug/file?path= (`:id` the root) reads one file of any part.
  * GET /api/projects/:id/assembly (`:id` the current part) returns the AssemblyView of its assembly.json.
+ * GET /api/projects/:id/export-step accepts assemblyFingerprint from /files and rejects a stale assembly before or during conversion.
  * PUT /api/projects/:id/assembly accepts { etag, assembly } or { etag, restoreRevision }.
  * Restore reads only assembly.json from this part's snapshot, leaving published models and drafts alone.
  */
@@ -84,10 +239,13 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
     if (raw === null) return { version: 1, exists: false, etag: digest(''), components: [] };
     let parsed: unknown;
     try { parsed = JSON.parse(raw); } catch { throw new HttpError(422, tr('装配文件不是有效 JSON：assembly.json', 'The assembly file is not valid JSON: assembly.json')); }
-    const rootId = rootOf(id), assembly = validateAssembly(parsed);
-    const components = await Promise.all(assembly.components.map(async component => {
+    const rootId = rootOf(id), assembly = layoutOf(parsed);
+    const fingerprint = await dependencyKey(store, id, raw, assembly.components);
+    const components = await Promise.all(assembly.components.map(async leaf => {
+      const groupPath=assembly.groups.get(leaf.id);
+      const component=groupPath?.length ? {...leaf,groupPath} : leaf;
       const url = `api/projects/${encodeURIComponent(rootId)}/parts/${encodeURIComponent(component.part)}/file?path=${encodeURIComponent(component.path)}`
-        + (component.revision ? `&partId=${component.partId}&revision=${component.revision}` : '');
+        + (component.revision ? `&partId=${component.partId}&revision=${component.revision}` : `&v=${fingerprint}`);
       try {
         if (component.revision) {
           const { release } = await publication(history, rootId, component.part, component.partId!, component.revision);
@@ -101,7 +259,8 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
         throw error;
       }
     }));
-    return { version: 1, exists: true, etag: digest(raw), components };
+    return { version: 1, exists: true, etag: digest(raw), components,
+      ...(assembly.document.version===2 && {layout:assembly.document}) };
   };
   app.get('/api/projects/:id/parts/:slug/file', async (req, res) => {
     const id = req.params.id;
@@ -144,6 +303,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
   app.get('/api/projects/:id/assembly', async (req, res) => res.json(await read(req.params.id)));
   app.get('/api/projects/:id/export-step', async (req, res) => {
     const id = req.params.id, source = String(req.query.path || ''), project = await store.project(id);
+    await requireAcceptance(history,id);
     const parts = await store.parts(rootOf(id));
     res.type('application/step');
     if (source !== ASSEMBLY_FILE) {
@@ -154,6 +314,12 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       res.send(Buffer.from(namedPartStep(await fs.readFile(file, 'utf8'), name)));
       return;
     }
+    const expected = req.query.assemblyFingerprint;
+    const checkPreview = async () => {
+      if (expected !== undefined && expected !== await assemblyFingerprint(store, id))
+        throw new HttpError(409, tr('装配组件已变化，请刷新预览后重新导出', 'Assembly components changed. Refresh the preview before exporting again.'));
+    };
+    await checkPreview();
     const visible = (await read(id)).components.filter(c => c.visible !== false);
     if (!visible.length) throw new HttpError(422, tr('装配没有可导出的可见组件', 'The assembly has no visible components to export'));
     const labels = new Map([['WB_ROOT', project.name]]);
@@ -165,7 +331,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       for (const [i, c] of visible.entries()) {
         const part = parts.find(p => p.slug === c.part);
         if (!part || c.missing) throw new HttpError(422, c.missing || tr('装配引用的零件不存在', 'A part referenced by the assembly does not exist'));
-        const relative = /\.(step|stp)$/i.test(c.path) ? c.path : c.path.replace(/\.[^./]+$/, '.step');
+        const relative = stepSource(c.path);
         const file = c.revision ? path.join(folder, i + '.step') : await safePath(store.workspace(part.id), relative).catch(error => {
           if (error.code === 'ENOENT') throw new HttpError(422, tr('组件缺少 STEP 源文件：', 'Component is missing its STEP source file: ')+(c.name || part.name));
           throw error;
@@ -181,6 +347,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       const result = await runProcess(runtime.python,[script],{cwd:folder,timeout:120000,output:s=>{log=(log+s).slice(-2000);}});
       if (result.code !== 0) throw new HttpError(422, tr('装配 STEP 导出失败：', 'Assembly STEP export failed: ')+log.trim());
       const step = await fs.readFile(path.join(folder,'assembly.step'),'utf8');
+      await checkPreview();
       res.send(Buffer.from(step.replace(/'(WB_ROOT|WB_(?:PART|INSTANCE)_\d+)'/g, (_, key) => "'" + stepName(labels.get(key)!) + "'")));
     } finally { await fs.rm(folder,{recursive:true,force:true}); }
   });
@@ -200,18 +367,25 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
         const bytes = await history.file(id, restore, ASSEMBLY_FILE);
         try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new HttpError(422, tr('历史装配文件不是有效 JSON', 'The history assembly file is not valid JSON')); }
       }
-      const assembly = validateAssembly(value);
+      const requested = layoutOf(value);
+      const assembly:Assembly = {version:1,components:requested.components};
+      let document = requested.document;
       const { references, partId, baseRevision } = req.body;
       if (references !== undefined && (!Array.isArray(references) || (await store.project(id)).partId !== partId
         || ((await history.publications(id))[0]?.id ?? null) !== baseRevision))
         throw new HttpError(409, tr('装配目标修订已变化', 'The assembly target revision has changed'));
       let previous: AssemblyComponent[] = [];
       if (!restore && raw) {
-        try { previous = validateAssembly(JSON.parse(raw)).components; }
+        let saved:ReturnType<typeof layoutOf>|undefined;
+        try { saved = layoutOf(JSON.parse(raw)); }
         catch (error) {
           // A direct editor can repair a damaged document using its exact etag.
           if (!(error instanceof SyntaxError || error instanceof HttpError)) throw error;
           if (references) throw new HttpError(422, tr('请先修复或恢复损坏的装配文件', 'Repair or restore the damaged assembly file first'));
+        }
+        if (saved) {
+          previous=saved.components;
+          if (document.version===1) document=updateLayout(saved,assembly);
         }
       }
       const checked = new Set<string>();
@@ -232,7 +406,7 @@ export function assemblyRoutes(app: Express, store: Store, history: History, eve
       }
       await checkAssembly(history, id, assembly, req.body.relationPin);
       await history.snapshot(id, '修改装配前');
-      await jsonWrite(await safePath(store.workspace(id), ASSEMBLY_FILE, false), assembly);
+      await jsonWrite(await safePath(store.workspace(id), ASSEMBLY_FILE, false), document);
       await store.touch(id); await history.snapshot(id, '修改装配');
     } finally { release(); }
     const client = req.body.relationPin?.sessionId;

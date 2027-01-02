@@ -1,9 +1,10 @@
 import { Context } from '@deepseek-ai/cordis'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import LocalAttachmentStore, {
@@ -19,6 +20,60 @@ import LocalAttachmentStore, {
 } from '../src/index.ts'
 
 describe('local attachment service', () => {
+  it('crops the oriented normalized raster without enlarging or copying the source name', async () => {
+    const coserveHome = await mkdtemp(join(tmpdir(), 'dsh-crop-'))
+    try {
+      const service = new LocalAttachmentStore(new Context(), { coserveHome, imageCompressionConcurrency: 1 })
+      const data = await sharp(Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255]), {
+        raw: { width: 1, height: 3, channels: 3 },
+      }).withMetadata({ orientation: 6 }).png().toBuffer()
+      const ref = await service.saveImage({ data, mediaType: 'image/png', name: 'private.png' })
+      expect(ref).toMatchObject({ width: 3, height: 1 })
+      const region = { left: 1, top: 0, width: 2, height: 1 }
+      const crop = await service.cropImage(ref, region)
+      expect(crop).toMatchObject({ width: 2, height: 1, access: 'inline-only' })
+      expect(crop).not.toHaveProperty('name')
+      const stored = await service.readImage(crop)
+      const normalized = await sharp((await service.readImage(ref)).data).raw().toBuffer()
+      expect(await sharp(stored.data).raw().toBuffer()).toEqual(normalized.subarray(3))
+
+      for (const invalid of [{ left: -1 }, { top: 1 }, { width: 0 }, { width: 3 }, { height: 0.5 }, { left: Infinity }]) {
+        await expect(service.cropImage(ref, { ...region, ...invalid })).rejects.toMatchObject({ code: 'INVALID_IMAGE' })
+      }
+      await expect(service.cropImage({ ...ref, width: 4 }, region)).rejects.toMatchObject({ code: 'ATTACHMENT_CORRUPT' })
+      await expect(service.cropImage({ ...ref, attachmentId: AttachmentId('../private.png') }, region))
+        .rejects.toMatchObject({ code: 'INVALID_ATTACHMENT_REF' })
+      const limited = new LocalAttachmentStore(new Context(), { coserveHome, maxImagePixels: 2 })
+      await expect(limited.cropImage(ref, region)).rejects.toMatchObject({ code: 'IMAGE_TOO_MANY_PIXELS' })
+      const reason = new Error('cancelled')
+      await expect(service.cropImage(ref, region, AbortSignal.abort(reason))).rejects.toBe(reason)
+    } finally {
+      await rm(coserveHome, { recursive: true, force: true })
+    }
+  })
+
+  it('never crops a verbatim file or silently selects a frame from an animated object', async () => {
+    const coserveHome = await mkdtemp(join(tmpdir(), 'dsh-crop-animation-'))
+    try {
+      const service = new LocalAttachmentStore(new Context(), { coserveHome })
+      const frame = '21f90401000000002c0000000001000100000202440100'
+      const data = Buffer.from('47494638396101000100800000000000ffffff' + frame + frame + '3b', 'hex')
+      await service.saveFile({ data, name: 'animated.gif' })
+      const ref = {
+        attachmentId: AttachmentId(`sha256:${createHash('sha256').update(data).digest('hex')}`),
+        mediaType: 'image/gif' as const, width: 1, height: 1, bytes: data.length,
+      }
+      const region = { left: 0, top: 0, width: 1, height: 1 }
+      await expect(service.cropImage(ref, region)).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' })
+      const path = service.imageHostPath(ref)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, data)
+      await expect(service.cropImage(ref, region)).rejects.toThrow('Animated images cannot be cropped.')
+    } finally {
+      await rm(coserveHome, { recursive: true, force: true })
+    }
+  })
+
   it('resolves every omitted admission limit explicitly', () => {
     const service = new LocalAttachmentStore(new Context(), {})
     expect(DEFAULT_MAX_IMAGE_BYTES).toBe(50 * 1024 * 1024)

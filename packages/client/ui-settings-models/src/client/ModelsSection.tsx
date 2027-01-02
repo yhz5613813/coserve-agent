@@ -28,7 +28,7 @@ import type { LlmNativeAuth, SettingsNamespaceView } from '@deepseek-ai/dsh-api-
 // Type-only: pulls this package's SlotMap merge (the two Models child slots).
 import type {} from './slot-contract.ts'
 import { CustomProviderCard } from './CustomProviderCard.tsx'
-import { deriveKeyRef, protocolChoices, reasoningLevelChoices } from './store.ts'
+import { deriveKeyRef, standardProtocols, reasoningLevelChoices } from './store.ts'
 import type { ModelsSettingsStore, ProviderRow } from './store.ts'
 import { type ChatCheck, type ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
@@ -139,7 +139,7 @@ function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderPro
 }
 
 /**
- * Remove one user-added provider and its page-managed credential. Credential
+ * Remove a user profile or disconnect a built-in provider stored by onboarding. Credential
  * removal comes first so a second-step failure leaves the provider row visible
  * and the whole operation safely retryable; both unsets are idempotent.
  * The settings removal names the profile rather than rebuilding its whole
@@ -158,9 +158,16 @@ export async function removeProviderProfile(
     const credential = await operations.removeCredential(target.credentialRef)
     if (credential !== undefined) return credential
   }
+  // A built-in owns the namespace. Never unset its root or unrelated model defaults.
+  const builtin = target.settingsPath.length === 0
+  const namespace = controller.store.getSnapshot().namespaces.get(target.settingsNs)
+  if (builtin && !Object.prototype.hasOwnProperty.call(namespace?.user ?? {}, 'baseURL')) {
+    await controller.load()
+    return undefined
+  }
   const written = await operations.writeSettings(
     target.settingsNs,
-    [{ op: 'unset', path: [...target.settingsPath] }],
+    [{ op: 'unset', path: builtin ? ['baseURL'] : [...target.settingsPath] }],
     undefined,
   )
   if (written.kind !== 'written') return written.message
@@ -196,7 +203,8 @@ function keyConfiguredOf(row: ProviderRow): boolean {
 }
 
 function targetOf(row: ProviderRow): EditorTarget {
-  const managedRef = deriveKeyRef(row.entry.provider)
+  const managedRef = row.entry.provider === 'deepseek-official' && row.entry.settingsNs === 'llm-deepseek'
+    && row.apiKeyEnv === 'DEEPSEEK_API_KEY' ? row.apiKeyEnv : deriveKeyRef(row.entry.provider)
   const credentialRef = row.apiKeyEnv === managedRef
     && row.credential?.configured === true
     && row.credential.writable
@@ -315,6 +323,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           setDeleteFailure(failure)
           return
         }
+        setEditing(current => current?.provider === deleteTarget.provider ? undefined : current)
         setDeleteTarget(undefined)
       })
       .finally(() => { setDeleting(false) })
@@ -365,7 +374,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   // one whose schema names the protocols one may speak; without it mounted
   // there is nothing to declare and the mode is not offered.
   const piAi = state.namespaces.get('llm-pi-ai')
-  const protocols = protocolChoices(piAi, schema)
+  const protocols = standardProtocols(piAi, schema)
   const reasoningLevels = reasoningLevelChoices(piAi, schema)
   // Each mode is offered while its namespace is mounted and enabled while it
   // has something to offer; the card shows the chosen mode where both are
@@ -428,6 +437,11 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
             ? null
             : <p role="alert" className={styles['error']}>{row.entry.error}</p>
           const open = !addOpen && editing?.provider === row.entry.provider
+          // Environment and fallback credentials can be writable too. Only a local
+          // file key unique to this model route belongs to the disconnect action.
+          const disconnect = target.settingsPath.length === 0 && target.credentialRef !== undefined
+            && row.credential?.source === 'file'
+            && !state.rows.some(other => other !== row && other.apiKeyEnv === target.credentialRef)
           const credentialConfigured = row.credential?.configured === true
           const credentialMissing = !credentialConfigured
             && row.apiKeyEnv !== undefined
@@ -500,7 +514,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                         {t('edit')}
                       </button>
                     )}
-                  {row.removable
+                  {row.removable || disconnect
                     ? (
                       <button
                         type="button"
@@ -656,6 +670,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   >
                     <CustomProviderCard
                       taken={state.rows.map(row => row.entry.provider)}
+                      reservedRefs={state.rows.flatMap(item => item.apiKeyEnv ? [item.apiKeyEnv] : [])}
                       protocols={protocols}
                       reasoningLevels={reasoningLevels}
                       revision={piAi.revision}

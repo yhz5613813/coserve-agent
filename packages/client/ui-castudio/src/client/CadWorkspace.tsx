@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { Button, Menu, IconDarkOutlineMedium, IconFollowsystemOutlineMedium, IconLightOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ThemePreference } from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -9,9 +9,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { projectForWorkspace, type CadNotice, type CadState } from './cad-controller.ts'
 import { cadThemeTokens } from './cad-theme.ts'
+import { isPartSlug } from '../part-marker.ts'
 import type { StudioKey } from './locales.ts'
 import type { StudioServiceFailure } from './types.ts'
 import css from './CadWorkspace.module.css'
+import { checkParameters, ParameterReview, type ParameterCheck, type ParameterQuestion } from './ParameterReview.tsx'
 import { assess, DrawingPreview, referenceLabel, type SourcePreview } from './ReferenceReview.tsx'
 import type { Reference } from './reference-review.ts'
 
@@ -21,6 +23,7 @@ const SERVICE_REASON: Record<StudioServiceFailure, StudioKey> = {
 }
 
 export interface CadFace {
+  bindParameterReview?(id: SessionId, review: ParameterCheck): () => void
   loadDrawing(id: SessionId, image: import('./constraint-review.ts').DrawingAttachment): Promise<string>
   reviewSource(id: SessionId): import('@deepseek-ai/dsh-client-store').ObservableSnapshot<import('./ModelReview.tsx').ReviewState>
   chooseAppearance(preference: ThemePreference): void
@@ -34,11 +37,14 @@ export interface CadFace {
   refresh(): void
   /** Restart the CAStudio service; a failed project list reloads once it is ready. */
   restartService(): void
+  acknowledgeOpen(id: SessionId, seq: number): void
   dismissReference(id: SessionId, seq: number): void
+  followCreated(id: SessionId, projectId: string, partId: string, part: string, current: () => boolean): Promise<void>
+  partDeleted(projectId: string, partId: string, part: string): void
   appendContext(id: SessionId, text: string): void
   /** Put a mention or an edit request for one confirmed row in the draft; refused unless its part is the edit target. */
-  constraintAction(id: SessionId, action: import('./ModelReview.tsx').ConstraintAction): Promise<import('./ModelReview.tsx').ConstraintResult>
-  attachSelection(id: SessionId, projectId: string, selection: unknown, span: TokenSpan): void
+  constraintAction(id: SessionId, action: import('./ModelReview.tsx').ConstraintAction, isCurrent: () => boolean): Promise<import('./ModelReview.tsx').ConstraintResult>
+  attachSelection(id: SessionId, projectId: string, selection: unknown, span: TokenSpan): boolean
 }
 
 import { CAD_REFERENCE_SOURCE, readReference } from './cad-reference.ts'
@@ -46,23 +52,67 @@ import { CAD_REFERENCE_SOURCE, readReference } from './cad-reference.ts'
 export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'castudio'> & InjectFace<CadFace>) {
   const state = props.useCad(value => value)
   const directory = props.useSessions(value => value.byId[props.sessionId]?.cwd)
+  const project = projectForWorkspace(state.projects, directory)
+  const key = JSON.stringify([props.sessionId, project?.id, project?.workspaceUrl, state.locale, state.serviceEpoch])
+  return <WorkspacePage key={key} {...props} state={state} project={project}/>
+}
+
+function WorkspacePage(props: ComponentProps<typeof CadWorkspace> & {
+  state: CadState
+  project: ReturnType<typeof projectForWorkspace>
+}) {
+  const { state, project } = props
   const busy = props.useSession(session => session.running)
+  const { tab: { visible } } = props.useTabInfo()
   const review = props.reviewSource(props.sessionId)
   const { confirmed } = useSyncExternalStore(review.subscribe, review.getSnapshot)
   const [preview,setPreview]=useState<SourcePreview>()
-  const project = projectForWorkspace(state.projects, directory)
   const frame = useRef<HTMLIFrameElement>(null)
   const previewSeq = useRef(0)
+  const constraintSeq = useRef(0)
   const reviewKey = JSON.stringify(confirmed?.map(c => [c.projectId,c.partId,c.reviewId,c.rows]))
   useEffect(() => { previewSeq.current++; setPreview(undefined) }, [project?.id, props.sessionId, reviewKey])
   // The frame source whose page last reported `castudio:ready`. The report can precede the frame's `load` event,
   // so only a changed source makes the frame not ready again.
   const ready = useRef<string | undefined>(undefined)
   const sent = useRef(0)
+  const retiredPages = useRef(new Set<string>())
   const page = useRef<string | undefined>(undefined)
+  // Legacy workbenches identify only the frame. Once a page identifies its
+  // session too, a late unscoped message must never downgrade this channel.
+  const scoped = useRef(false)
+  const [question, setQuestion] = useState<ParameterQuestion>()
+  const supportsReview = useRef(false)
+  const checking = useRef<AbortController | undefined>(undefined)
+  const origin = project ? new URL(project.workspaceUrl).origin : undefined
+  useLayoutEffect(() => {
+    if (!project || !origin || !props.bindParameterReview) return
+    const unbind = props.bindParameterReview(props.sessionId, (signal, published, checkPick) => {
+      const target = frame.current?.contentWindow
+      const owner = page.current
+      if (!target || !owner || !supportsReview.current) return
+      checking.current?.abort()
+      const check = new AbortController()
+      checking.current = check
+      const sessionId = props.sessionId
+      return checkParameters(target, origin, { sessionId, projectId: project.id, page: owner, checkPick: checkPick === true },
+        AbortSignal.any([signal, check.signal]), () => frame.current?.contentWindow === target && page.current === owner,
+        setQuestion, props.t, published).finally(() => { if (checking.current === check) checking.current = undefined })
+    })
+    return () => { checking.current?.abort(); unbind() }
+  }, [props.sessionId, props.bindParameterReview, project?.id, origin, props.t])
   const [failure, setFailure] = useState<{ seq: number; error: string }>()
+  const [partError, setPartError] = useState<string>()
+  const creation = useRef(0)
+  const target = state.editTargets?.[props.sessionId]
+  const stagedPartId = !busy && target?.projectId === project?.id && target?.revision !== undefined ? target.partId : undefined
   const open = state.openRequests[props.sessionId]
   const request = open?.sessionId === props.sessionId && open.projectId === project?.id ? open : undefined
+  useLayoutEffect(() => {
+    setPartError(undefined)
+    return () => { creation.current++ }
+  }, [visible, busy, request?.seq, stagedPartId])
+  useLayoutEffect(() => { constraintSeq.current++ }, [request?.seq, visible, reviewKey])
   const [menu, setMenu] = useState(false)
   const [actions, setActions] = useState(false)
   const [appearance, setAppearance] = useState(false)
@@ -110,16 +160,59 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     if (base === undefined) return undefined
     const url = new URL(base)
     url.searchParams.set('client', sessionId)
+    url.searchParams.set('hostVisibility', '1')
     url.searchParams.set('theme', state.theme)
     url.searchParams.set('locale', state.locale)
     return url.href
   }, [project?.workspaceUrl, sessionId, state.locale])
-  useEffect(() => {
-    if (!project) return
+  useLayoutEffect(() => {
+    if (!project || !origin) return
     const receive = (event: MessageEvent): void => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== new URL(project.workspaceUrl).origin
-        || event.data?.projectId !== project.id) return
-      if (event.data.type === 'castudio:part-changed') { previewSeq.current++; setPreview(undefined) }
+      if (event.source !== frame.current?.contentWindow || event.origin !== origin
+        || event.data?.projectId !== project.id
+        || (event.data.sessionId !== undefined && event.data.sessionId !== sessionId)) return
+      const incoming = event.data.page
+      if (scoped.current && (event.data.sessionId !== sessionId || typeof incoming !== 'string')) return
+      if (event.data.type === 'castudio:ready') {
+        if (incoming !== undefined && typeof incoming !== 'string') return
+        if (page.current !== undefined && (incoming === undefined || retiredPages.current.has(incoming))) return
+        if (page.current !== incoming || ready.current !== source) {
+          checking.current?.abort()
+          if (page.current !== undefined) retiredPages.current.add(page.current)
+          previewSeq.current++
+          setPreview(undefined)
+          setFailure(undefined)
+          sent.current = 0
+        }
+        if (typeof incoming === 'string' && event.data.sessionId === sessionId) scoped.current = true
+        supportsReview.current = scoped.current && event.data.parameterReview === true
+        page.current = incoming
+        ready.current = source
+        sendVisibility()
+        sendTheme()
+        sendBusy()
+        sendOpen()
+        return
+      }
+      if (incoming !== undefined && incoming !== page.current) return
+      if (event.data.type === 'castudio:part-created' || event.data.type === 'castudio:part-deleted') {
+        const { partId, part } = event.data
+        if (!scoped.current || !isPartSlug(part) || part === 'default' || typeof partId !== 'string' || !partId) return
+        if (event.data.type === 'castudio:part-deleted') {
+          creation.current++
+          props.partDeleted(project.id, partId, part)
+          return
+        }
+        if (!visible || busy || stagedPartId || request?.readOnly) return
+        const seq = ++creation.current
+        const current = () => seq === creation.current && incoming === page.current && frame.current?.contentWindow === event.source
+        setPartError(undefined)
+        void props.followCreated(sessionId, project.id, partId, part, current).catch((error: unknown) => {
+          if (current()) setPartError(error instanceof Error ? error.message : String(error))
+        })
+        return
+      }
+      if (event.data.type === 'castudio:part-changed') { creation.current++; checking.current?.abort(); constraintSeq.current++; previewSeq.current++; setPreview(undefined) }
       if (event.data.type === 'castudio:review-regions') {
         const seq = ++previewSeq.current
         const { partId, rows, references, views, token, open } = event.data
@@ -146,72 +239,84 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
         })
         return
       }
+      if (event.data.type === 'castudio:selection') {
+        const applied = visible && event.data.selection != null &&
+          attachSelection(sessionId, project.id, event.data.selection, inputActions.captureInsertion())
+        event.ports[0]?.postMessage({ applied })
+        return
+      }
+      if (!visible && ['castudio:constraint', 'castudio:draft'].includes(event.data.type)) return
       if (event.data.type === 'castudio:constraint') {
         const { partId, reviewId, rows, index, value, token } = event.data
         if (typeof partId !== 'string' || !Array.isArray(rows) || !Number.isInteger(index) || typeof value !== 'string') return
-        const page = event.source as Window
-        void props.constraintAction(sessionId, { projectId: project.id, partId, reviewId, rows, index, value }).catch(() => 'failed').then((result) => {
-          if (frame.current?.contentWindow === page) page.postMessage({ type: 'castudio:constraint-result', projectId: project.id, token, result }, event.origin)
+        const sender = event.source as Window
+        const owner = page.current
+        const seq = ++constraintSeq.current
+        const isCurrent = () => frame.current?.contentWindow === sender && owner === page.current && seq === constraintSeq.current
+        const action = { projectId: project.id, partId, reviewId, rows, index, value }
+        const result = request?.readOnly ? Promise.resolve('target') : props.constraintAction(sessionId, action, isCurrent)
+        void result.catch(() => 'failed').then((result) => {
+          if (frame.current?.contentWindow === sender && owner === page.current) sender.postMessage({ type: 'castudio:constraint-result', projectId: project.id, token, result }, event.origin)
         })
       }
-      if (event.data.type === 'castudio:selection' && event.data.selection != null)
-        attachSelection(sessionId, project.id, event.data.selection, inputActions.captureInsertion())
       if (event.data.type === 'castudio:draft' && typeof event.data.text === 'string' && event.data.text.trim())
         appendContext(sessionId, event.data.text)
-      if (event.data.type === 'castudio:ready') {
-        if (page.current !== event.data.page || ready.current !== source) sent.current = 0
-        page.current = event.data.page
-        ready.current = source
-        sendTheme()
-        sendBusy()
-        sendOpen()
-      }
-      if (event.data.type === 'castudio:opened' && request && event.data.page === page.current
+      if (event.data.type === 'castudio:opened' && request && sent.current === request.seq && event.data.page === page.current
         && event.data.sessionId === sessionId && event.data.seq === request.seq && event.data.part === request.part
         && event.data.workspace === request.workspace && event.data.run === request.run && event.data.sourceHash === request.sourceHash
         && event.data.path === request.path && event.data.partId === request.partId && event.data.revision === request.revision) {
         setFailure(typeof event.data.error === 'string' ? { seq: request.seq, error: event.data.error } : undefined)
         if (event.data.closed === true && request.readOnly) props.dismissReference(sessionId, request.seq)
+        else if (!request.readOnly && event.data.error == null && !event.data.closed)
+          props.acknowledgeOpen(sessionId, request.seq)
       }
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
-  }, [project, sessionId, appendContext, attachSelection, inputActions, state.theme, busy, request, confirmed])
+  }, [project?.id, origin, sessionId, appendContext, attachSelection, inputActions, state.theme, busy, stagedPartId, request, confirmed, visible, source, props.acknowledgeOpen, props.dismissReference, props.followCreated, props.partDeleted])
   useEffect(() => {
-    if (!project) return
+    if (!project || !origin) return
     const unlink = (event: Event) => {
-      const { source, ref } = (event as CustomEvent).detail
-      if (source !== CAD_REFERENCE_SOURCE) return
+      const { source, ref } = (event as CustomEvent).detail ?? {}
+      if (source !== CAD_REFERENCE_SOURCE || typeof ref !== 'string') return
       const item = readReference(ref)
-      if (item?.projectId !== project.id || typeof item.selection.pinId !== 'string') return
+      if (item?.sessionId !== sessionId || item.projectId !== project.id || typeof item.selection.pinId !== 'string') return
       frame.current?.contentWindow?.postMessage({ type: 'castudio:unlink-pin', projectId: project.id,
-        pinId: item.selection.pinId }, new URL(project.workspaceUrl).origin)
+        pinId: item.selection.pinId }, origin)
     }
     window.addEventListener('draft-reference-removed', unlink)
     return () => window.removeEventListener('draft-reference-removed', unlink)
-  }, [project])
+  }, [project?.id, origin, sessionId])
+  const sendVisibility = () => {
+    if (!project || !origin || !scoped.current || ready.current !== source) return
+    frame.current?.contentWindow?.postMessage({
+      type: 'castudio:visibility', projectId: project.id, sessionId, page: page.current, visible,
+    }, origin)
+  }
+  useLayoutEffect(sendVisibility, [source, visible])
   const sendTheme = () => {
-    if (project && frame.current) frame.current.contentWindow?.postMessage({
+    if (project && origin && frame.current) frame.current.contentWindow?.postMessage({
       type: 'castudio:theme', projectId: project.id, theme: state.theme, tokens: cadThemeTokens(frame.current),
-    }, new URL(project.workspaceUrl).origin)
+    }, origin)
   }
   // Whether this Session's agent turn is running, so the workbench can reflect the conversation's activity.
   const sendBusy = () => {
-    if (project && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, sessionId, busy, constraints: confirmed?.filter(item => item.projectId === project.id).map(({ projectId,partId,rows,reviewId })=>({ projectId,partId,rows,reviewId })) ?? [] }, new URL(project.workspaceUrl).origin)
+    if (project && origin && frame.current) frame.current.contentWindow?.postMessage({ type: 'castudio:busy', projectId: project.id, sessionId, busy, ...(stagedPartId && { stagedPartId }), constraints: confirmed?.filter(item => item.projectId === project.id).map(({ projectId,partId,rows,reviewId })=>({ projectId,partId,rows,reviewId })) ?? [] }, origin)
   }
   // A file or part DSH asked for: sent as soon as the frame is ready, and replayed on `castudio:ready` when it was not yet.
   const sendOpen = () => {
-    if (!project || !frame.current || !request || sent.current === request.seq) return
+    if (!project || !origin || !frame.current || !request || sent.current === request.seq) return
     sent.current = request.seq
-    frame.current.contentWindow?.postMessage({ type: 'castudio:open', ...request, page: page.current }, new URL(project.workspaceUrl).origin)
+    frame.current.contentWindow?.postMessage({ type: 'castudio:open', ...request, page: page.current }, origin)
   }
-  useEffect(() => { if (ready.current === source) sendOpen() }, [project, request?.seq])
-  useEffect(sendTheme, [project, state.theme])
-  useEffect(sendBusy, [project, busy, confirmed, sessionId])
+  useEffect(() => { if (ready.current === source) sendOpen() }, [project?.id, origin, request?.seq])
+  useEffect(sendTheme, [project?.id, origin, state.theme])
+  useEffect(sendBusy, [project?.id, origin, busy, stagedPartId, reviewKey, sessionId])
   const noticeText = (value: CadNotice): string => value.kind === 'created'
     ? t('createdNotice').replace('{name}', value.projectName)
     : `${t('openFailedNotice').replace('{name}', value.projectName)} ${value.message ?? ''}`.trim()
   return <section className={css.workspace} aria-label={t('workspace')}>
+    {question && <ParameterReview question={question} t={t}/>}
     {preview && <DrawingPreview source={preview} close={()=>setPreview(undefined)} t={t}/>}
     <div className={css.toolbar}>
       {editing !== null ? <div className={css.rename}>
@@ -285,8 +390,11 @@ export function CadWorkspace(props: PropsRuntime<'sidebar.right.pane.tab'> & Pro
     </div> : state.error && <div className={css.notice} role="alert">
       {state.error.kind === 'connection' ? t('connectionFailed') : t('operationFailed')} {state.error.message}
     </div>}
-    {failure && failure.seq === request?.seq && <div className={css.notice} role="alert"><span className={css.noticeText}>{failure.error}</span></div>}
-    {project ? <iframe ref={frame} key={`${project.id}:${sessionId}:${state.serviceEpoch}`} className={css.frame} title={t('workspace')} src={source} onLoad={() => sendTheme()} />
+    {partError && <div className={css.notice} role="alert"><span className={css.noticeText}>{partError}</span></div>}
+    {failure && failure.seq === request?.seq && <div className={css.notice} role="alert"><span className={css.noticeText}>{failure.error}</span>
+      {request.readOnly && <Button size="sm" onClick={() => props.dismissReference(sessionId, request.seq)}>{t('dismiss')}</Button>}
+    </div>}
+    {project ? <iframe ref={frame} className={css.frame} title={t('workspace')} src={source} onLoad={() => sendTheme()} />
       : <div className={css.empty} role="status">{state.pending ? t('loading') : t('pickProjectHint')}</div>}
   </section>
 }

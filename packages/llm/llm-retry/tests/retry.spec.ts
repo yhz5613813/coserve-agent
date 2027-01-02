@@ -193,7 +193,7 @@ describe('retry projection', () => {
     const definition = definitions.find(spec => spec.key === 'llmRetry')!
     const event: SessionEvent = {
       type: 'llm/retry',
-      data: { provider: 'mock', policyKey: 'policy', retry: 1, retryId: 'retry-1' },
+      data: { provider: 'mock', policyKey: 'policy', retry: 1, retryId: 'retry-1', failure: { code: 'TIMEOUT' } },
     } as never
     const state = definition.apply({}, event)
 
@@ -203,6 +203,88 @@ describe('retry projection', () => {
 })
 
 describe('provider-routed retry policy', () => {
+  const normal = resolveRetryPolicy({ mode: 'normal' }, 'test')
+  if (normal.mode !== 'normal') throw new Error('expected normal retry policy')
+  const capped = { ...normal, maxTimeoutRetries: 1 }
+
+  it.each([
+    [undefined, [500, 1000, 2000, 4000, 8000]],
+    [1, [500]],
+  ] as const)('bounds silent attempts with timeout cap %s', async (maxTimeoutRetries, pauses) => {
+    vi.useFakeTimers()
+    async function* silent(): AsyncGenerator<StreamChunk> {
+      await new Promise(resolve => setTimeout(resolve, 300_000))
+      throw new LlmError('silent', 'TIMEOUT')
+    }
+    const adapter = new ScriptedAdapter(Array.from({ length: 6 }, silent))
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(maxTimeoutRetries === undefined ? normal : capped)
+    ;({ ctx: context } = await harness(adapter, undefined, undefined, { random: () => 0.5 }))
+    const agent = await context.agentLoop.create(SessionId('silent'), { provider: 'mock', model: 'mock' })
+    const start = Date.now()
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const log = agent.session.snapshotEvents()
+    const retries = log.filter(event => event.type === 'llm/retry')
+    expect(retries.map(event => event.data.delayMs)).toEqual(pauses)
+    expect(JSON.parse(retries[0]!.data.policyKey)).toEqual([
+      'normal', 5, [...normal.retryableCodes].sort(), 500, 10_000, 0.1, ...maxTimeoutRetries === undefined ? [] : [1],
+    ])
+    expect(adapter.requests).toHaveLength(pauses.length + 1)
+    expect(Date.now() - start).toBe(maxTimeoutRetries === undefined ? 1_815_500 : 600_500)
+    expect(log.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TIMEOUT' } } } })
+  })
+
+  it.each([
+    [['TIMEOUT'], true],
+    [['SERVER', 'TIMEOUT', 'TRANSPORT', 'TIMEOUT'], false],
+    [['TIMEOUT', 'SERVER', 'RATE_LIMIT', 'TRANSPORT', 'SERVER'], true],
+  ] as const)('counts TIMEOUT separately within the shared budget for %j', async (codes, recovers) => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([...codes.map(code => new LlmError('same message', code)), textResponse('done')])
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
+    ;({ ctx: context } = await harness(adapter))
+    const agent = await context.agentLoop.create(SessionId('mixed'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(event => event.type === 'llm/retry').map(event => event.data.failure.code))
+      .toEqual(recovers ? codes : codes.slice(0, -1))
+    expect(log.filter(event => event.type === 'assistant/message')).toHaveLength(recovers ? 1 : 0)
+    expect(log.some(event => event.type === 'tool/call')).toBe(false)
+  })
+
+  it('renews the timeout budget after a committed tool call without repeating the tool', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([
+      new LlmError('silent', 'TIMEOUT'),
+      [
+        { type: 'block-start', index: 0, blockType: 'tool-call' },
+        { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('edit'), name: 'edit', arguments: '{}' } },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      new LlmError('silent', 'TIMEOUT'),
+      textResponse('done'),
+    ])
+    vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
+    ;({ ctx: context } = await harness(adapter))
+    const execute = vi.fn(async () => [{ type: 'text' as const, text: 'edited' }])
+    context.tools.register(defineContentToolFixture({ name: 'edit', description: '', parameters: {}, execute }))
+    const agent = await context.agentLoop.create(SessionId('reconnect'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    const idle = agent.whenIdle()
+    await vi.runAllTimersAsync()
+    await idle
+    const retries = agent.session.snapshotEvents().filter(event => event.type === 'llm/retry')
+    expect(retries.map(event => [event.data.step, event.data.retry])).toEqual([[1, 1], [2, 1]])
+    expect(adapter.requests).toHaveLength(4)
+    expect(execute).toHaveBeenCalledOnce()
+    expect(agent.session.deriveMessages().at(-1)).toMatchObject({ content: [{ type: 'text', text: 'done' }] })
+  })
+
   it('records the scheduled delay before retrying the request', async () => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
@@ -286,6 +368,175 @@ describe('provider-routed retry policy', () => {
       role: 'assistant',
       content: [{ type: 'text', text: 'recovered' }],
     })
+  })
+
+  it.each([1, 2, 3])('regenerates a failed batch after %i errors without replaying tools', async failures => {
+    const call = (id: string): StreamChunk[] => [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId(id), name: 'cad_part', arguments: JSON.stringify({ action: id }) } },
+      { type: 'finish', reason: { kind: 'tool-calls' } },
+    ]
+    const adapter = new ScriptedAdapter([
+      call('create'),
+      ...Array<StreamChunk[]>(failures).fill([...call('discarded').slice(0, -1), { type: 'finish', reason: { kind: 'error',
+        failure: { code: 'TOOL_CALL_FORMAT', message: 'private provider output' } } }]),
+      call('build'), textResponse('done'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: { mode: 'normal', backoff: { initialDelayMs: 1 } } }))
+    const effects: string[] = []
+    context.tools.register(defineContentToolFixture({
+      name: 'cad_part', description: '', parameters: { action: { type: 'string', required: true } },
+      async execute({ action }) {
+        effects.push(action)
+        return [{ type: 'text', text: action }]
+      },
+    }))
+    const agent = await context.agentLoop.create(SessionId('repair-tool'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'build' }] }))
+    await agent.whenIdle()
+    expect(effects).toEqual(['create', 'build'])
+    expect(adapter.requests).toHaveLength(3 + failures)
+    for (const [i, hint] of ['Regenerate only', 'one native tool call only', 'quote escaping'].slice(0, failures).entries()) {
+      const input = JSON.stringify(adapter.requests[2 + i]?.messages)
+      expect(input).toContain(hint)
+      expect(input).not.toMatch(/discarded|private provider/)
+    }
+    const next = adapter.requests.at(-1)!
+    expect(JSON.stringify(next.messages.at(-1))).toContain('Earlier runtime-context snapshots no longer apply')
+    expect(agent.session.deriveMessages()).toEqual(next.messages.concat(agent.session.deriveMessages().slice(-1)))
+    expect(agent.session.snapshotEvents().filter(e => e.type === 'llm/retry')).toMatchObject(Array(failures).fill({ data: { step: 2 } }))
+  })
+
+  it.each([
+    [alwaysConfig({ initialDelayMs: 1 }), 4],
+    [{ mode: 'normal', backoff: { initialDelayMs: 1 } }, 4],
+    [normalConfig({ maxRetries: 1, backoff: { initialDelayMs: 1 } }), 2],
+    [normalConfig({ retryableCodes: ['SERVER'] }), 1],
+    [normalConfig({ maxRetries: 0 }), 1],
+  ] as const)('limits format repairs under %o', async (policy, count) => {
+    const failure: StreamChunk[] = [{ type: 'finish', reason: { kind: 'error',
+      failure: { code: 'TOOL_CALL_FORMAT', message: 'invalid syntax' } } }]
+    const adapter = new ScriptedAdapter([failure, failure, failure, failure])
+    ;({ ctx: context } = await harness(adapter, { mock: policy }))
+    const agent = await context.agentLoop.create(SessionId('format-limit'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'build' }] }))
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(count)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TOOL_CALL_FORMAT' } } },
+    })
+  })
+
+  it('continues the same design turn after a reasoning-only stop without replaying tools or bypassing confirmation', async () => {
+    const call = (id: string, name: string, args: object = {}): StreamChunk[] => [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId(id), name, arguments: JSON.stringify(args) } },
+      { type: 'finish', reason: { kind: 'tool-calls' } },
+    ]
+    const adapter = new ScriptedAdapter([
+      call('create', 'cad_part', { action: 'create' }),
+      call('confirm', 'ask_user_question'),
+      call('skill', 'read', { file: 'skill' }),
+      call('api', 'read', { file: 'part-api' }),
+      [
+        { type: 'block-start', index: 0, blockType: 'reasoning' },
+        { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'internal analysis' } },
+        { type: 'usage', usage: { inputTokens: 80, outputTokens: 5 } },
+        { type: 'finish', reason: { kind: 'stop' } },
+      ],
+      call('invalid', 'cad_part', { source: 'design.py' }),
+      textResponse(' '),
+      call('build', 'cad_part', { action: 'build' }),
+      emptyCompletion(),
+      call('status', 'cad_part', { action: 'status' }),
+      call('inspect', 'cad_part', { action: 'inspect' }),
+      call('inspection', 'cad_part', { action: 'inspection' }),
+      call('publish', 'cad_part', { action: 'publish' }),
+      call('analysis', 'cad_part', { action: 'structural_start' }),
+      emptyCompletion(),
+      call('analysis-result', 'cad_part', { action: 'structural_status' }),
+      call('optimize', 'cad_part', { action: 'optimization_start' }),
+      emptyCompletion(),
+      call('result', 'cad_part', { action: 'optimization_status' }),
+      textResponse('Geometry checked and optimization complete.'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({ backoff: { initialDelayMs: 1 } }) }))
+    const effects: string[] = []
+    const waiting = Promise.withResolvers<void>()
+    const confirmation = Promise.withResolvers<string>()
+    context.tools.register(defineContentToolFixture({
+      name: 'ask_user_question', description: '', parameters: {},
+      async execute() {
+        waiting.resolve()
+        return [{ type: 'text', text: await confirmation.promise }]
+      },
+    }))
+    context.tools.register(defineContentToolFixture({
+      name: 'read', description: '', parameters: { file: { type: 'string', required: true } },
+      async execute({ file }) {
+        effects.push(file)
+        return [{ type: 'text', text: file }]
+      },
+    }))
+    context.tools.register(defineContentToolFixture({
+      name: 'cad_part', description: '', parameters: { action: { type: 'string', required: true } },
+      async execute({ action }) {
+        effects.push(action)
+        return [{ type: 'text', text: action === 'create' ? 'Bound to part-1' : action }]
+      },
+    }))
+    const agent = await context.agentLoop.create(SessionId('design-recovery'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Design a tank' }], source: { kind: 'user' } }))
+    await waiting.promise
+    expect(adapter.requests).toHaveLength(2)
+    expect(effects).toEqual(['create'])
+    confirmation.resolve('Use 2.5 mm walls')
+    await agent.whenIdle()
+
+    expect(effects).toEqual([
+      'create', 'skill', 'part-api', 'build', 'status', 'inspect', 'inspection', 'publish',
+      'structural_start', 'structural_status', 'optimization_start', 'optimization_status',
+    ])
+    const before = adapter.requests[4]!.messages
+    for (const id of ['api', 'invalid', 'build', 'analysis', 'optimize']) {
+      const requests = adapter.requests.filter(({ messages }) => {
+        const last = messages.at(-1)
+        return last?.role === 'tool' && last.toolCallId === id
+      })
+      expect(requests).toHaveLength(2)
+      expect(requests[1]!.messages).toEqual(requests[0]!.messages)
+    }
+    expect(before.filter(message => message.role === 'tool').map(message => message.content)).toEqual(
+      ['Bound to part-1', 'Use 2.5 mm walls', 'skill', 'part-api'].map(text => [{ type: 'text', text }]),
+    )
+    expect(adapter.requests[6]!.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'invalid', isError: true })
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(event => event.type === 'turn/start')).toHaveLength(1)
+    expect(log.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')).toHaveLength(1)
+    expect(log.filter(event => event.type === 'llm/retry')).toMatchObject(
+      [5, 6, 7, 12, 14].map(step => ({ data: { turn: 1, step, failure: { code: EMPTY_RESPONSE_CODE } } })),
+    )
+    const attempts = log.filter(event => event.type === 'assistant/attempt')
+    expect(attempts).toHaveLength(5)
+    expect(expandAssistantStream(attempts[0]!.data.stream)).toContainEqual(expect.objectContaining({
+      chunk: { type: 'usage', usage: { inputTokens: 80, outputTokens: 5 } },
+    }))
+    expect(agent.session.deriveMessages().at(-1)?.content).toEqual([{ type: 'text', text: 'Geometry checked and optimization complete.' }])
+    expect(log.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  })
+
+  it('bounds empty responses even with an always-retry provider and leaves a resumable failure', async () => {
+    const adapter = new ScriptedAdapter([emptyCompletion(), textResponse(' \n\t'), textResponse('unused')])
+    ;({ ctx: context } = await harness(adapter, { mock: alwaysConfig({ initialDelayMs: 1 }) }))
+    const agent = await context.agentLoop.create(SessionId('bounded-empty'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(2)
+    const log = agent.session.snapshotEvents()
+    expect(log.filter(event => event.type === 'assistant/attempt')).toHaveLength(2)
+    expect(log.some(event => event.type === 'assistant/message')).toBe(false)
+    expect(log.filter(event => event.type === 'step/end')).toHaveLength(1)
+    expect(log.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'error', error: { code: EMPTY_RESPONSE_CODE } } } })
   })
 
   it('leaves partial failed chunks on their step without committing a message or tool side effect', async () => {
@@ -981,12 +1232,13 @@ describe('provider-routed retry policy', () => {
     expect(adapter.requests).toHaveLength(1)
   })
 
-  it('lets turn cancellation win during backoff without opening another step', async () => {
+  it.each([['always', 'AUTH'], ['capped', 'TIMEOUT']])('lets cancellation win during %s backoff', async (mode, code) => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
-      new LlmError('permanent', 'AUTH'),
+      new LlmError('cancel during retry', code),
       textResponse('must not run'),
     ])
+    if (mode === 'capped') vi.spyOn(adapter, 'providerRetryPolicy').mockReturnValue(capped)
     ;({ ctx: context } = await harness(adapter, { mock: alwaysConfig() }))
     const agent = await context.agentLoop.create(SessionId('retry-cancel'), { provider: 'mock', model: 'mock' })
     const scheduled = waitForRetry(context, agent, 1)

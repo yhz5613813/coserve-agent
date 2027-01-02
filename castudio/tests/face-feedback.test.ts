@@ -4,6 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReviewAnchor } from '../shared/types';
 import { StageScale } from '../src/components/Stage';
+import { SelectionProperties } from '../src/components/SelectionProperties';
+import { featureTree, localFeatures } from '../src/scene/feature-regions';
 import { pickedFace, sameFace, sameTarget, surfaceExtrema } from '../src/components/face-feedback';
 import { fieldColor } from '../src/scene/solid-field';
 import { faceForTriangle } from '../src/scene/step';
@@ -15,6 +17,23 @@ test('mark address follows traversal order even when STEP mesh numbers differ', 
   assert.ok(sameFace({ mesh: 1, face: 0 }, pickedFace(meshes, selection)));
   assert.equal(pickedFace([], selection), undefined);
   assert.equal(pickedFace(meshes, { ...selection, cadFace: undefined }), undefined);
+});
+
+test('a common surface type does not hide a multi-mesh selection or its recovery control', () => {
+  const faces = [{ mesh: 0, face: 1 }, { mesh: 1, face: 1 }];
+  const regionContext = localFeatures(featureTree([], new Map([['平面', faces]])), [], new Set(['0:1', '1:1']));
+  const boundsMm = [0, 0, 0, 2, 3, 4];
+  const scope = { mixed: true, faceCount: 2, meshCount: 2, boundsMm, truncated: false,
+    meshes: faces.map(({ mesh }) => ({ mesh, name: 'copy', meshIndex: 0, faceCount: 1, boundsMm })) };
+  const selection = { name: '2 个网格 · 2 面', meshId: 'a', bounds: [2, 3, 4], triangles: 4, scope, regionContext };
+  const props = { selectFace: () => false, pinSlot() {}, reveal() {}, close() {}, refineMesh() {} };
+  const html = renderToStaticMarkup(createElement(SelectionProperties, { ...props, selection }));
+  assert.ok(html.includes(selection.name));
+  assert.ok(html.includes('移除误选网格'));
+  const boxed = renderToStaticMarkup(createElement(SelectionProperties, { ...props,
+    selection: { ...selection, scope: { ...scope, boxDepth: 'visible' } } }));
+  assert.ok(boxed.includes(selection.name));
+  assert.ok(boxed.includes('<span>调整选区</span>'));
 });
 
 test('annotations follow a STEP face across triangles but never across revisions or profiles', () => {

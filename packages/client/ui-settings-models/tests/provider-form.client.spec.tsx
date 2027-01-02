@@ -310,8 +310,8 @@ describe('model list editing', () => {
     fireEvent.click(screen.getByRole('button', { name: en.addModel }))
     fireEvent.change(screen.getByLabelText(`${en.modelId} 1`), { target: { value: 'acme-large' } })
     expandModel(1)
-    expect(screen.getByLabelText<HTMLInputElement>(`${en.contextWindow} 1`).placeholder).toBe('1M')
-    expect(screen.getByLabelText<HTMLInputElement>(`${en.maxTokens} 1`).placeholder).toBe('128K')
+    expect(screen.getByLabelText<HTMLInputElement>(`${en.contextWindow} 1`).placeholder).toBe(en.capacityAuto)
+    expect(screen.getByLabelText<HTMLInputElement>(`${en.maxTokens} 1`).placeholder).toBe(en.capacityAuto)
     fireEvent.change(screen.getByLabelText(`${en.contextWindow} 1`), { target: { value: '65536' } })
     fireEvent.click(within(screen.getByRole('group', { name: `${en.modelInputTypes} 1` })).getByRole('checkbox', { name: en.modelInputImage }))
     fireEvent.change(screen.getByLabelText(`${en.modelName} 1`), { target: { value: 'Acme' } })
@@ -1186,10 +1186,8 @@ describe('hand-declared providers', () => {
 
   it.each([
     ['blocks a hand-declared route', true],
-    ['leaves a catalog route to the adapter', false],
+    ['blocks a catalog route with an explicit override', false],
   ])('%s whose stored reasoning levels the adapter refuses', async (_label, declared) => {
-    // Only a hand-declared route's rows edit reasoning levels, so only there
-    // can the card name the row and offer the switch that repairs it.
     await mountSection({
       providers: {
         'acme-gateway': {
@@ -1201,9 +1199,11 @@ describe('hand-declared providers', () => {
     })
     openEditor('acme-gateway')
 
-    const refusal = `${en.model} 1: ${en.modelReasoningNeedsLevel}`
-    expect(screen.queryByText(refusal) !== null).toBe(declared)
-    expect(buttonNamed(en.apply).disabled).toBe(declared)
+    const refusal = `${en.model} 1: ${en.modelReasoningInvalid}`
+    expect(screen.getByText(refusal)).toBeTruthy()
+    expect(buttonNamed(en.apply).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('switch', { name: `${en.modelReasoning} 1` }))
+    expect(screen.queryByText(refusal)).toBeNull()
   })
 
   it('retries only the key after the profile landed, and reports the provider on cancel', async () => {

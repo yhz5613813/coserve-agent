@@ -3,18 +3,18 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
-    - button "Agent 预设"
+    - button "插件"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
   - list:
     - listitem:
       - text: minimax-cn
       - img "API 密钥已配置"
       - button "编辑 minimax-cn": 编辑
       - button "删除 minimax-cn": 删除
+      - text: API 密钥
+      - code: ••••••••
     - listitem:
       - text: Acme Gateway 自定义
       - button "编辑 Acme Gateway (acme-gateway)": 编辑
@@ -50,50 +50,20 @@
             - /placeholder: 显示名称
           - text: 上下文窗口
           - textbox "上下文窗口 1":
-            - /placeholder: 1M
+            - /placeholder: 自动识别
           - text: 最大输出 token 数
           - textbox "最大输出 token 数 1":
-            - /placeholder: 128K
+            - /placeholder: 自动识别
           - group "输入类型 1":
             - text: 输入类型
             - checkbox "文本" [checked]
             - text: 文本
             - checkbox "图片" [checked]
             - text: 图片
-          - group "推理等级 1":
-            - text: 推理等级
+          - group "开启思考 1":
+            - text: 开启思考
             - button "推理等级说明": "?"
-            - switch "推理等级 1" [checked]
-            - combobox "档位 1":
-              - option "off" [selected]
-              - option "minimal"
-              - option "medium"
-              - option "xhigh"
-              - option "max"
-            - textbox "off API 参数值" [disabled]:
-              - /placeholder: 关闭思考
-            - button "删除档位 off"
-            - combobox "档位 2":
-              - option "minimal"
-              - option "low" [selected]
-              - option "medium"
-              - option "xhigh"
-              - option "max"
-            - textbox "low API 参数值":
-              - /placeholder: low
-              - text: low
-            - button "删除档位 low"
-            - combobox "档位 3":
-              - option "minimal"
-              - option "medium"
-              - option "high" [selected]
-              - option "xhigh"
-              - option "max"
-            - textbox "high API 参数值":
-              - /placeholder: high
-              - text: high
-            - button "删除档位 high"
-            - button "添加档位"
+            - switch "开启思考 1" [checked]
           - button "添加模型"
       - button "取消"
       - button "保存"

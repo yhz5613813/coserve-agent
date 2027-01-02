@@ -18,6 +18,7 @@ import { normalizeImage } from './normalization.ts'
 import type { NormalizationPolicy } from './normalization.ts'
 import { detectImage, probeImage } from './image.ts'
 import type { DetectedImage } from './image.ts'
+import { requireSharp } from './sharp.ts'
 
 const ID_PATTERN = /^sha256:([a-f0-9]{64})$/
 const durableHomes = new Set<string>()
@@ -433,6 +434,15 @@ export async function readImageFile(
   ref: ImageAttachmentRef,
   signal?: AbortSignal,
 ): Promise<StoredImageAttachment> {
+  const { data } = await readVerifiedImage(root, ref, signal)
+  return { ref, data }
+}
+
+async function readVerifiedImage(
+  root: string,
+  ref: ImageAttachmentRef,
+  signal?: AbortSignal,
+): Promise<{ data: Uint8Array; metadata: DetectedImage }> {
   signal?.throwIfAborted()
   const sha256 = ensureReference(ref)
   let data: Uint8Array
@@ -454,5 +464,45 @@ export async function readImageFile(
     || metadata.width !== ref.width || metadata.height !== ref.height) {
     throw new AttachmentError('Stored attachment metadata does not match its reference.', 'ATTACHMENT_CORRUPT')
   }
-  return { ref, data }
+  return { data, metadata }
+}
+
+/** Extract normalized pixels under the store's compression limit and admit the result as a new image. */
+export async function prepareImageCrop(
+  root: string,
+  ref: ImageAttachmentRef,
+  region: { left: number; top: number; width: number; height: number },
+  limits: ImageAttachmentLimits,
+  policy: NormalizationPolicy,
+  signal?: AbortSignal,
+): Promise<PreparedImageFile> {
+  const { left, top, width, height } = region
+  if (![left, top, width, height].every(Number.isSafeInteger)
+    || left < 0 || top < 0 || width < 1 || height < 1
+    || left + width > ref.width || top + height > ref.height) {
+    throw new AttachmentError('Crop must be a nonempty pixel rectangle inside the image.', 'INVALID_IMAGE')
+  }
+  const { data, metadata } = await readVerifiedImage(root, ref, signal)
+  if (metadata.animated) throw new AttachmentError('Animated images cannot be cropped.', 'INVALID_IMAGE')
+  if (data.byteLength > limits.maxImageBytes) {
+    throw new AttachmentError('Image exceeds the configured byte limit.', 'IMAGE_TOO_LARGE')
+  }
+  if (metadata.width * metadata.height > limits.maxImagePixels) {
+    throw new AttachmentError('Image exceeds the configured decoded-pixel limit.', 'IMAGE_TOO_MANY_PIXELS')
+  }
+  if (Math.max(metadata.width, metadata.height) > limits.maxImageDimension) {
+    throw new AttachmentError('Image exceeds the configured per-side pixel limit.', 'IMAGE_DIMENSION_TOO_LARGE')
+  }
+  const sharp = requireSharp()
+  let crop: Buffer
+  try {
+    crop = await sharp(data, { failOn: 'error', limitInputPixels: limits.maxImagePixels })
+      .rotate().extract({ left, top, width, height }).png().toBuffer()
+  } catch (error) {
+    throw new AttachmentError('Unable to crop the image.', 'INVALID_IMAGE', { cause: error })
+  }
+  signal?.throwIfAborted()
+  const prepared = await prepareImageFile({ data: crop, mediaType: 'image/png' }, limits, policy)
+  prepared.ref.access = 'inline-only'
+  return prepared
 }

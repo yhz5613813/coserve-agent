@@ -18,7 +18,7 @@ import type {
 import { dshCachePath, resolveCoserveHome } from '@deepseek-ai/dsh-home-paths'
 import type { NormalizationPolicy } from './normalization.ts'
 import { CompressionLimiter, compressionFailure } from './compression-limiter.ts'
-import { commitPreparedImageFile, normalizedImagePath, prepareImageFile, readImageFile, validateImageFile } from './store.ts'
+import { commitPreparedImageFile, normalizedImagePath, prepareImageCrop, prepareImageFile, readImageFile, validateImageFile } from './store.ts'
 import {
   readFileStreamVerbatim, saveFileStreamVerbatim, saveFileVerbatim, storedFilePath,
 } from './file-store.ts'
@@ -227,6 +227,19 @@ export class LocalAttachmentStore extends AttachmentStore {
 
   async readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment> {
     return readImageFile(this.root, ref, signal)
+  }
+
+  override async cropImage(
+    ref: ImageAttachmentRef,
+    region: { left: number; top: number; width: number; height: number },
+    signal?: AbortSignal,
+  ): Promise<ImageAttachmentRef> {
+    signal?.throwIfAborted()
+    const prepared = await this.compression.run(
+      () => prepareImageCrop(this.root, ref, region, this.imageLimits, this.normalizationPolicy, signal),
+    )
+    signal?.throwIfAborted()
+    return commitPreparedImageFile(this.root, prepared)
   }
 
   override imageHostPath(ref: ImageAttachmentRef): string {

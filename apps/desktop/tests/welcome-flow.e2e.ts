@@ -136,16 +136,19 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       const fingerprint = (): string => createHash('sha256')
         .update(readFileSync(join(home, '.credentials.yaml'))).digest('hex')
       await restart()
-      expect(await status()).toMatchObject({ hasApiKey: false, localePreference: null })
+      expect(await status()).toMatchObject({ hasApiKey: false, localePreference: 'zh' })
       const before = fingerprint()
       await host!.stop()
       writeFileSync(join(paths.profile, 'cordis.patch.yml'),
-        readFileSync(join(paths.profile, 'cordis.patch.yml'), 'utf8') + '- id: locale\n  config:\n    preference: zh\n')
+        readFileSync(join(paths.profile, 'cordis.patch.yml'), 'utf8') + '- id: locale\n  config:\n    preference: en\n')
       await restart()
-      expect(await status()).toMatchObject({ hasApiKey: false, localePreference: 'zh' })
+      expect(await status()).toMatchObject({ hasApiKey: false, localePreference: 'en' })
       expect(fingerprint()).toBe(before)
-      expect(await backend!.save('sk-local-onboarding-test')).toEqual({ ok: true })
-      expect(await status()).toMatchObject({ hasApiKey: true, localePreference: 'zh' })
+      // An offline user can keep the connection and fix the endpoint later.
+      expect(await backend!.save('sk-local-onboarding-test', {
+        api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', model: 'fixture',
+      })).toEqual({ ok: false, saved: true })
+      expect(await status()).toMatchObject({ hasApiKey: true, localePreference: 'en' })
       await restart()
       expect(await status()).toMatchObject({ hasApiKey: true })
       await backend!.account.start(desktopClientMetadata('en'))

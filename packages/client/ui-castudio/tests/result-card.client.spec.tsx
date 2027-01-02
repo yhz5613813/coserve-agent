@@ -4,9 +4,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { CadResults, placeLabels } from '../src/client/ResultCard.tsx'
 import { drawingKey, type CadDrawing, type CadDrawings, type CadNote } from '../src/client/drawings.ts'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import type { CadState } from '../src/client/cad-controller.ts'
-import type { CadResult } from '../src/client/turn-results.ts'
+import { referenceReport, type CadResult } from '../src/client/turn-results.ts'
 
 beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class {
@@ -27,11 +27,11 @@ const drawing: CadDrawing = {
   notes: [{ image: 1, x: 0.9, y: 0.6, tone: 'change', label: '宽度', from: 80, to: 95, unit: 'mm' }],
 }
 
-function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/CAD') {
+function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/CAD', messages: typeof en = zh) {
   source = { ...source, cacheScope: JSON.stringify(['s','root',1]) }
   const drawings: CadDrawings = { rows: row === undefined ? {} : { [drawingKey('root', source, false)]: row } }
   const face = {
-    sessionId: 's', turn: { turn: 1, data: new Map([['cadResults', [source]]]) }, t: (key: keyof typeof zh) => zh[key],
+    sessionId: 's', turn: { turn: 1, data: new Map([['cadResults', [source]]]) }, t: (key: keyof typeof zh) => messages[key],
     useCad: (select: (state: CadState) => unknown) => select(cad),
     useSessions: (select: (state: object) => unknown) => select({ byId: { s: { cwd } } }),
     useDrawings: (select: (state: CadDrawings) => unknown) => select(drawings),
@@ -40,6 +40,119 @@ function mount(source: CadResult, row?: CadDrawings['rows'][string], cwd = 'C:/C
   render(<CadResults {...face as never as ComponentProps<typeof CadResults>} />)
   return face
 }
+
+it('loads a reference through the session gallery and keeps measurement and fallback warnings visible', async () => {
+  const face = mount(revision)
+  cleanup()
+  face.draw.mockClear()
+  const image = { attachmentId: 'test-view', mediaType: 'image/png', width: 1600, height: 1200 }
+  const geometry = { source: { units_confirmed: true }, summary: { bbox_mm: { size: [90, 64, 18] }, solid_count: 1 },
+    topology: { face_count: 20 }, inferences: { bore_candidate_faces: ['candidate'] } }
+  const references = [
+    { kind: 'reference', request: 'a', index: 1, image, report: referenceReport(JSON.stringify({ format: 'STEP', geometry })) },
+    { kind: 'reference', request: 'b', index: 2, report: referenceReport(JSON.stringify({ format: 'CATPart', viewWarning: 'Views withheld',
+      geometry: { ...geometry, source: { units_confirmed: false }, warnings: ['Unknown units'], truncated: ['bodies'] },
+      native: { warnings: ['Native details omitted'] } })) },
+  ]
+  const loadDrawing = vi.fn().mockResolvedValue('blob:fixture')
+  const renderFactorySlot = vi.fn(() => null)
+  render(<CadResults {...{ ...face, loadDrawing, renderFactorySlot,
+    turn: { turn: 1, data: new Map([['cadResults', references]]) } } as never as ComponentProps<typeof CadResults>} />)
+  expect(screen.getByText(/90 × 64 × 18 mm/).textContent).toContain('面数 20')
+  expect(screen.queryByText(/candidate/)).toBeNull()
+  for (const text of ['Views withheld', 'Unknown units', 'Native details omitted', zh.referenceIncomplete])
+    expect(screen.getByText(text)).toBeTruthy()
+  expect(face.draw).not.toHaveBeenCalled()
+  expect(renderFactorySlot).toHaveBeenCalledTimes(1)
+  expect(renderFactorySlot).toHaveBeenCalledWith('conversation.images.content', expect.objectContaining({
+    images: [{ attachment: image, label: zh.referenceViews }],
+  }))
+  const gallery = renderFactorySlot.mock.calls[0] as unknown as [string, { loadImage: (ref: typeof image) => Promise<string> }]
+  await gallery[1].loadImage(image)
+  expect(loadDrawing).toHaveBeenCalledWith('s', image)
+})
+
+it('shows only readable warnings and counts for uncertain units, partial transfer and broken report text', () => {
+  const face = mount(revision)
+  cleanup()
+  const partial = 'Some STEP roots were not transferred. Measurements cover transferred geometry only.'
+  const unknown = 'Missing or unknown STEP length unit. Dimensions in mm are unconfirmed.'
+  const viewWarning = 'Four views withheld. This model route does not declare image input.'
+  const report = referenceReport(JSON.stringify({ format: 'STEP', viewWarning, geometry: {
+    source: { units_confirmed: false }, summary: { bbox_mm: { size: [999, 64, 18] }, solid_count: 2 },
+    inferences: { bore_candidate_group_count: 678, bore_candidate_groups: [123] }, warnings: [partial, unknown],
+  } }))
+  const rows = [{ kind: 'reference', request: 'a', index: 1, report },
+    { kind: 'reference', request: 'b', index: 2, report: referenceReport('{"geometry":{"summary":') }]
+  const view = render(<CadResults {...{ ...face, turn: { turn: 1, data: new Map([['cadResults', rows]]) } } as never as ComponentProps<typeof CadResults>} />)
+  for (const warning of [partial, unknown, viewWarning, zh.referenceIncomplete, zh.referenceNoViews])
+    expect(screen.getByText(warning)).toBeTruthy()
+  expect(view.container.textContent).toContain('实体数 2')
+  expect(view.container.textContent).not.toMatch(/999|678|123|包围盒|[{}]/)
+})
+
+it('opens only reported structure, keeping native body and feature order separate from STEP counts', () => {
+  const face = mount(revision)
+  cleanup()
+  const geometry = { topology: { shell_count: 2, free_face_count: 0, surface_counts: { Plane: 12, Cylinder: 12 } },
+    assembly: { usage_count: 2 } }
+  const native = { bodies: [
+    { name: 'Main', features: [{ name: 'Pad.2' }, { name: 'Pocket.1' }] },
+    { name: 'Rib\u202e', features: [{ name: '[redacted]' }, { name: 'C:\\private\\file' }] },
+  ], parameters: [{ name: 'Length', value: 987 }], warnings: ['Partial extraction'] }
+  const rows = [{ format: 'STEP', geometry }, { format: 'CATPart', geometry, native },
+    { format: 'CATPart', geometry, native: { warnings: ['Native structure omitted'] } }]
+    .map((data, index) => ({ kind: 'reference', request: String(index), index: index + 1, report: referenceReport(JSON.stringify(data)) }))
+  render(<CadResults {...{ ...face, turn: { turn: 1, data: new Map([['cadResults', rows]]) } } as never as ComponentProps<typeof CadResults>} />)
+  const toggles = screen.getAllByText(zh.referenceStructure)
+  expect(toggles).toHaveLength(2)
+  for (const toggle of toggles) {
+    expect(toggle.closest('details')?.open).toBe(false)
+    fireEvent.click(toggle)
+    expect(toggle.closest('details')?.open).toBe(true)
+  }
+  expect(screen.getByText('平面 12 · 圆柱面 12')).toBeTruthy()
+  expect(screen.getByText(/装配实例数 2/)).toBeTruthy()
+  const body = toggles[1]!.closest('details')!.textContent
+  expect(body).toContain(zh.referencePartial)
+  expect(body).toMatch(/Main.*Pad\.2.*Pocket\.1.*Rib.*特征 1 · 特征 2/)
+  expect(body).not.toMatch(/987|private|redacted|\u202e|装配实例数/)
+  expect(screen.getByText('Native structure omitted')).toBeTruthy()
+  expect(screen.getByText('Partial extraction')).toBeTruthy()
+})
+
+it('opens a single turn disclosure on demand, labels independent views and resets on a different turn', async () => {
+  const face = mount(revision)
+  cleanup()
+  const origins = [
+    { source: 'current', index: 2 }, { source: 'confirmed', index: 1 },
+    { source: 'candidate', version: 'build-a', perspective: false }, { source: 'published', version: 'v3', perspective: true },
+    { source: 'previous', index: 2 },
+    ...Array.from({ length: 2 }, () => ({ source: 'candidate', version: 'build-b', perspective: true })),
+  ]
+  const rows = origins.map((origin, i) => ({ kind: 'detail', request: String(i), origin,
+    image: { attachmentId: 'private-' + i, access: 'inline-only', mediaType: 'image/png' } }))
+  const loadDrawing = vi.fn().mockResolvedValue('blob:preview')
+  const renderFactorySlot = vi.fn((_name: string, data: { images: { label: string }[] }) => <button>{data.images[0]!.label}</button>)
+  const props = (turn: number) => ({ ...face, loadDrawing, renderFactorySlot, turn: {
+    turn, data: new Map([['cadResults', turn === 1 ? rows : rows.slice(0, 1)]]),
+  } } as never as ComponentProps<typeof CadResults>)
+  const view = render(<CadResults {...props(1)} />)
+  expect(renderFactorySlot).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText(zh.detailCompare + ' · 7'))
+  await screen.findByText(zh.detailHint)
+  for (const name of ['1. 本条消息图片局部 #2', '2. 已确认图片局部 #1', '3. 候选构建 build-a · 正交', '4. 已发布版本 v3 · 透视', '5. 本零件此前的参考图局部 #2'])
+    expect(screen.getByRole('button', { name })).toBeTruthy()
+  expect(view.container.textContent).not.toContain('private-')
+  expect(renderFactorySlot).toHaveBeenCalledWith('conversation.images.content', expect.objectContaining({
+    images: [{ attachment: rows[0]!.image, label: '1. 本条消息图片局部 #2' }],
+  }))
+  fireEvent.click(screen.getByText(/剩余 1 张/))
+  expect(screen.getByRole('button', { name: '7. 候选构建 build-b · 透视' })).toBeTruthy()
+  view.rerender(<CadResults {...props(2)} />)
+  expect(screen.getByText(zh.detailCompare + ' · 1').closest('details')?.open).toBe(false)
+  expect(screen.queryByText(zh.detailHint)).toBeNull()
+})
 
 it('asks for the picture once the card is in view', () => {
   const face = mount(revision)
@@ -125,6 +238,29 @@ it('marks a cached pass as historical and suppresses the pass headline when the 
   mount(check, { drawing: { ...old, snapshot: { ...snapshot, stale: true, staleInputs: ['source'] } } })
   expect(screen.getByText(zh.stale)).toBeTruthy()
   expect(screen.queryByText(zh.checksPassed)).toBeNull()
+})
+
+it.each([zh, en])('shows a signed side reading as unresolved without a numeric pass ($checkSide)', messages => {
+  mount({ kind: 'check', request: 'job' }, { drawing: {
+    ...drawing, snapshot: { run: 'job', sourceHash: 'new' }, images: ['data:a'], notes: [],
+    loose: [{ tone: 'plain', label: '', to: -2, unit: 'mm', check: { kind: 'side' } }],
+  } }, 'C:/CAD', messages)
+  expect(screen.getByText(messages.checkSide + ' -2 mm')).toBeTruthy()
+  expect(screen.getByText(messages.checksOpen.replace('{count}', '1'))).toBeTruthy()
+  expect(screen.queryByText(messages.checksPassed)).toBeNull()
+})
+
+it.each([zh, en])('shows surface samples as measurements only ($checkSurfaceSample)', messages => {
+  mount({ kind: 'check', request: 'job' }, { drawing: {
+    ...drawing, snapshot: { run: 'job', sourceHash: 'new' }, images: ['data:a'], notes: [], loose: [
+      { tone: 'plain', label: '', to: 3.5, unit: 'mm', check: { kind: 'surface_sample', evidence: 'Rim' } },
+      { tone: 'plain', label: '', check: { kind: 'surface_sample' } },
+    ],
+  } }, 'C:/CAD', messages)
+  expect(screen.getByText(messages.checkSurfaceSample + ' 3.5 mm')).toBeTruthy()
+  expect(screen.getByText(messages.checkSurfaceSample + ' ' + messages.checkUnknown)).toBeTruthy()
+  expect(screen.getByText(messages.checksOpen.replace('{count}', '2'))).toBeTruthy()
+  expect(screen.queryByText(messages.checksPassed)).toBeNull()
 })
 
 it('counts failed checks and names the required value and its source', () => {

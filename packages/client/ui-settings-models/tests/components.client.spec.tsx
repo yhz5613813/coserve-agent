@@ -2082,6 +2082,54 @@ describe('ModelsSection', () => {
     await screen.findByText('CoServe AI')
   })
 
+  it('disconnects the welcome key and custom endpoint, leaving the built-in available to add again', async () => {
+    const { face, unset, mutate } = await mountSection()
+    const remove = providerCopy(en.removeProvider, DEEPSEEK_TARGET)
+    fireEvent.click(screen.getByRole('button', { name: remove }))
+    const dialog = screen.getByRole('dialog', { name: providerCopy(en.deleteTitle, DEEPSEEK_TARGET) })
+    expect(unset).not.toHaveBeenCalled()
+    face.credentials.describe.mockImplementation(async refs => remoteOk(Object.fromEntries(
+      refs.map(ref => [ref, { configured: ref !== 'DEEPSEEK_API_KEY', writable: true }]),
+    )))
+    fireEvent.click(within(dialog).getByRole('button', { name: providerCopy(en.deleteConfirm, DEEPSEEK_TARGET) }))
+    await waitFor(() => { expect(screen.queryByRole('button', { name: remove })).toBeNull() })
+    expect(unset).toHaveBeenCalledExactlyOnceWith('DEEPSEEK_API_KEY')
+    expect(mutate).toHaveBeenCalledExactlyOnceWith('llm-deepseek', [{ op: 'unset', path: ['baseURL'] }], undefined)
+    expect(screen.queryByRole('button', { name: providerCopy(en.editProvider, DEEPSEEK_TARGET) })).toBeNull()
+  })
+
+  it('leaves inherited official credentials alone even when file overrides are writable', async () => {
+    const scripted = scriptedFace()
+    scripted.face.credentials.describe.mockImplementation(async refs => remoteOk(Object.fromEntries(
+      refs.map(ref => [ref, { configured: true, writable: true, source: 'env' }]),
+    )))
+    await mountFace(scripted)
+    expect(screen.queryByRole('button', { name: providerCopy(en.removeProvider, DEEPSEEK_TARGET) })).toBeNull()
+  })
+
+  it('protects a welcome key also referenced by a second model provider', async () => {
+    const scripted = scriptedFace()
+    const namespaces = wireNamespaces().map(view => view.ns !== 'llm-pi-ai' ? view : {
+      ...view, value: { providers: { openai: { apiKeyEnv: 'DEEPSEEK_API_KEY' } } },
+    })
+    scripted.face.settings.describe.mockResolvedValue(remoteOk({ writable: true, hasDocument: false, namespaces }))
+    await mountFace(scripted)
+    expect(screen.getByRole('button', { name: providerCopy(en.editProvider, DEEPSEEK_TARGET) })).toBeDefined()
+    expect(screen.queryByRole('button', { name: providerCopy(en.removeProvider, DEEPSEEK_TARGET) })).toBeNull()
+  })
+
+  it('disconnects a default endpoint without writing an empty namespace path', async () => {
+    const scripted = scriptedFace()
+    const namespaces = wireNamespaces().map(view => ({ ...view, user: {} }))
+    scripted.face.settings.describe.mockResolvedValue(remoteOk({ writable: true, hasDocument: false, namespaces }))
+    const { unset, mutate } = await mountFace(scripted)
+    fireEvent.click(screen.getByRole('button', { name: providerCopy(en.removeProvider, DEEPSEEK_TARGET) }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: providerCopy(en.deleteConfirm, DEEPSEEK_TARGET) }))
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    expect(unset).toHaveBeenCalledExactlyOnceWith('DEEPSEEK_API_KEY')
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
   it('removes by unsetting the profile path, never by rebuilding the section', async () => {
     // The page only needs to name the profile path; rebuilding the section
     // would widen the write for no benefit.

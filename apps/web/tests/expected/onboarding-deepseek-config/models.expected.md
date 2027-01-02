@@ -3,26 +3,23 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
-    - button "Agent 预设"
+    - button "插件"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
-  - paragraph: 填入各提供商的 API 密钥即可使用其模型。
   - list:
     - listitem:
-      - text: DeepSeek
+      - text: DeepSeek deepseek-official
       - img "API 密钥已配置"
-      - button "编辑 DeepSeek (deepseek-official)": 编辑
-      - text: DeepSeek deepseek-official API 密钥
-      - button "认证说明": "?"
+      - button "编辑 DeepSeek": 编辑
+      - button "删除 DeepSeek": 删除
+      - text: DeepSeek API 密钥
       - textbox "API 密钥":
-        - /placeholder: 留空使用已保存凭据
+        - /placeholder: dsh_o••••••••test
       - group:
         - text: 自定义设置 API 地址
         - textbox "API 地址":
-          - /placeholder: https://api.deepseek.com/anthropic（默认使用环境 DEEPSEEK_BASE_URL）
-        - text: 请填写兼容 Anthropic Messages 协议的 API 地址。
+          - /placeholder: 使用服务提供商配置的地址
         - region "模型目录":
           - text: 模型目录 已自定义模型目录
           - button "恢复默认模型"

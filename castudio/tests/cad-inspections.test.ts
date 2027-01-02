@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import express from 'express';
 import { Store, jsonWrite } from '../server/storage.js';
 import { History } from '../server/history.js';
+import { reviewPublication } from '../server/constraint-review.js';
 import { cadInspectionRoutes } from '../server/cad-inspections.js';
 import { checkedPublication, requireResolvedChecks } from '../server/builds.js';
 import { inspectionReadings, publishedReadings } from '../src/scene/measurements';
@@ -29,6 +30,16 @@ test('checked publication requires matching fresh STEP evidence and all checks p
       features:{faces:[],checks:[{request:{target:1},status:'pass'}]}} };
   const publish = (record=job) => checkedPublication(record,'candidate',model,sha256);
   assert.deepEqual(publish(),{run:'check',sha256,count:1});
+  const row = '安装孔 · 直径 6 mm';
+  const reading = { request:{confirmed:true,evidence:row,toleranceSource:row,target:6,tolerance:0.0001},
+    status:'unknown' as const, reviewOnly:true as const, actual:6, unit:'mm' as const, target:6 };
+  job.result!.features!.checks[0] = reading;
+  const pin = publish();
+  assert.equal(publishedReadings(pin, job).get(row)?.ok, undefined);
+  assert.equal(verify([row], undefined, undefined, [], publishedReadings(pin, job))[0].status, 'unknown');
+  job.result!.features!.checks[0] = {...reading,actual:9};
+  assert.throws(()=>publish());
+  job.result!.features!.checks[0] = {request:{target:1},status:'pass'};
   const guard = (build='candidate') => requireResolvedChecks([job],build,model,sha256);
   guard();
   job.result!.features!.checks[0] = {status:'unknown',request:{target:18,evidence:'总长 18 mm'},actual:19,target:18};
@@ -60,7 +71,7 @@ test('checked publication requires matching fresh STEP evidence and all checks p
   assert.throws(()=>publish());
 });
 
-async function fixture() {
+async function fixture(headerCapacity?: number) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-inspect-'));
   const store = new Store(root); await store.init();
   const project = await store.createProject('Inspection'), other = await store.createProject('Other');
@@ -104,7 +115,7 @@ async function fixture() {
     return { code: 0, timedOut: false };
   };
   const app = express(); app.use(express.json());
-  const manager = cadInspectionRoutes(app, store, history, { process: runner, changed: () => { behavior.changed++; },
+  const manager = cadInspectionRoutes(app, store, history, { headerCapacity, process: runner, changed: () => { behavior.changed++; },
     builds: { file: async (id, run, file) => Buffer.from([id, run, file].join('/')) } });
   app.use((error: any, _q: any, r: any, _n: any) => r.status(error.code === 'ENOENT' ? 404 : error.status || 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve));
@@ -126,9 +137,15 @@ test('local checks read the isolated build artifact even when the current STEP h
   try {
     const build = randomUUID(), source = { path: 'part.step', build };
     const station = { kind: 'section', origin: [-1, 0, 2], direction: [1, 0, 0], depths: [1, 2, 4, 8] };
+    const side = { kind: 'side', a: 0, b: 1, direction: [0.6, 0, -0.8] };
+    const sample = { kind: 'surface_sample', origin: [8, -12, 40], direction: [0, 0, -1], evidence: 'Outer shoulder' };
     const checks = [{ kind: 'alignment', a: 1, b: 2, axis: 'y', evidence: 'end elevation' }, station,
-      { kind: 'radius', a: 2, annotation: 'R8±0.1' }, { kind: 'normal_angle', a: 3, origin: [1, 0, 2], direction: [1, 0, 0], normal: [1, 0, 0] }];
-    for (const invalid of [{ ...station, depths: [1, 2, 4] }, { ...station, depths: [3, 1] }, { ...station, target: 2 },
+      { kind: 'radius', a: 2, annotation: 'R8±0.1' }, { kind: 'normal_angle', a: 3, origin: [1, 0, 2], direction: [1, 0, 0], normal: [1, 0, 0] }, side, sample];
+    for (const invalid of [{ ...side, direction: [0, 0, 0] }, { ...side, b: undefined }, { ...side, target: 3 },
+      { ...side, annotation: '3 mm' }, { ...side, tolerance: 1 }, { ...side, depths: [2, 3] },
+      { ...sample, origin: [0, 0] }, { ...sample, direction: [0, 0, 0] }, { ...sample, target: 0 },
+      { ...sample, tolerance: 1 }, { ...sample, annotation: '1 mm' }, { ...sample, evidence: ' ' }, { ...sample, a: 2 },
+      { ...station, depths: [1, 2, 4] }, { ...station, depths: [3, 1] }, { ...station, target: 2 },
       { ...checks[2], annotation: 5 }, { ...checks[3], normal: [1] }]) {
       assert.equal((await f.start({ source, checks: [invalid], expected_source_hash: hash('part') })).status, 400);
     }
@@ -149,7 +166,10 @@ test('CAD inspection freezes current and historical STEP inputs, publishes resul
     assert.equal((await f.start({ checks, expected_source_hash: hash('stale') })).status, 409);
     assert.equal((await f.start({ checks: [{ ...checks[0], tolerance: false }], expected_source_hash: hash('original source') })).status, 400);
     await fs.writeFile(path.join(f.store.workspace(f.project.id), 'reference.stp'), 'edited baseline');
-    const response = await f.start({ baseline: { path: 'reference.stp', revision: revision.id }, density_kg_m3: 2700, expected_source_hash: hash('original source') });
+    const baseline = { path: 'reference.stp', revision: revision.id };
+    assert.equal((await f.start({ baseline, expected_baseline_hash: hash('edited baseline') })).status, 409);
+    assert.equal((await f.start({ expected_baseline_hash: hash('original baseline') })).status, 400);
+    const response = await f.start({ baseline, expected_baseline_hash: hash('original baseline'), density_kg_m3: 2700, expected_source_hash: hash('original source') });
     assert.equal(response.status, 202); const started = await response.json();
     const job = await f.wait(started.id);
     assert.equal(job.state, 'succeeded', job.error); assert.equal(job.density_kg_m3, 2700); assert.equal(job.stale, false);
@@ -231,6 +251,22 @@ test('viewport sha256-prefixed source identities are accepted but stored and che
       assert.equal((await f.start({ expected_source_hash: invalid })).status, 400, invalid);
     }
     assert.equal((await f.start({ expected_source_hash: 'sha256:' + '0'.repeat(64) })).status, 409);
+    assert.equal(f.behavior.calls, 1);
+  } finally { await f.close(); }
+});
+
+test('a bounded status read returns an active or settled inspection without a second submission', async () => {
+  const f = await fixture();
+  try {
+    f.behavior.mode = 'wait';
+    const job = await (await f.start()).json();
+    await f.entered();
+    assert.equal((await f.read(job.id + '?waitMs=1')).state, 'running');
+    const waiting = f.read(job.id + '?waitMs=8000');
+    f.behavior.release();
+    const done = await waiting;
+    assert.equal(done.state, 'succeeded');
+    assert.equal(done.stale, false);
     assert.equal(f.behavior.calls, 1);
   } finally { await f.close(); }
 });
@@ -322,22 +358,153 @@ test('missing runtime releases the project, and list results are newest first wi
     const list = await (await f.request()).json(); assert.equal(list.length, 50); assert.ok(list[0].createdAt > list[49].createdAt);
   } finally { await f.close(); }
 });
+for (const state of ['running', 'succeeded']) {
+  test(`a missing post-read stamp keeps the ${state} inspection blocking publication`, async t => {
+    const f = await fixture();
+    try {
+      const id = randomUUID(), build = randomUUID(), digest = hash('source'), outputPath = 'studio/cad-inspections/' + id;
+      const file = path.join(f.store.workspace(f.project.id), outputPath, 'job.json');
+      await jsonWrite(file, {
+        id, outputPath, state, createdAt: new Date().toISOString(), log: '',
+        source: { build, path: 'part.step', sha256: digest },
+        result: state === 'succeeded' ? { source: { sha256: digest }, features: {
+          checks: [{ status: 'fail', request: { kind: 'diameter' } }],
+        } } : undefined,
+      });
+      const stat = t.mock.method(fs, 'stat');
+      stat.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('removed'), { code: 'ENOENT' }); }, 1);
+      const jobs = await f.manager.recordsFor(f.project.id, build);
+      assert.equal(stat.mock.calls[1].arguments[0], file);
+      assert.throws(() => requireResolvedChecks(jobs, build, 'part.step', digest),
+        state === 'running' ? /仍在检查|being checked/ : /偏差|deviations/);
+    } finally { await f.close(); }
+  });
+}
+
+test('one report over capacity costs one warm read and a new project can reclaim the cache', async t => {
+  const capacity = 4, f = await fixture(capacity);
+  try {
+    const build = randomUUID();
+    for (const project of [f.project, f.other]) {
+      const count = project === f.project ? capacity + 1 : capacity;
+      for (let i = 0; i < count; i++) {
+        const id = randomUUID(), outputPath = 'studio/cad-inspections/' + id;
+        await jsonWrite(path.join(f.store.workspace(project.id), outputPath, 'job.json'), {
+          id, outputPath, state: 'failed', createdAt: new Date().toISOString(), log: '',
+          source: { build: randomUUID(), path: 'part.step', sha256: hash('source') },
+        });
+      }
+    }
+    const reads = t.mock.method(fs, 'readFile');
+    const scan = async (project: string) => {
+      reads.mock.resetCalls();
+      await f.manager.recordsFor(project, build);
+      return reads.mock.calls.filter(call => path.basename(String(call.arguments[0])) === 'job.json').length;
+    };
+    assert.equal(await scan(f.project.id), capacity + 1);
+    assert.equal(await scan(f.project.id), 1);
+    assert.equal(await scan(f.project.id), 1);
+    assert.equal(await scan(f.other.id), capacity);
+    assert.equal(await scan(f.other.id), 0);
+  } finally { await f.close(); }
+});
+
+test('refresh reads only visible reports and publication reopens even old matching checks', async t => {
+  const f = await fixture();
+  try {
+    const build = randomUUID(), project = f.project.id, digest = hash('original source');
+    const ids = Array.from({ length: 80 }, () => randomUUID());
+    const save = async (i: number, candidate: string) => {
+      const id = ids[i], outputPath = 'studio/cad-inspections/' + id;
+      await jsonWrite(path.join(f.store.workspace(project), outputPath, 'job.json'), {
+        id, outputPath, createdAt: new Date(1700000000000 + i * 1000).toISOString(),
+        source: { build: candidate, path: 'part.step', sha256: digest }, state: 'succeeded', log: '',
+        result: { source: { sha256: digest }, features: { faces: [{ data: 'x'.repeat(128 * 1024) }],
+          checks: [{ status: 'fail', request: { kind: 'diameter' } }] } },
+      });
+    };
+    for (let i = 0; i < ids.length; i++) await save(i, i === 0 ? build : randomUUID());
+    const reads = t.mock.method(fs, 'readFile');
+    const count = () => reads.mock.calls.filter(call => path.basename(String(call.arguments[0])) === 'job.json').length;
+    const records = () => f.manager.recordsFor(project, build);
+    const cold = await records();
+    const initial = count();
+    reads.mock.resetCalls();
+    const warm = await records();
+    const repeated = count();
+    reads.mock.resetCalls();
+    const list = await (await f.request()).json();
+    assert.deepEqual(list.map((job: CadInspectionJob) => job.id), ids.slice(-50).reverse());
+    assert.deepEqual({ initial, repeated, refresh: count() }, { initial: 80, repeated: 1, refresh: 50 });
+    for (const jobs of [cold, warm]) {
+      assert.deepEqual(jobs.map(job => job.id), [ids[0]]);
+      assert.throws(() => requireResolvedChecks(jobs, build, 'part.step', digest), /偏差|deviations/);
+    }
+    await save(1, build);
+    assert.deepEqual((await records()).map(job => job.id).sort(), ids.slice(0, 2).sort());
+  } finally { await f.close(); }
+});
+test('publication binds whole solid counts and axis spans only to the frozen inspection', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'castudio-review-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  await store.init();
+  const { id } = await store.createProject('Review');
+  const history = new History(store);
+  await fs.writeFile(path.join(store.workspace(id), 'body.py'), 'source');
+  const step = await fs.readFile(new URL('./fixtures/stepped-boss.step', import.meta.url));
+  const sha256 = hash(step);
+  const job: CadInspectionJob = { id:'inspection', state:'succeeded', createdAt:'', log:'', outputPath:'',
+    source:{build:'candidate',path:'body.step',sha256}, result:{schema_version:1,method:'occt-brep-v1',summary:summary(),
+      source:{name:'source.step',sha256,input_units:['mm']},units:{length:'mm',area:'mm2',volume:'mm3'},
+      features:{faces:[],checks:[{request:{target:1},status:'pass'}]}} };
+  const inspection = checkedPublication(job, 'candidate', 'body.step', sha256);
+  await history.publish(id, { requestId:'candidate', archive:'builds/candidate', primarySource:'body.py',
+    sources:['body.py'], inspection }, new Map([['body.step',step]]), null);
+  const review = (rows:string[]) => reviewPublication(history, id, 'candidate', rows, async () => job);
+  const count = '实体 · 数量 1';
+  const result = await review([count, '中心孔 · 贯通直径 12 mm', 'Solid bodies · count 2', '整体 · 沿 X 轴总长 10.05 mm ±0.1 mm',
+    '沿 Z 轴总高 11 mm', '支架 · 数量 1', '【参考】实体 · 数量 1']);
+  assert.deepEqual(result.checks.map(check => check.status), ['pass','pass','fail','pass','fail','unknown']);
+  assert.deepEqual(result.references, ['【参考】实体 · 数量 1']);
+  assert.equal(result.accepted, false);
+  assert.equal((await review([count])).accepted, true);
+  const span = '整体 · 沿 X 轴总长 9 mm';
+  const request = {confirmed:true, evidence:span, toleranceSource:span, target:9, tolerance:0.0001};
+  job.result!.features!.checks = [{request, actual:9, target:9, status:'pass', unit:'mm', binding:'located'}];
+  assert.equal((await review([span])).failed, 1);
+  const unbound = '整体 · 沿 X 轴总长 10 mm';
+  job.result!.features!.checks = [{request:{...request, evidence:unbound, toleranceSource:unbound, target:10},
+    actual:10, target:10, status:'unknown', unit:'mm'}];
+  assert.equal((await review([unbound])).unknown, 1);
+  const manual = await review(['【参考】观察到一个实体']);
+  assert.equal(manual.accepted, false);
+  assert.match(manual.conclusion, /无可执行实测项/);
+  job.stale = true;
+  assert.equal((await review([count])).unknown, 1);
+  job.stale = false;
+  job.result!.source.sha256 = hash('another step');
+  assert.equal((await review([count])).unknown, 1);
+});
+
 test('a publication verifies only the immutable confirmed row and matching run', () => {
   const row = '槽口 · 半径 9 mm ±0.1 mm';
   const pin = {run:'a',sha256:'current',count:1};
   const job: CadInspectionJob = {id:'a',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'current'},result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},source:{name:'part.step',sha256:'current',input_units:['mm']},features:{faces:[],
-    checks:[{request:{evidence:row,toleranceSource:row,target:9,tolerance:.1},target:9,actual:9.02,unit:'mm',status:'pass'}]
+    checks:[{request:{confirmed:true,evidence:row,toleranceSource:row,target:9,tolerance:.1},target:9,actual:9.02,unit:'mm',status:'pass',binding:'unique'}]
   }}};
   assert.deepEqual(verify([row,'其他槽口 · 半径 9 mm ±0.1 mm'],undefined,undefined,[],publishedReadings(pin,job))
     .map(c=>c.status),['pass','unknown']);
   assert.equal(publishedReadings(pin,{...job,stale:true}).size,0);
   assert.equal(publishedReadings({...pin,run:'b'},job).size,0);
   assert.equal(publishedReadings({...pin,sha256:'old'},job).size,0);
+  delete job.result!.features!.checks[0].binding;
+  assert.equal(publishedReadings(pin,job).get(row)?.ok, undefined);
 });
 test('an inspection of the current STEP turns a violated confirmed row red and keeps an unjudged row open', () => {
   const row = '主腹板 · 宽度 120 mm', open = '板件 · 厚度 2 mm';
   const check = (evidence: string, actual: number, target: number, status: 'pass' | 'fail' | 'unknown') =>
-    ({request:{evidence,toleranceSource:evidence,target,tolerance:0.0001},target,actual,unit:'mm' as const,status,
+    ({request:{confirmed:true,evidence,toleranceSource:evidence,target,tolerance:0.0001},target,actual,unit:'mm' as const,status,binding:'unique' as const,
       ...(status === 'unknown' ? {reason:'Face numbering changed since the checked version'} : {})});
   const job: CadInspectionJob = {id:'re',state:'succeeded',createdAt:'',log:'',outputPath:'',source:{path:'part.step',sha256:'next'},
     result:{schema_version:1,method:'occt-brep-v1',summary:summary(),units:{length:'mm',area:'mm2',volume:'mm3'},

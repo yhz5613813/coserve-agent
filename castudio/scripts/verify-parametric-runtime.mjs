@@ -65,6 +65,13 @@ try {
 
   const started = await post(`${pbase}/start`);
   check('parametric worker started', started.status === 200 && !!started.body?.url, `status=${started.status} ${JSON.stringify(started.body).slice(0, 120)}`);
+  const status = await api(pbase);
+  const state = status.body;
+  if (status.status !== 200 || !project.partId || !state?.running || !state.editorId ||
+      state.editorId !== started.body?.editorId || state.currentRevision !== null || !state.entry)
+    throw new Error('Expected the newly started editor on the unpublished project');
+  // Keep the same identity throughout the batch, even if the worker is replaced.
+  const pin = { partId: project.partId, baseRevision: state.currentRevision, editorId: state.editorId };
 
   const cells0 = await waitFor(async () => {
     const r = await api(`${pbase}/agent/cells`);
@@ -93,7 +100,7 @@ try {
     : [...lines.slice(0, retIdx), ...materialLines, ...lines.slice(retIdx)].join('\n');
   console.log('--- edited cell code ---\n' + edited);
 
-  const edit = await post(`${pbase}/agent/cells/edit`, { cell: lastCell.id, code: edited, run: true });
+  const edit = await post(`${pbase}/agent/cells/edit`, { ...pin, cell: lastCell.id, base: lastCell.code, code: edited, run: true });
   check('cell edit accepted', edit.status === 200 && !edit.body?.error, `status=${edit.status} ${JSON.stringify(edit.body).slice(0, 200)}`);
 
   const cells1 = await waitFor(async () => {
@@ -119,10 +126,10 @@ try {
     '_native_m.close()',
     'return ()',
   ].join('\n');
-  const ins = await post(`${pbase}/agent/cells/insert`, { after: 'end', code: probeCode, name: 'native_probe', run: false });
+  const ins = await post(`${pbase}/agent/cells/insert`, { ...pin, after: 'end', code: probeCode, name: 'native_probe', run: false });
   check('native probe cell inserted', ins.status === 200 && !ins.body?.error, `status=${ins.status} ${JSON.stringify(ins.body).slice(0, 160)}`);
 
-  const run = await post(`${pbase}/agent/cells/run`, {});
+  const run = await post(`${pbase}/agent/cells/run`, pin);
   check('cells/run accepted', run.status === 200, `status=${run.status} ${JSON.stringify(run.body).slice(0, 160)}`);
   await sleep(3000);
   const cells2 = (await api(`${pbase}/agent/cells`)).body;
@@ -135,12 +142,12 @@ try {
   // sends its settled snapshot; the server gates on /api/castudio/settled then
   // runs bridge.py build headlessly into exports/<rid>/.
   const editorSnapshot = {
-    notebook: 'cylinder.py',
+    notebook: state.entry,
     cells: (cells2?.cells ?? []).map(c => ({ id: c.id, code: c.code })),
     parameters: {},
     modules: [],
   };
-  const pub = await post(`${pbase}/publish`, { editor: editorSnapshot });
+  const pub = await post(`${pbase}/publish`, { ...pin, editor: editorSnapshot });
   check('publish accepted', pub.status === 202, `status=${pub.status} ${JSON.stringify(pub.body).slice(0, 200)}`);
 
   // Wait for the async build job to finish (poll the parametric status).

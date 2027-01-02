@@ -1,7 +1,7 @@
 /** Desktop welcome presentation; account and credential operations stay in the preload. */
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { WelcomeApi } from '../welcome-api.ts'
+import { isWelcomeProfile, welcomeProtocols, type WelcomeApi, type WelcomeProfile } from '../welcome-api.ts'
 
 /**
  * Render the first-launch welcome or the one-time model API setup using shell-owned operations and localized copy.
@@ -14,6 +14,11 @@ export function Welcome({ api }: { api: WelcomeApi }) {
   const page = api.mode === 'setup' ? 'key' : 'entry'
   const title = page === 'key' ? m.welcomeSetupTitle : m.welcomeTitle
   const [draft, setDraft] = useState('')
+  const [protocol, setProtocol] = useState<WelcomeProfile['api']>('openai-completions')
+  const endpointHint = protocol === 'anthropic-messages'
+    ? m.welcomeBaseUrlPlaceholder.replace(/\/v1$/, '')
+    : m.welcomeBaseUrlPlaceholder
+  const [model, setModel] = useState('')
   const [baseURL, setBaseURL] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -48,17 +53,16 @@ export function Welcome({ api }: { api: WelcomeApi }) {
       input.current?.focus()
       return
     }
-    // Blank keeps the configured endpoint; intranet deployments enter their gateway here.
-    const endpoint = baseURL.trim().replace(/\/+$/, '')
-    if (endpoint !== '' && !/^https?:\/\/[\x21-\x7e]+$/.test(endpoint)) {
-      setError(m.welcomeBaseUrlInvalid)
+    const profile = { api: protocol, baseURL: baseURL.trim().replace(/\/+$/, ''), model: model.trim() }
+    if (!isWelcomeProfile(profile)) {
+      setError(model.trim() ? m.welcomeBaseUrlInvalid : m.welcomeModelRequired)
       return
     }
     busyRef.current = true
     setBusy(true)
     setError('')
     try {
-      const result = await api.saveApiKey(value, endpoint === '' ? undefined : endpoint)
+      const result = await api.saveApiKey(value, profile)
       if (!mounted.current) return
       if (result.ok) setDraft('')
       else setError(result.saved ? m.welcomeChatFailed : m.welcomeKeyFailed)
@@ -113,14 +117,26 @@ export function Welcome({ api }: { api: WelcomeApi }) {
       <form id="key-form" className="key-form" hidden={page !== 'key'} noValidate onSubmit={(event) => { void saveKey(event) }} aria-busy={busy}>
         <header className="key-heading"><h1 id="key-title">{m.welcomeSetupTitle}</h1><p id="key-description">{m.welcomeSetupDescription}</p></header>
         <div className="key-field">
+          <label className="protocol-field">
+            <span>{m.welcomeProtocol}</span>
+            <select id="api-protocol" value={protocol} disabled={busy} onChange={event => {
+              setProtocol(event.target.value as WelcomeProfile['api'])
+              setError('')
+            }}>
+              {Object.entries(welcomeProtocols).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
           <label className="visually-hidden" htmlFor="key-input">{m.welcomeKeyPlaceholder}</label>
           <input ref={input} id="key-input" type="password" autoComplete="new-password" autoCapitalize="off" spellCheck={false} required
             aria-describedby="key-description key-error" aria-invalid={error !== ''} placeholder={m.welcomeKeyPlaceholder}
             value={draft} disabled={busy} onChange={(event) => { setDraft(event.target.value); setError('') }} />
-          <label className="visually-hidden" htmlFor="base-url-input">{m.welcomeBaseUrlPlaceholder}</label>
-          <input id="base-url-input" type="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
-            placeholder={m.welcomeBaseUrlPlaceholder} value={baseURL} disabled={busy}
+          <label className="visually-hidden" htmlFor="base-url-input">{endpointHint}</label>
+          <input id="base-url-input" type="url" required autoComplete="off" autoCapitalize="off" spellCheck={false}
+            placeholder={endpointHint} value={baseURL} disabled={busy}
             onChange={(event) => { setBaseURL(event.target.value); setError('') }} />
+          <label className="visually-hidden" htmlFor="model-id">{m.welcomeModel}</label>
+          <input id="model-id" required autoComplete="off" spellCheck={false} disabled={busy} value={model}
+            placeholder={m.welcomeModel} onChange={event => { setModel(event.target.value); setError('') }} />
           {folder !== undefined && <details id="projects-folder">
             <summary>{m.welcomeProjectsFolder}</summary>
             <div className="key-field">

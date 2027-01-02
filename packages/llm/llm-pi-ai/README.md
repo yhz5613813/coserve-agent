@@ -37,7 +37,7 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
-Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
+When a profile omits `retryPolicy`, normal mode allows up to five retries per step, including at most one for `TIMEOUT`. Explicit `normal` and `always` policies keep their configured behavior. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml
 - name: '@deepseek-ai/dsh-llm-pi-ai'
@@ -85,14 +85,17 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `models` | installed catalog | Replaces the route's catalog wholesale; each entry defaults from the installed model |
 | `modelOverrides` | none | Reshapes individual installed-catalog models without replacing the rest |
 | `compat` | catalog detection | Wire-compatibility switches for unrecognized endpoints |
-| `defaultContextWindow` | `1,000,000` | Capacity fallback for undescribed models |
-| `defaultMaxTokens` | `128,000` | Output-cap fallback for undescribed models |
+| `defaultContextWindow` | `128,000` | Capacity fallback for undescribed models |
+| `defaultMaxTokens` | `32,768` | Output-cap fallback for undescribed models |
+| `capacityLookupMs` | `2,000` | Timeout in milliseconds for a capacity lookup. Zero disables lookup. |
+| `streamIdleTimeoutMs` | `300,000` | Maximum idle time in milliseconds while waiting for a model chunk. HTTP requests through the adapter for OpenAI Completions, OpenAI Responses and Anthropic Messages reset the timer on response headers and nonempty response bytes, including heartbeats and partial frames even when a gateway omits or mislabels the event-stream content type. Tool execution takes place outside this interval. |
+| `capacityCacheMs` | `300,000` | Milliseconds to reuse a provider listing, including a missing result. |
 | `requestImagePixelBudget` | `4,194,304` | Total-pixel budget for each deterministic request image |
 | `requestImageMaxBytes` | `1 MiB` | Encoded-byte target for each request image before base64 expansion |
 | `maxRequestImageBytes` | `20 MiB` | Aggregate base64 image-payload bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED` |
 | `maxRequestImages` | `50` | Retained request-image count bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED`. The default follows Azure OpenAI's 50-image limit; raise it on routes whose provider accepts more images |
 | `imageOffloadCountQuantum` | `10`, capped at `maxRequestImages` | Oldest images offloaded per count overflow |
-| `retryPolicy` | normal, 5 retries | Provider-owned retry policy executed by `dsh-llm-retry` |
+| `retryPolicy` | normal, 5 retries including at most 1 timeout retry | Provider-owned retry policy executed by `dsh-llm-retry` |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -106,7 +109,9 @@ A profile's `models` list replaces the route's installed catalog rather than ext
 
 ### Run with reasoning and wire compatibility
 
-`reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
+`reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model.
+
+For custom OpenAI and Anthropic routes with models missing from the installed catalog, the adapter looks up missing limits by exact model ID when budgeting a call. This also covers previously saved profiles. The lookup reads only the model listing, preserves each explicit model value and leaves stored configuration untouched. Timeouts, unavailable listings and omitted limits fall back to the provider's `defaultContextWindow` or `defaultMaxTokens` estimate for each missing field. Requests and automatic compaction share the default output budget, capped at half the context window. An explicit per-call limit takes priority.
 
 Exact-model metadata lists `reasoning.efforts` from least to greatest selectable effort. A configuration function can select from that list before `prepareCall()` validates the concrete effort. The adapter receives only the resolved controls. Selecting `off` does not guarantee disabled reasoning: a protocol that expresses it by omitting the reasoning field leaves the gateway's default in effect. Reasoning tokens at any selected level count toward the request's output cap.
 
@@ -121,6 +126,12 @@ Each operation captures the current `providers` Config reference. New or changed
 The plugin answers "which models can this provider serve?" for a route a configuration surface is editing or drafting. A route the installed catalog ships is answered from that catalog with no network call, preserving its `input` array as discovery `inputModalities`; only a route the catalog does not describe is interrogated over the wire. `openai-completions` and `openai-responses` use `GET {baseURL}/models` with bearer auth, while `anthropic-messages` uses native `GET /v1/models?limit=1000` semantics with `x-api-key` and `anthropic-version`; its listing URL accepts the API root with or without a trailing `/v1` because gateway documentation publishes both spellings, and only that listing URL normalizes the segment, so model requests receive the configured `baseURL` unchanged. A named configured route supplies its stored credential and profile `headers` inside the Host, so deployment headers configured through `cordis.patch.yml` or Cordis config reach model discovery without becoming discovery-request or Models-page fields; a key typed into the form still wins over the stored credential. The parser accepts either the standard `data` array or an enriched `models` map, normalizing each candidate's id, display name, context window, and output-token cap; Anthropic's `max_input_tokens` and `max_tokens` feed the same capacity fields, a map key remains the request id even when its entry names a different canonical id, primitive-valued map properties are ignored, and a missing display name falls back to that request id. The reply is candidate metadata a surface may offer for adoption — nothing is stored, and `cordis.patch.yml` remains the only thing that decides what a route serves. A request with `imageCheck` lists nothing: it sends each named model (three at a time, 60 seconds each) a solid red 64x64 PNG with a one-word colour question through `{baseURL}/chat/completions` or `/v1/messages`, and answers `inputModalities: ['text', 'image']` for a reply naming red, `['text']` for a finished reply without it or an HTTP 400, 415 or 422, and leaves out a model whose check settles nothing.
 
 ### Failures and recovery
+
+A pi-ai `done` event with `stop` and no content blocks produces `EMPTY_RESPONSE` by default. The agent loop sets `preserveEmptyStop` to receive the original stop. Context overflow and stream errors still take precedence.
+
+When a gateway rejects the request body for its size, the adapter returns `INVALID_REQUEST` and suggests sending fewer or smaller attachments or shortening the message. Token context limits still produce `CONTEXT_WINDOW_EXCEEDED` so the agent can compress history.
+
+The adapter maps explicit Qwen4 and Glimmer tool parser failures to `TOOL_CALL_FORMAT`. For recognized Qwen4 and Muse Glimmer models it also rejects invalid completed argument objects and leading unparsed call markup when tools are available. Transport failures, cancellation and length limits retain their own handling. The default policy allows up to three regenerations with progressively more specific syntax checks in the same step within the provider retry budget. The loop records a format hint in runtime context, retains completed tool results and discards every call from the failed attempt. The next step refreshes the context and clears the hint.
 
 A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
 
@@ -229,6 +240,8 @@ The selected catalog model receives system-message text, conversation history, t
 #### Token effect
 
 Provider tokenization governs exact input. Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state.
+
+The adapter first excludes the oldest images that exceed the count limit. It measures the remaining payload from newest to oldest in batches of up to four, stopping when the byte limit determines the cut. The same attachment shares encoded data within a request. Each occurrence still counts against the budget and uses its own access permissions.
 
 #### KV Cache effect
 

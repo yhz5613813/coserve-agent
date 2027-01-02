@@ -4,7 +4,7 @@
 
 ## 1. 参数化 CAD
 
-参数化 CAD 环境是可选组件，不随安装包分发。需要时运行一次一键安装脚本：它会自动寻找 Python 3.12（依次尝试 `--python`、`py -3.12`、`python3.12`、conda），创建环境、安装全部锁定依赖并写入 `parametric-runtime.json`。安装需要联网访问 PyPI，环境约占用 1.1 GB 磁盘；环境健康时重复运行会直接复用，`--force` 可重建，`--dry-run` 只打印计划。
+参数化 CAD 环境是可选组件，不随安装包分发。需要时运行一次一键安装脚本：它会自动寻找 Python 3.12（依次尝试 `--python`、`py -3.12`、`python3.12`、conda），创建环境、安装全部锁定依赖并写入 `parametric-runtime.json`。安装需要联网访问 PyPI，环境约占用 1.1 GB 磁盘。重复运行时，脚本会复用健康环境并核对 CadFlow 构建号，从 `27design2` 升到 `28design2` 时只重装 CadFlow wheel。`--force` 可重建环境，`--dry-run` 只打印计划。
 
 ~~~powershell
 # 已安装 CoServe AI（Windows）：用应用自带的 Node 运行时执行打包脚本
@@ -23,8 +23,12 @@ node scripts/setup-cad-env.mjs --env-dir D:/castudio-env/cad
 py -3.12 -m venv D:/castudio-env/cad
 $cadPython = 'D:/castudio-env/cad/Scripts/python.exe'
 & $cadPython -m pip install -r resources/parametric/requirements.txt
-& $cadPython -m pip install --no-deps resources/cadflow-wheel/cadflow-0.2.0-cp312-cp312-win_amd64.whl resources/castudio-runtime
+& $cadPython -m pip install --no-deps resources/cadflow-wheel/cadflow-0.2.0-28design2-cp312-cp312-win_amd64.whl resources/castudio-runtime
 ~~~
+
+`28design2` 追踪省略实参时默认值对分支的影响。能够确认来源的选边操作会保留尺寸依赖，无法确认的筛选条件仍标记为未追踪。保留曲面控制网分析修订 1、v2 设计记录、采集分析修订 4 和控制分析修订 2。对可由固定字段唯一定位的循环行，直接传入的标量可以保留各自的尺寸来源。手动升级已有的 CadFlow 0.2.0 环境时，使用 `& $cadPython -m pip install --force-reinstall --no-deps resources/cadflow-wheel/cadflow-0.2.0-28design2-cp312-cp312-win_amd64.whl`。
+
+升级不会改写已发布的记录。`20design2` 和 `21design2` 都标注修订 3，单凭修订号无法判断是否包含循环系数和条件分支依赖的追踪修复。确认建模环境已加载 `28design2` 后，请从源码重新构建旧模型并再次发布，以更新尺寸来源信息。
 
 参数化内核现为官方 CadFlow 0.2.0 Windows wheel（`resources/cadflow-wheel/`，含编译的 `cadflow_core.dll` 原生后端与 OCCT 7.9.3 运行库；MIT，见 [第三方声明](../THIRD_PARTY_NOTICES.md) 与 `resources/cadflow-wheel/README.md`）加 CAStudio 自有的 `castudio_runtime`（`resources/castudio-runtime`，编辑器 webui 已预构建，无需再跑 npm）。原生 `cad.Model()` 后端与录制图 r-op 均可用；wheel 自带全部 DLL，无需额外 PATH 或 `add_dll_directory` 配置。
 

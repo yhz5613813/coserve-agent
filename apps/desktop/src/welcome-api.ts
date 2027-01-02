@@ -19,6 +19,36 @@ export const WELCOME_IPC = {
   chooseProjectsFolder: 'dsh-welcome:choose-projects-folder',
 } as const
 
+/** Wire protocols supported by the first-run provider editor. */
+export const welcomeProtocols = {
+  'openai-completions': 'OpenAI Chat Completions',
+  'openai-responses': 'OpenAI Responses',
+  'anthropic-messages': 'Anthropic Messages',
+} as const
+
+/** New connections always have their own endpoint and explicit model id. */
+export interface WelcomeProfile {
+  readonly api: keyof typeof welcomeProtocols
+  readonly baseURL: string
+  readonly model: string
+}
+
+/** @param value - untrusted native IPC payload.
+ * @returns whether the selection names a supported protocol, HTTP endpoint and model.
+ */
+export function isWelcomeProfile(value: unknown): value is WelcomeProfile {
+  if (!value || typeof value !== 'object'
+    || !('api' in value) || typeof value.api !== 'string' || !Object.hasOwn(welcomeProtocols, value.api)
+    || !('model' in value) || typeof value.model !== 'string' || !value.model.trim()
+    || !('baseURL' in value) || typeof value.baseURL !== 'string' || !/^https?:\/\/\S+$/i.test(value.baseURL)) return false
+  try {
+    const url = new URL(value.baseURL)
+    return !url.username && !url.password && !url.search && !url.hash
+  } catch {
+    return false
+  }
+}
+
 /** Credential writes return a safe outcome without exposing Host diagnostics. */
 export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false; readonly saved?: boolean }
 
@@ -48,12 +78,12 @@ export interface WelcomeOperations {
   copySignInLink(id: SignInAttemptId): Promise<void>
 
   /**
-   * Store the official provider's key before entering the workspace.
+   * Create a new connection using the selected protocol.
    * @param value - validated, trimmed API key.
-   * @param baseURL - optional http(s) endpoint for the official provider; absent keeps the configured one.
+   * @param profile - protocol, endpoint and model selected by the user.
    * @returns whether the write completed, without private error details.
    */
-  saveApiKey(value: string, baseURL?: string): Promise<WelcomeSaveResult>
+  saveApiKey(value: string, profile: WelcomeProfile): Promise<WelcomeSaveResult>
   /** @returns the effective CAD project folder in portable builds, where the user may change it; otherwise undefined. */
   projectsFolder(): Promise<string | undefined>
   /** @returns the outcome after the native folder picker closes; a `changed` folder applies to CAStudio immediately. */

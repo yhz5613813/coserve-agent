@@ -1,0 +1,17 @@
+CoServe CATPart 独立读写组件
+源代码自 2027-01-02 起随公开仓库提供，普通桌面构建默认不包含。
+
+本组件从本机提供的设计记录和 STEP 生成候选 CATPart 文件。插件未启用、不可用、忙碌或读取失败时，组件也可从受支持的 CATPart 单实体中只读提取几何信息。它不启动 CATIA，不连接 CATIA 自动化接口，不提供 CATIA 或其转换器许可。独立安装的 CATIA 插件是另一条路径，需要用户持有适用的本机软件和功能许可。
+
+固定的上游 Python 代码来自 MLYengineering/catre
+https://github.com/MLYengineering/catre/tree/08ee0785dff2818c22aef735969b19c8c355eb3d
+代码子集、原始许可证、版本和来源说明位于工作台的 resources/catpart/08ee0785dff2818c22aef735969b19c8c355eb3d/。
+上游原创代码按 Apache License 2.0 提供。内部打包核验原始来源后，catre/r21_trial.py 只保留尺寸回读和校验函数，移除样件改写代码。保留 LICENSE、REVISION、PROVENANCE.txt 和修改说明，未包含原始 CAD 样件。
+
+上游资料、第三方项目与对照实验
+https://github.com/MLYengineering/catre/blob/08ee0785dff2818c22aef735969b19c8c355eb3d/docs/REFERENCES.md
+其中区分了 catpart-parser 早期提交 231d154 和后续版本的许可，也列明 cadmpeg、CAA 资料及样例观测的用途。本组件不包含这些项目的 CAD 输入文件。工作台随包写入进程不加载可选的 catpart-parser。
+
+本地脚本 b33_datums_layout.py 含从本地 V5 保存文件观察得到的格式常量，依据和使用范围见其文件头。上游许可证并不覆盖所有第三方资料、本地格式观测或几何运行时。对外提供前还需审查实际合同、来源、依赖许可及再分发条件。
+
+CATIA 是 Dassault Systèmes 的商标。本组件未获该公司认证，不保证各版本可打开、修改或重新生成文件。

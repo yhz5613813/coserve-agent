@@ -10,6 +10,8 @@ export interface WatchOptions {
   mode?: 'native' | 'scan';
   debounceMs?: number;
   scanMs?: number;
+  /** A model whose inputs can live outside the watched directory. */
+  dependency?: { path: string; fingerprint: () => Promise<string | undefined> };
 }
 
 /** Whether a workspace-relative POSIX path is outside the watched artifact set. */
@@ -52,10 +54,26 @@ export function watchWorkspace(root: string, skipTop: ReadonlySet<string>, onCha
     else pending.add(relative);
     timer ??= setTimeout(flush, debounceMs);
   };
-  const cleanup = () => { stopped = true; clearTimeout(timer); };
+  const dependency = options.dependency;
+  let poll: NodeJS.Timeout | undefined;
+  const checkDependency = async (previous?: string, initialized = false) => {
+    if (!dependency || stopped) return;
+    let next: string | undefined;
+    try { next = await dependency.fingerprint(); }
+    catch (error) {
+      if (!stopped) console.warn('Cannot check model dependencies', dependency.path, (error as NodeJS.ErrnoException).code);
+      next = previous;
+    }
+    if (stopped) return;
+    if (initialized && previous !== next) touch(dependency.path);
+    poll = setTimeout(() => void checkDependency(next, true), scanMs);
+    poll.unref();
+  };
+  const cleanup = () => { stopped = true; clearTimeout(timer); clearTimeout(poll); };
   if (mode === 'native') {
     const watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => touch(name === null ? undefined : name.toString().split(path.sep).join('/')));
     watcher.on('error', () => watcher.close());
+    void checkDependency();
     return () => { cleanup(); watcher.close(); };
   }
   let previous: Map<string, string> | undefined, scanning = false;
@@ -71,6 +89,7 @@ export function watchWorkspace(root: string, skipTop: ReadonlySet<string>, onCha
     }
     previous = next;
   };
+  void checkDependency();
   void scan();
   const interval = setInterval(scan, scanMs); interval.unref();
   return () => { cleanup(); clearInterval(interval); };

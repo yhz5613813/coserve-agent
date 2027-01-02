@@ -1,7 +1,7 @@
 - dialog "选择模型":
   - heading "选择模型" [level=2]
   - button "关闭"
-  - paragraph: 以下是模型提供商的可用模型，勾选的模型即为模型列表。
+  - paragraph: 勾选可用模型
   - searchbox "搜索模型"
   - button "取消全选"
   - list:

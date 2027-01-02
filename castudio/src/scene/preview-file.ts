@@ -15,3 +15,24 @@ export function choosePreview(files: Artifact[]): Artifact | undefined {
   const stem = first.path.replace(/\.(stl|scadpkg)$/i, '').toLowerCase();
   return models.find(file => /\.(step|stp)$/i.test(file.path) && file.path.replace(/\.(step|stp)$/i, '').toLowerCase() === stem) || first;
 }
+
+/** A file read may resolve a preview only if it began after the last model selection. */
+export class PreviewSelection {
+  private selection: { path?: string } = {};
+
+  /** @param path Model to open on refresh. Omit for a direct selection or part switch. */
+  select(path?: string) { this.selection = { path }; }
+
+  /** @returns A guard for asynchronous work, including returning to the same part and path. */
+  capture() {
+    const selected = this.selection;
+    return () => selected === this.selection;
+  }
+
+  /** @param files Latest files for this selection. @returns The requested model once it exists. */
+  resolve(files: Artifact[]) {
+    const model = files.find(file => file.kind === 'model' && file.path === this.selection.path);
+    if (model) this.selection.path = undefined;
+    return model;
+  }
+}

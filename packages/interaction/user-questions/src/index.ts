@@ -58,6 +58,14 @@ function abortedQuestion(cause?: unknown): UserQuestionError {
   )
 }
 
+function checkAnswerIds(questions: readonly { id: string }[], answer: AskUserQuestionAnswer): void {
+  const answered = new Set(answer.answers.map(item => item.id))
+  if (answered.size !== answer.answers.length || questions.length !== answer.answers.length
+    || !questions.every(item => answered.has(item.id))) {
+    throw new UserQuestionError(`the answer batch must name each of its ${questions.length} questions exactly once`, 'BAD_ANSWER')
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -180,14 +188,7 @@ export class UserQuestionService extends TypertRemoteService {
     // The gateway validated the batch's shape from the type; the model-facing
     // contract also promises one item per question, which only this owner of
     // the asked questions can check before the batch reaches the model.
-    const answered = new Set(answer.answers.map(item => item.id))
-    if (answered.size !== answer.answers.length
-      || question.questions.length !== answer.answers.length
-      || !question.questions.every(item => answered.has(item.id))) {
-      throw new UserQuestionError(
-        `the answer batch for ${callId} must name each of its ${String(question.questions.length)} questions exactly once`,
-        'BAD_ANSWER')
-    }
+    checkAnswerIds(question.questions, answer)
     const message = createUserMessage({
       source: { kind: 'user-question-reply', callId, outcome: 'answered' },
       content: [{
@@ -297,7 +298,11 @@ export class UserQuestionService extends TypertRemoteService {
     }
     const agent = request.agent
     if (agent !== undefined) this.assertLiveRoot(agent)
+    const ids = new Set<string>()
     for (const question of request.questions) {
+      if (!question.id.trim() || ids.has(question.id))
+        throw new UserQuestionError(`question id ${JSON.stringify(question.id)} must be unique within this call`, 'BAD_QUESTION_ID')
+      ids.add(question.id)
       const intent = question.intent
       if (intent === undefined) continue
       const labels = intent.kind === 'approval'
@@ -342,7 +347,7 @@ export class UserQuestionService extends TypertRemoteService {
       'NO_PROVIDER',
     ))
     try {
-      return await (agent === undefined
+      const answer = await (agent === undefined
         ? this.ctx.waterfall('user-questions/request', request, noAnswerer)
         : this.ctx.waterfall(
           scopeTarget(agent, agent),
@@ -350,6 +355,9 @@ export class UserQuestionService extends TypertRemoteService {
           { ...request, agent },
           noAnswerer,
         ))
+      if (request.signal?.aborted) throw abortedQuestion()
+      checkAnswerIds(request.questions, answer)
+      return answer
     } catch (error) {
       const restored = restoreUserQuestionError(error)
       if (restored instanceof UserQuestionError) throw restored

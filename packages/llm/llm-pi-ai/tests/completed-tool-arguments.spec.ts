@@ -62,9 +62,9 @@ function responsesEvents(raw: string, prefix?: string, priorValid = false, prior
   ]
 }
 
-function registerAdapter(ctx: Context, api: Api, baseURL: string): void {
+function registerAdapter(ctx: Context, api: Api, baseURL: string, model = 'm'): void {
   ctx.effect(() => ctx.llm.registerAdapter(['fixture'], new PiAiAdapter({
-    profiles: () => resolveProfiles({ fixture: { api, baseURL, models: [{ id: 'm' }], transport: 'sse' } }),
+    profiles: () => resolveProfiles({ fixture: { api, baseURL, models: [{ id: model }], transport: 'sse' } }),
     resolveApiKey: () => Promise.resolve('fixture-key'),
     auth: memoryAuth(),
   })))
@@ -86,6 +86,39 @@ async function collect(api: Api, events: WireEvent[]) {
 }
 
 describe('completed tool-call arguments through the public runtime', () => {
+  it.each(['Qwen4-35B-A3B-CoServe-SFT', 'Muse-Glimmer-1.5-30B-oQ4e'])(
+    'rejects the whole invalid argument batch before replay on %s', async model => {
+      const server = await mockServer([{ events: completionsEvents('{"value":"incomplete') }])
+      const ctx = new Context()
+      onTestFinished(() => ctx.fiber.dispose())
+      await ctx.plugin(LlmRuntime)
+      registerAdapter(ctx, 'openai-completions', server.url, model)
+      const assembler = new BlockAssembler()
+      for await (const chunk of ctx.llm.stream({ provider: 'fixture', model, messages: [] })) assembler.push(chunk)
+      expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
+      expect(assembler.replayState).toBeUndefined()
+    },
+  )
+
+  it.each([400, 500])('recognizes the OpenAI-compatible HTTP %i parser envelope', async status => {
+    const message = 'Malformed Qwen4 tool call: a parameter has no value'
+    const server = await mockServer([{ status, body: JSON.stringify({ error: { message, type: 'malformed_tool_call' } }) }])
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    registerAdapter(ctx, 'openai-completions', server.url)
+    const assembler = new BlockAssembler()
+    for await (const chunk of ctx.llm.stream({ provider: 'fixture', model: 'm', messages: [] })) assembler.push(chunk)
+    expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
+  })
+
+  it.each(['Malformed Qwen4 tool call: text outside a parameter', 'parse Glimmer call to shell: malformed ATEM parameter'])(
+    'routes an SSE parser failure to the recovery policy for %s', async message => {
+      const { assembler } = await collect('openai-completions', [JSON.stringify({ error: { message } }), '[DONE]'])
+      expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'TOOL_CALL_FORMAT' } })
+    },
+  )
+
   it.each([
     ['anthropic-messages', anthropicEvents],
     ['openai-completions', completionsEvents],

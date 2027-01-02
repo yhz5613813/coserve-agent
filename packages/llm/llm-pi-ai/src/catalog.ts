@@ -609,10 +609,9 @@ export interface PiAiModelProfile {
   /** Maximum combined request and response context in tokens. */
   contextWindow?: number
   /**
-   * Maximum output tokens. Configuring one also makes it this model's
-   * per-request default; a value inherited from the installed catalog, or the
-   * route's fallback, is the model's capability and never becomes a request
-   * default on its own.
+   * Maximum output tokens. The automatic reply allowance is bounded by this
+   * value and half the resolved window. When omitted, the installed catalog
+   * or the route fallback supplies the model's output capability.
    */
   maxTokens?: number
   /**
@@ -836,12 +835,9 @@ export interface RouteCatalog {
   /**
    * Per-request output caps this profile explicitly configured, by model id.
    *
-   * Separate from `Model.maxTokens` because the two answer different
-   * questions: pi-ai requires `maxTokens` as the model's output *capability*,
-   * while the harness seam's `defaultMaxTokens` is a cap the deployment chose
-   * to send on requests that name none. Materializing a catalog capability as
-   * a request default would start capping every request at a number nobody
-   * picked, so only an explicit configuration lands here.
+   * Keep explicit choices distinct from catalog capabilities. The SDK falls
+   * back to `Model.maxTokens`, so the adapter also budgets that fallback when
+   * the profile did not specify an output cap.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
 }
@@ -936,8 +932,7 @@ export function resolveRouteModels(
     if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
       invalid(provider, `model "${entry.id}" maxTokens must be a positive integer`)
     }
-    // Only a value the profile named is a deployment choice; the catalog's is
-    // the model's capability and stays out of request defaults.
+    // Preserve which values were explicitly selected by the deployment.
     if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
     return {
       // The installed entry lays the floor, and the fields below override it.

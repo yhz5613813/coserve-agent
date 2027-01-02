@@ -1,6 +1,7 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { StudioBridge, StudioServiceStatus } from './types.ts'
+import { isPartSlug } from '../part-marker.ts'
 
 /** A CAD project is an ordinary DSH filesystem workspace. */
 export interface CadProject { id: string; name: string; workspacePath: string; workspaceUrl: string }
@@ -33,15 +34,16 @@ export interface CadOpenTarget {
   sourceHash?: string
 }
 /**
- * The latest request to show a file in one Session's CAD frame;
+ * A pending open or an active read-only preview in one Session's CAD frame;
  * `seq` increases with every request so the frame can tell a new one from one it already sent.
  */
 export interface CadOpenRequest extends CadOpenTarget { seq: number; sessionId: SessionId }
 /**
  * `theme` is the host color scheme and `locale` the active DSH locale id the embedded workbench starts with.
+ * `editTargets` tracks composer selections across frame acknowledgements. A draft pins its revision, including null for new parts.
  * `service` is the desktop-managed CAStudio status, null in a browser or before the first report.
  */
-export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; preference: 'system' | 'light' | 'dark'; locale: string; openRequests: Partial<Record<SessionId, CadOpenRequest>>; service: StudioServiceStatus | null; serviceEpoch: number }
+export interface CadState { projects: CadProject[]; pending: boolean; error: CadError | null; notice: CadNotice | null; theme: 'light' | 'dark'; preference: 'system' | 'light' | 'dark'; locale: string; openRequests: Partial<Record<SessionId, CadOpenRequest>>; editTargets?: Partial<Record<SessionId, CadOpenTarget>>; partsEpoch?: number; service: StudioServiceStatus | null; serviceEpoch: number }
 
 /** Part status a parts row reports; each flag is present when the row's field of that name is set. */
 export type CadPartFlag = 'published' | 'structural' | 'thermal'
@@ -60,7 +62,12 @@ export interface CadPart {
 }
 
 const PART_FLAGS: readonly CadPartFlag[] = ['published', 'structural', 'thermal']
-const normalizePath = (value: string) => {
+/**
+ * Normalize project and workspace paths consistently when opening, matching and removing entries.
+ * @param value - an absolute workspace path.
+ * @returns a key ignoring case only on drive-letter and UNC paths.
+ */
+export const normalizePath = (value: string): string => {
   const path = value.replaceAll('\\', '/').replace(/\/+$/, '')
   return /^[a-z]:\//i.test(path) || path.startsWith('//') ? path.toLowerCase() : path
 }
@@ -133,7 +140,7 @@ export class CadController {
   ) {
     const service = bridge.service
     this.unwatchService = service?.onStatus(status => this.serviceStatus(status)) ?? (() => {})
-    void service?.status().then(status => this.serviceStatus(status), (error: unknown) => console.warn('castudio: service status unavailable', error))
+    void service?.status().then(status => { if (!this.snapshot.getSnapshot().service) this.serviceStatus(status) }, (error: unknown) => console.warn('castudio: service status unavailable', error))
   }
 
   private serviceStatus(status: StudioServiceStatus): void {
@@ -303,12 +310,104 @@ export class CadController {
     this.snapshot.update((state) => { state.openRequests[sessionId] = { ...target, sessionId, seq } })
   }
 
+  /**
+   * Consume a successful one-shot open. A preview stays active until its matching close.
+   * @param sessionId - owner of the frame that acknowledged the request.
+   * @param seq - sequence echoed by that frame.
+   */
+  acknowledgeOpen(sessionId: SessionId, seq: number): void {
+    this.snapshot.update(state => {
+      const current = state.openRequests[sessionId]
+      if (current?.seq === seq && !current.readOnly) delete state.openRequests[sessionId]
+    })
+  }
+
+  /** Follow the composer independently of temporary file and read-only previews. */
+  syncTarget(sessionId: SessionId, target: CadOpenTarget | undefined, cause: 'restore' | 'select' = 'restore'): void {
+    const previous = this.snapshot.getSnapshot().editTargets?.[sessionId]
+    if (!target) {
+      if (!previous) return
+      this.snapshot.update(state => {
+        if (state.editTargets) delete state.editTargets[sessionId]
+        const current = state.openRequests[sessionId]
+        if (current && !current.readOnly && !current.path) delete state.openRequests[sessionId]
+      })
+      return
+    }
+    const samePart = previous?.projectId === target.projectId && previous.part === target.part
+    if (samePart) {
+      if (target.partId === undefined && previous.partId) target = { ...target, partId: previous.partId }
+      if (cause === 'restore' && previous.partId === target.partId && previous.revision === target.revision) return
+    }
+    const selected = target
+    this.snapshot.update(state => {
+      state.editTargets ??= {}
+      state.editTargets[sessionId] = selected
+      const current = state.openRequests[sessionId]
+      // Committing a draft or finishing a turn can update the target while a
+      // historical result is open or the same part is already active. Only an explicit choice reopens it.
+      if (cause === 'restore' && ((samePart && previous.partId === selected.partId)
+        || (current?.projectId === selected.projectId && (current.readOnly || (!previous && current.path))))) return
+      state.openRequests[sessionId] = { ...selected, sessionId, seq: ++this.openSequence }
+    })
+  }
+
+  /** Retire only requests for this identity. A replacement can reuse its slug. */
+  partDeleted(projectId: string, partId: string, part: string): void {
+    const matches = (target?: CadOpenTarget) => target?.projectId === projectId && target.partId === partId && target.part === part
+    this.snapshot.update(state => {
+      state.partsEpoch = (state.partsEpoch ?? 0) + 1
+      const targets = state.editTargets
+      if (targets) for (const id of Object.keys(targets) as SessionId[]) {
+        if (matches(targets[id])) delete targets[id]
+      }
+      for (const id of Object.keys(state.openRequests) as SessionId[]) {
+        const request = state.openRequests[id]
+        if (!matches(request)) continue
+        const target = targets?.[id]
+        if (request?.readOnly && target?.projectId === projectId) state.openRequests[id] = { ...target, sessionId: id, seq: ++this.openSequence }
+        else delete state.openRequests[id]
+      }
+    })
+  }
+
   /** Forget a dismissed reference without clearing a newer request or another session's preview. */
   dismissReference(sessionId: SessionId, seq: number): void {
     this.snapshot.update((state) => {
       const { [sessionId]: current, ...remaining } = state.openRequests
-      if (current?.readOnly && current.seq === seq) state.openRequests = remaining
+      if (!current?.readOnly || current.seq !== seq) return
+      const target = state.editTargets?.[sessionId]
+      if (target?.projectId === current.projectId) state.openRequests[sessionId] = { ...target, sessionId, seq: ++this.openSequence }
+      else state.openRequests = remaining
     })
+  }
+
+  /** Read the binding even when the bound part has since been deleted. */
+  async selection(projectId: string, sessionId: SessionId, stale: string) {
+    const binding = await this.bridge.request('/api/projects/' + encodeURIComponent(projectId) + '/target?selection=1&client=' + encodeURIComponent(sessionId))
+    if (binding === null) return { expectedVersion: null, partId: undefined }
+    if (!binding || typeof binding !== 'object' || !('partId' in binding) || typeof binding.partId !== 'string' || !binding.partId
+      || !('relationVersion' in binding) || typeof binding.relationVersion !== 'number'
+      || !Number.isSafeInteger(binding.relationVersion) || binding.relationVersion < 0) throw new Error(stale)
+    return { expectedVersion: binding.relationVersion, partId: binding.partId }
+  }
+
+  /** Recheck the workbench notification against the project before offering the new part to the draft. */
+  async createdPart(projectId: string, sessionId: SessionId, partId: string, slug: string, stale: string) {
+    const [parts, binding] = await Promise.all([this.parts(projectId), this.selection(projectId, sessionId, stale)])
+    const part = parts.find(item => item.partId === partId && item.slug === slug)
+    if (!part || part.slug === 'default') throw new Error(stale)
+    return { part, expectedVersion: binding.expectedVersion }
+  }
+
+  /** Create without binding. Only sending the edit chip may change the session binding. */
+  async createPart(projectId: string, name: string, duplicate: string, stale: string) {
+    const parts = await this.parts(projectId)
+    if (parts.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error(duplicate)
+    const response = await this.bridge.request('/api/projects/' + encodeURIComponent(projectId) + '/parts', 'POST', { name, fresh: true })
+    const [part] = parseParts([response])
+    if (!part?.partId || part.name !== name || !isPartSlug(part.slug) || part.slug === 'default' || parts.some(item => item.partId === part.partId)) throw new Error(stale)
+    return { ...part, partId: part.partId }
   }
 
   /**

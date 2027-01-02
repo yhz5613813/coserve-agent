@@ -1,5 +1,5 @@
 ﻿; CoServe AI offline installer (Inno Setup 7). One setup exe carries the desktop app and every runtime; installing needs no network.
-; Build with build-installer.ps1, which computes component stamps after staging the payload.
+; Public offline installer. Keep the legacy installation IDs for upgrades.
 ; The wizard is a single page in the CoServe AI installer layout: brand, install button, optional install location, progress, launch.
 #ifndef AppVersion
   #error Pass /DAppVersion=<version>
@@ -7,11 +7,20 @@
 #ifndef Payload
   #error Pass /DPayload=<payload directory>
 #endif
+#ifndef OldExeHash
+  #define OldExeHash "7769868fbd30b2c226c7cd46cd599e256af3f2ce19fde50cd3d71411c35b3389"
+#endif
+#ifndef PreviousExeHash
+  #define PreviousExeHash "d17d3795ead442fad6e2fc34a5c419b989817fe92a7edfa27401f8bede33375b"
+#endif
+#ifndef NewExeHash
+  #define NewExeHash "c5623757f2a4f84d630c1f70c3fadf090778609068e58f208d1c6c5e8b5c9bee"
+#endif
 #define AppName "CoServe AI"
 #define AppExe "CoServe AI.exe"
 
 [Setup]
-AppId={{6F1C2A9E-3B7D-4E2A-9C41-8D5B0E7A1F32}
+AppId={code:Identity}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -21,28 +30,35 @@ AppPublisher=Coserve
 ; sessions, keys and settings; DefaultDir reads it from the uninstall entry of either install mode and falls back to {sd}\CoServeAI.
 DefaultDirName={code:DefaultDir}
 UsePreviousAppDir=no
+UsePreviousLanguage=no
+UsePreviousGroup=no
+UsePreviousSetupType=no
+UsePreviousTasks=no
+UsePreviousUserInfo=no
+UsePreviousPrivileges=no
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-; Installs for the signed-in user without an administrator account. /ALLUSERS (run elevated) installs for every user, sets the long-path
-; switch and installs the VC++ runtime; the per-user install uses the copies of the runtime that the components carry.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+Uninstallable=not PortableInstall
+CreateUninstallRegKey=not PortableInstall
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 Compression=lzma2/max
 SolidCompression=yes
-LZMANumBlockThreads=8
+LZMANumBlockThreads=3
 OutputBaseFilename=CoServe-AI-{#AppVersion}-win-x64-offline-unsigned
 SetupIconFile=coserve-ai.ico
-ChangesAssociations=yes
+ChangesAssociations=no
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\app\{#AppExe}
 WizardStyle=modern light windows11 hidebevels
 WizardBackColor=#ffffff
-CloseApplications=yes
+CloseApplications=no
+AllowCancelDuringInstall=no
 RestartApplications=no
 
 [Languages]
@@ -73,12 +89,6 @@ Type: filesandordirs; Name: "{app}\runtime\python"; Check: ReplaceRuntime('pytho
 Type: filesandordirs; Name: "{app}\runtime\calculix"; Check: ReplaceRuntime('calculix')
 Type: filesandordirs; Name: "{app}\runtime\mingit"; Check: ReplaceRuntime('mingit')
 Type: filesandordirs; Name: "{app}\runtime\thermal"; Check: ReplaceRuntime('thermal')
-; Shortcuts created by installers released as "Coserve CAD".
-Type: files; Name: "{autoprograms}\Coserve CAD.lnk"
-Type: files; Name: "{autodesktop}\Coserve CAD.lnk"
-Type: files; Name: "{app}\app\Coserve CAD.exe"
-Type: files; Name: "{autoprograms}\{#AppName}.lnk"
-Type: files; Name: "{autodesktop}\{#AppName}.lnk"
 
 [Files]
 Source: "icon-windows.png"; Flags: dontcopy
@@ -89,14 +99,11 @@ Source: "{#Payload}\runtime\python\*"; DestDir: "{app}\runtime\python"; Componen
 Source: "{#Payload}\runtime\calculix\*"; DestDir: "{app}\runtime\calculix"; Components: main; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('calculix')
 Source: "{#Payload}\runtime\mingit\*"; DestDir: "{app}\runtime\mingit"; Components: main; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('mingit')
 Source: "{#Payload}\runtime\thermal\*"; DestDir: "{app}\runtime\thermal"; Components: thermal; Flags: solidbreak ignoreversion recursesubdirs createallsubdirs; Check: ReplaceRuntime('thermal')
-Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: solidbreak deleteafterinstall; Check: IsAdminInstallMode and VCRuntimeMissing
-
-[Registry]
-Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\FileSystem"; ValueType: dword; ValueName: "LongPathsEnabled"; ValueData: 1; Check: IsAdminInstallMode
+Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: solidbreak deleteafterinstall; Check: not PortableInstall and IsAdminInstallMode and VCRuntimeMissing
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Check: NoSharedShortcut('{commonprograms}')
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon; Check: NoSharedShortcut('{commondesktop}')
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Check: FreshShortcut
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\app\{#AppExe}"; WorkingDir: "{app}\app"; Tasks: desktopicon; Check: FreshShortcut
 
 [UninstallDelete]
 ; Python caches, runtime state and the project-folder choice written after installation.
@@ -112,7 +119,9 @@ const
   TextColor = $15110F;
   MutedColor = $6B665F;
   ErrorColor = $2626DC;
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2A9E-3B7D-4E2A-9C41-8D5B0E7A1F32}_is1';
+  UninstallBase = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
+  StandardId = '{6F1C2A9E-3B7D-4E2A-9C41-8D5B0E7A1F32}';
+  InternalId = '{908F892C-93B5-4817-9B3E-2BF72EB0B413}';
 
 type
   TRuntimeComponent = record
@@ -133,23 +142,74 @@ var
   LaunchCheck: TNewCheckBox;
   HomePage: TWizardPage;
   NextLeft, CancelLeft: Integer;
-  PreviousVersion: String;
+  PreviousVersion, TargetId: String;
   Runtimes: array[0..3] of TRuntimeComponent;
 
-function HasApp(Dir: String): Boolean;
+function CompleteApp(Dir: String): Boolean;
 begin
-  Result := FileExists(AddBackslash(Dir) + 'app\{#AppExe}') or FileExists(AddBackslash(Dir) + 'app\Coserve CAD.exe');
+  Dir := AddBackslash(Dir);
+  Result := FileExists(Dir + 'app\{#AppExe}') and FileExists(Dir + 'app\resources\app.asar')
+    and FileExists(Dir + 'app\resources\castudio\server\index.ts')
+    and FileExists(Dir + 'runtime\python\python.exe');
 end;
 
-// The version this AppId registered under `Root` for the folder `Dir`, or '' when that entry records another folder or none.
-function RegisteredVersion(Root: Integer; Dir: String): String;
+function RegisteredPath(Root: Integer; Id: String): String;
 var
-  Path: String;
+  P: String;
 begin
   Result := '';
-  if not RegQueryStringValue(Root, UninstallKey, 'Inno Setup: App Path', Path) then Exit;
-  if CompareText(RemoveBackslashUnlessRoot(Path), RemoveBackslashUnlessRoot(Dir)) <> 0 then Exit;
-  if not RegQueryStringValue(Root, UninstallKey, 'DisplayVersion', Result) then Result := '';
+  if RegQueryStringValue(Root, UninstallBase + Id + '_is1', 'Inno Setup: App Path', P) then
+    Result := RemoveBackslashUnlessRoot(P);
+end;
+
+function Matches(Root: Integer; Id, Dir: String): Boolean;
+begin
+  Result := (Dir <> '') and (CompareText(RegisteredPath(Root, Id), RemoveBackslashUnlessRoot(Dir)) = 0);
+end;
+
+function HasApp(Dir: String): Boolean;
+var
+  Marker: AnsiString;
+  Digest, Base: String;
+begin
+  Result := CompleteApp(Dir);
+  if Result or (Dir = '') then Exit;
+  Base := AddBackslash(Dir) + 'app\';
+  if not FileExists(Base + '{#AppExe}') or not LoadStringFromFile(Base + 'coserve-portable', Marker)
+    or (Trim(String(Marker)) <> 'CoServe AI portable data directory') then Exit;
+  Result := Matches(HKCU, StandardId, Dir) or Matches(HKLM, StandardId, Dir)
+    or Matches(HKCU, InternalId, Dir) or Matches(HKLM, InternalId, Dir);
+  if Result then Exit;
+  // Without registration or intact resources, accept only the shipped CoServe executables.
+  try
+    Digest := GetSHA256OfFile(Base + '{#AppExe}');
+    Result := (CompareText(Digest, '{#OldExeHash}') = 0) or (CompareText(Digest, 'b4ac5123bc0705d802afc7395867cd8fd2ac88efd319ec9fea4d37880170767c') = 0) or (CompareText(Digest, '{#PreviousExeHash}') = 0) or (CompareText(Digest, '55444a04aabccc6ed8ee0ba7075cfbb11315b8eeb69f5130cde3831875165869') = 0) or (CompareText(Digest, '8382eaf351faecac34af93458dc3b7f08f6fdd8c9281168c08a2ff3fa5c2252d') = 0) or (CompareText(Digest, '{#NewExeHash}') = 0);
+  except
+    Result := False;
+  end;
+end;
+
+function IdFor(Dir: String): String;
+begin
+  Result := StandardId;
+  if Matches(HKCU, StandardId, Dir) or Matches(HKLM, StandardId, Dir) then Exit;
+  if Matches(HKCU, InternalId, Dir) or Matches(HKLM, InternalId, Dir) then Result := InternalId;
+end;
+
+function Identity(Param: String): String;
+begin
+  Result := TargetId;
+  if (Result = '') and Assigned(WizardForm) then Result := IdFor(WizardDirValue);
+end;
+
+function RegisteredVersion(Root: Integer; Dir: String): String;
+var
+  Id: String;
+begin
+  Result := '';
+  Id := IdFor(Dir);
+  if Matches(Root, Id, Dir) then
+    RegQueryStringValue(Root, UninstallBase + Id + '_is1', 'DisplayVersion', Result);
 end;
 
 // The version installed in `Dir`: '' when the folder holds no app; else the version registered for it (a per-user install registers under HKCU,
@@ -172,11 +232,18 @@ begin
 end;
 
 // The install folder an uninstall entry of either install mode records, when the app is still there; '' otherwise.
+function KnownDir(Root: Integer; Id: String): String;
+begin
+  Result := RegisteredPath(Root, Id);
+  if (Result <> '') and not HasApp(Result) then Result := '';
+end;
+
 function ExistingDir: String;
 begin
-  if RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', Result) and HasApp(Result) then Exit;
-  if RegQueryStringValue(HKLM, UninstallKey, 'Inno Setup: App Path', Result) and HasApp(Result) then Exit;
-  Result := '';
+  Result := KnownDir(HKCU, StandardId);
+  if Result = '' then Result := KnownDir(HKLM, StandardId);
+  if Result = '' then Result := KnownDir(HKCU, InternalId);
+  if Result = '' then Result := KnownDir(HKLM, InternalId);
 end;
 
 // DefaultDirName: the existing install, wherever it is, else the short ASCII folder on the system drive.
@@ -221,6 +288,7 @@ begin
   Runtimes[I].Name := Name;
   Runtimes[I].NewStamp := '';
   Runtimes[I].Keep := Selected and Upgrading and LoadStringFromFile(RuntimeStampPath(Name), Stamp) and (Stamp = Expected);
+  if Name = 'python' then Runtimes[I].Keep := Runtimes[I].Keep and FileExists(ExpandConstant('{app}\runtime\python\python.exe'));
   if not Selected then Log('Runtime remove: ' + Name)
   else if Runtimes[I].Keep then
     Log('Runtime skip: ' + Name)
@@ -261,9 +329,7 @@ begin
   Result := Result + '%';
 end;
 
-// Counts the processes started from the install folder (the app, its Claude Code engine and the CAD runtimes) and ends them when `Kill` is set.
-// A machine where WMI cannot be queried reports none; Setup's own application check then handles the files in use.
-function AppProcesses(Dir: String; Kill: Boolean): Integer;
+function AppProcesses(Dir: String): Integer;
 var
   Locator, Service, Items, Item: Variant;
   Prefix, Path: String;
@@ -281,30 +347,15 @@ begin
       Path := Item.ExecutablePath;
       if Pos(Prefix, Lowercase(Path)) = 1 then begin
         Result := Result + 1;
-        if Kill then Item.Terminate();
       end;
     end;
   except
+    Result := -1;
     Log('Cannot list running processes: ' + GetExceptionMessage);
   end;
   Log('Processes under ' + Dir + ': ' + IntToStr(Result));
 end;
 
-// Ends the app and everything it started. Closing the app's window only hides it in the tray, so a close request would leave it running.
-// A pass that finds nothing to end means the folder is free; a process that cannot be ended turns up in every pass until the limit.
-function CloseApp(Dir: String): Boolean;
-var
-  Pass: Integer;
-begin
-  Result := False;
-  for Pass := 1 to 20 do begin
-    if AppProcesses(Dir, True) = 0 then begin
-      Result := True;
-      Exit;
-    end;
-    Sleep(500);
-  end;
-end;
 
 function SwitchGiven(Name: String): Boolean;
 var
@@ -313,6 +364,231 @@ begin
   Result := False;
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), Name) = 0 then Result := True;
+end;
+
+function PortableInstall: Boolean;
+begin
+  Result := SwitchGiven('/PORTABLE');
+end;
+
+function FreshShortcut: Boolean;
+begin
+  Result := not PortableInstall and (PreviousVersion = '');
+end;
+
+// A dynamic AppId cannot use Inno's UsePreviousPrivileges. Select the same
+// directory as the wizard, then let Inno handle UAC in the restarted setup.
+function OpenSetup(Window: Integer; Verb, FileName, Parameters, Directory: String; Show: Integer): Integer;
+  external 'ShellExecuteW@shell32.dll stdcall';
+
+function InitializeSetup: Boolean;
+var
+  Dir, Args: String;
+  Code: Integer;
+begin
+  Result := True;
+  if IsAdminInstallMode or PortableInstall or WizardSilent or
+     SwitchGiven('/CURRENTUSER') or SwitchGiven('/ALLUSERS') then Exit;
+  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}'));
+  if Dir = '' then Dir := DefaultDir('');
+  if (DirError(Dir) <> '') or (Pos('"', Dir) <> 0) or
+     (CompareText(ExpandFileName(Dir), Dir) <> 0) then Exit;
+  if not Matches(HKLM, IdFor(Dir), Dir) or not HasApp(Dir) then Exit;
+
+  // Request Inno's own /ALLUSERS flow, including its UAC consent and original
+  // user tracking. Pass only the validated machine path, never arbitrary flags.
+  Result := False;
+  Args := '/ALLUSERS /DIR="' + Dir + '"';
+  if SwitchGiven('/NOCLOSEAPPLICATIONS') then Args := Args + ' /NOCLOSEAPPLICATIONS';
+  Log('Restarting for registered machine installation: ' + Dir);
+  Code := OpenSetup(0, 'open', ExpandConstant('{srcexe}'), Args, ExpandConstant('{src}'), SW_SHOWNORMAL);
+  if Code <= 32 then
+    MsgBox('无法启动升级程序，请重新打开安装包。' + #13#10 + SysErrorMessage(Code), mbError, MB_OK);
+end;
+
+function ReadAttributes(Path: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsLink(Path: String): Boolean;
+var
+  Attr: Integer;
+begin
+  Attr := ReadAttributes(Path);
+  Result := (Attr <> -1) and ((Attr and $400) <> 0);
+end;
+
+function ExclusiveOpen(Path: String; Access, Share, Security, Disposition, Flags, Template: Integer): Integer;
+  external 'CreateFileW@kernel32.dll stdcall';
+function ReleaseHandle(Handle: Integer): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function Available(Path: String): Boolean;
+var
+  Handle: Integer;
+begin
+  // Mapped images can allow GENERIC_READ alone. Request write access too,
+  // with no sharing and OPEN_EXISTING. Never create, truncate or write.
+  Handle := ExclusiveOpen(Path, $C0000000, 0, 0, 3, 0, 0);
+  if Handle = -1 then Result := DLLGetLastError = 2
+  else Result := ReleaseHandle(Handle);
+end;
+
+function LocationError(Dir: String): String;
+var
+  Id, P, Base: String;
+  R: TFindRec;
+
+begin
+  Result := DirError(Dir);
+  if Result <> '' then Exit;
+  if CompareText(RemoveBackslashUnlessRoot(ExpandFileName(Dir)), Dir) <> 0 then begin
+    Result := '请使用完整的本地安装路径。';
+    Exit;
+  end;
+  Base := AddBackslash(Dir);
+  P := Dir;
+  while Length(P) > 3 do begin
+    if IsLink(P) then begin Result := '请勿使用链接或联接目录。'; Exit; end;
+    P := ExtractFileDir(P);
+  end;
+  if IsLink(Base+'app') or IsLink(Base+'app\resources') or IsLink(Base+'app\locales') or
+    IsLink(Base+'runtime') or IsLink(Base+'runtime\python') or IsLink(Base+'runtime\mingit') or
+    IsLink(Base+'runtime\calculix') or IsLink(Base+'runtime\thermal') then begin
+    Result := '程序或运行时目录指向其他位置，无法安全升级。'; Exit;
+  end;
+  if DirExists(Dir) and not HasApp(Dir) and FindFirst(Base+'*', R) then begin
+    try
+      repeat
+        if (R.Name <> '.') and (R.Name <> '..') then begin
+          Result := '请选择空目录或完整的 CoServe AI 安装目录。'; Exit;
+        end;
+      until not FindNext(R);
+    finally
+      FindClose(R);
+    end;
+  end;
+  Id := IdFor(Dir);
+  Log('Target identity: ' + Id);
+  if not PortableInstall then begin
+    if Matches(HKLM, Id, Dir) and not IsAdminInstallMode then begin
+      Result := '此目录已为所有用户安装。请双击安装包并允许管理员授权，或在部署时使用 /ALLUSERS。'; Exit;
+    end;
+    if Matches(HKCU, Id, Dir) and IsAdminInstallMode and not Matches(HKLM, Id, Dir) then begin
+      Result := '请使用当前用户模式升级此目录。'; Exit;
+    end;
+    P := KnownDir(HKCU, Id);
+    if IsAdminInstallMode then P := KnownDir(HKLM, Id);
+    if (P <> '') and (CompareText(P, Dir) <> 0) then begin
+      Result := '请使用已注册的安装目录：' + P; Exit;
+    end;
+  end;
+end;
+
+function SessionIdFor(PID: Integer; var Session: Integer): Boolean;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+function SetupPID: Integer;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+// Only the desktop executable and its own bundled descendants in this session.
+// A separate process in the same directory can block the upgrade but cannot be ended.
+function DesktopProcesses(Dir: String; Stop: Boolean): Integer;
+var
+  Service, Items, Item, Live: Variant;
+  Base, Path, Pids: String;
+  I, Session, Count, Prev: Integer;
+begin
+  Result := -1;
+  if not SessionIdFor(SetupPID, Session) then Exit;
+  Base := Lowercase(AddBackslash(Dir));
+  try
+    Service := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Service.ConnectServer('.', 'root\CIMV2');
+    Items := Service.ExecQuery('SELECT ProcessId,ParentProcessId,ExecutablePath,CreationDate FROM Win32_Process WHERE SessionId = ' +
+      IntToStr(Session) + ' AND ExecutablePath LIKE ''' + PathsUnder(Dir) + '''');
+    Pids := ',';
+    Count := 0;
+    repeat
+      Prev := Count;
+      for I := 0 to Items.Count - 1 do begin
+        Item := Items.ItemIndex(I);
+        Path := Lowercase(Item.ExecutablePath);
+        if (Pos(',' + IntToStr(Item.ProcessId) + ',', Pids) = 0) and
+          ((Path = Base + Lowercase('app\{#AppExe}')) or
+          (((Pos(Base+'app\resources\', Path) = 1) or (Pos(Base+'runtime\', Path) = 1)) and
+           (Pos(',' + IntToStr(Item.ParentProcessId) + ',', Pids) > 0))) then begin
+          Pids := Pids + IntToStr(Item.ProcessId) + ',';
+          Count := Count + 1;
+        end;
+      end;
+    until Count = Prev;
+    if Stop then begin
+      for I := 0 to Items.Count - 1 do begin
+        Item := Items.ItemIndex(I);
+        if Pos(',' + IntToStr(Item.ProcessId) + ',', Pids) > 0 then begin
+          try
+            Live := Service.Get('Win32_Process.Handle="' + IntToStr(Item.ProcessId) + '"');
+            if (Live.CreationDate = Item.CreationDate) and (Live.ExecutablePath = Item.ExecutablePath) then
+              Live.Terminate();
+          except
+            Log('Recheck after process exit: ' + GetExceptionMessage);
+          end;
+        end;
+      end;
+    end;
+    Result := Count;
+  except
+    Log('Desktop process check failed: ' + GetExceptionMessage);
+  end;
+end;
+
+function TargetError(Dir: String): String;
+var
+  Busy: Integer;
+  Base: String;
+begin
+  Result := LocationError(Dir);
+  if (Result <> '') or not HasApp(Dir) then Exit;
+  Base := AddBackslash(Dir);
+  Busy := AppProcesses(Dir);
+  if Busy < 0 then Result := '无法确认应用是否已退出，请检查系统进程查询服务。'
+  else if Busy > 0 then Result := '安装目录中仍有程序运行。请退出相关程序后重试。'
+  else if not Available(Base+'app\{#AppExe}') then
+    Result := '无法替换 CoServe AI.exe，请检查文件占用和写入权限后重试。'
+  else if DirExists(Base+'runtime\python') and not Available(Base+'runtime\python\python.exe') then
+    Result := '无法替换 python.exe，请检查文件占用和写入权限后重试。';
+end;
+
+function ConfirmClose: Boolean;
+begin
+  Result := TaskDialogMsgBox('{#AppName} 正在运行',
+    '安装前需要关闭应用。进行中的对话和计算会中断，未保存的修改会丢失。' + #13#10#13#10 +
+    '请确认工作已保存。已保存的会话、API 密钥和设置会保留。',
+    mbConfirmation, MB_YESNO, ['已保存，自动关闭并安装', '返回，我先去保存'], 0) = IDYES;
+end;
+
+function InteractiveCheck(Dir: String): String;
+var
+  Pass: Integer;
+begin
+  Result := LocationError(Dir);
+  if Result <> '' then Exit;
+  if not WizardSilent and not SwitchGiven('/NOCLOSEAPPLICATIONS') and HasApp(Dir) and
+     (DesktopProcesses(Dir, False) > 0) then begin
+    if not ConfirmClose then begin
+      Result := '请保存工作后再点“立即安装”。';
+      Exit;
+    end;
+    if LocationError(Dir) <> '' then begin
+      Result := '安装目录发生变化，请重新检查。';
+      Exit;
+    end;
+    DesktopProcesses(Dir, True);
+    for Pass := 1 to 20 do begin
+      Sleep(350);
+      Result := TargetError(Dir);
+      if Result = '' then Exit;
+    end;
+  end else Result := TargetError(Dir);
 end;
 
 procedure Place(Control: TControl; X, Y, W, H: Integer);
@@ -398,24 +674,15 @@ var
   Error: String;
 begin
   WizardForm.DirEdit.Text := RemoveBackslashUnlessRoot(Trim(DirInput.Text));
-  Error := DirError(WizardForm.DirEdit.Text);
+  InstallButton.Enabled := False;
+  try
+    Error := InteractiveCheck(WizardForm.DirEdit.Text);
+  finally
+    InstallButton.Enabled := True;
+  end;
   if Error <> '' then begin
     SetStatus(Error, ErrorColor);
     Exit;
-  end;
-  // A running app is ended only after the user confirms the project is saved: its tasks stop and unsaved changes are lost.
-  if AppProcesses(WizardForm.DirEdit.Text, False) > 0 then begin
-    if TaskDialogMsgBox('{#AppName} 正在运行',
-      '安装前需要关闭它。进行中的对话和计算会中断，未保存的项目修改会丢失。' + #13#10#13#10 + '请先确认项目已保存。对话会话、API 密钥和设置会保留。',
-      mbConfirmation, MB_YESNO, ['已保存，自动关闭并安装', '返回，我先去保存'], 0) <> IDYES then begin
-      SetStatus('请先保存项目并退出 {#AppName}，然后再点击“立即安装”。', MutedColor);
-      Exit;
-    end;
-    SetStatus('正在关闭 {#AppName}…', MutedColor);
-    if not CloseApp(WizardForm.DirEdit.Text) then begin
-      SetStatus('无法关闭 {#AppName}。请在系统托盘中退出它，然后再点击“立即安装”。', ErrorColor);
-      Exit;
-    end;
   end;
   WizardForm.NextButton.OnClick(WizardForm.NextButton);
 end;
@@ -424,7 +691,7 @@ procedure FinishClick(Sender: TObject);
 var
   Code: Integer;
 begin
-  if LaunchCheck.Visible and LaunchCheck.Checked then
+  if not WizardSilent and not PortableInstall and LaunchCheck.Visible and LaunchCheck.Checked then
     ExecAsOriginalUser(ExpandConstant('{app}\app\{#AppExe}'), '', ExpandConstant('{app}\app'), SW_SHOWNORMAL, ewNoWait, Code);
   WizardForm.NextButton.OnClick(WizardForm.NextButton);
 end;
@@ -466,9 +733,10 @@ begin
 
   PreviousVersion := InstalledVersion(WizardForm.DirEdit.Text);
   if PreviousVersion <> '' then begin
-    // Upgrading in place keeps app\data; a different folder would start without the user's sessions and keys, so it is not offered.
     if PreviousVersion = '{#AppVersion}' then WizardForm.Caption := '重新安装 {#AppName}' else WizardForm.Caption := '升级 {#AppName}';
-    ChangeLink := MakeText(UpgradeText(WizardForm.DirEdit.Text) + #13#10 + '对话会话、API 密钥、设置和项目文件夹会保留', 360, 9, MutedColor);
+    ChangeLink := MakeText(UpgradeText(WizardForm.DirEdit.Text) + '　更改' + #13#10 + '对话会话、API 密钥、设置和项目文件夹会保留', 360, 9, MutedColor);
+    ChangeLink.Cursor := crHand;
+    ChangeLink.OnClick := @ShowDirInput;
     Place(ChangeLink, 48, 364, PageWidth - 96, 48);
   end else begin
     ChangeLink := MakeText('安装到 ' + WizardForm.DirEdit.Text + '　更改', 372, 9, MutedColor);
@@ -504,7 +772,7 @@ begin
   LaunchCheck := TNewCheckBox.Create(WizardForm);
   LaunchCheck.Parent := Surface;
   LaunchCheck.Caption := '立即启动 {#AppName}';
-  LaunchCheck.Checked := True;
+  LaunchCheck.Checked := False;
   LaunchCheck.Font.Name := 'Microsoft YaHei UI';
   LaunchCheck.Font.Size := 9;
   LaunchCheck.Visible := False;
@@ -587,15 +855,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code, I: Integer;
 begin
-  // A successful all-users install leaves the signed-in user one shortcut of each kind and one registration for the same directory.
-  if (CurStep = ssDone) and IsAdminInstallMode then begin
-    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
-    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
-    DeleteFile(ExpandConstant('{userprograms}\Coserve CAD.lnk'));
-    DeleteFile(ExpandConstant('{userdesktop}\Coserve CAD.lnk'));
-    if (RegisteredVersion(HKCU, WizardDirValue) <> '') and not RegDeleteKeyIncludingSubkeys(HKCU, UninstallKey) then
-      Log('Could not remove the duplicate per-user registration.');
-  end;
   if CurStep <> ssPostInstall then Exit;
   // Publish stamps only after all component files have been installed.
   for I := 0 to 3 do
@@ -617,14 +876,10 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Upgrading: Boolean;
 begin
-  Result := DirError(RemoveBackslashUnlessRoot(WizardDirValue));
+  Result := TargetError(RemoveBackslashUnlessRoot(WizardDirValue));
   if Result <> '' then Exit;
-  // A silent install cannot ask, so it ends a running app as Setup's own application closing would, unless /NOCLOSEAPPLICATIONS is given.
-  if WizardSilent and not SwitchGiven('/NOCLOSEAPPLICATIONS') and not CloseApp(WizardDirValue) then begin
-    Result := '{#AppName} 正在运行且无法关闭。请先退出它，然后重新安装。';
-    Exit;
-  end;
-  Upgrading := InstalledVersion(WizardDirValue) <> '';
+  TargetId := IdFor(WizardDirValue);
+  Upgrading := HasApp(WizardDirValue);
   PlanRuntime(0, 'python', '{#pythonStamp}', True, Upgrading);
   PlanRuntime(1, 'calculix', '{#calculixStamp}', True, Upgrading);
   PlanRuntime(2, 'mingit', '{#mingitStamp}', True, Upgrading);

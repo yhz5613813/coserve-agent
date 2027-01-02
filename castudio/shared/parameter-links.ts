@@ -1,6 +1,11 @@
-import { sourceParameters } from './source-parameters.js';
+import { assignmentName, sourceParameters } from './source-parameters.js';
 
 type Node = { source: string; kind: string; line: number; name: string; parameters: string[]; inputs: string[] };
+export const parameterLinksAdvisory =
+  'Values are source declarations, not saved overrides or evaluated values. Features list direct lexical references and cell inputs only. ' +
+  'Derived parameters and repeated instances may share a driver. Check source, saved overrides and published graph use before editing. ' +
+  'Neither features nor affectedLines proves isolation or authorizes parameterEdit.';
+
 export type ParameterLink = {
   source: string; name: string; label: string; value: number; unit?: string;
   features: { name: string; line: number }[];
@@ -25,7 +30,7 @@ export function parameterLinks(nodes: Node[]): ParameterLink[] {
     const declarations = bySource.get(source) ?? new Map<string, ParameterLink | null>();
     bySource.set(source, declarations);
     for (const line of node.parameters) {
-      const name = /^([A-Za-z_]\w*)\s*=/.exec(line)?.[1];
+      const name = assignmentName(line);
       if (!name) continue;
       const [p] = sourceParameters('# ---- params\n' + line);
       const caption = p && quantity(p.label, p.unit);
@@ -37,7 +42,7 @@ export function parameterLinks(nodes: Node[]): ParameterLink[] {
   for (const node of nodes) {
     if (node.kind !== 'feature') continue;
     const params = bySource.get(node.source);
-    for (const input of new Set(node.inputs)) {
+    for (const input of new Set(node.inputs.map(name => name.normalize('NFKC')))) {
       params?.get(input)?.features.push({ name: node.name, line: node.line });
     }
   }

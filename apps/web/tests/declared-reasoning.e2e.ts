@@ -33,10 +33,7 @@ describe.skipIf(MODE === 'record').each([
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
-    // The whole reasoning offer is the profile: key = selectable level, value
-    // = the wire spelling dispatch would send (`max: ultra` renames; the
-    // valueless `off` means "supported, send nothing"). The route sets no
-    // deployment default, so the pane leads with the provider-default entry.
+    // High is the adapter default when Medium is absent. Max uses a provider-specific wire value.
     await scaffold.ctx.settings.update('llm-pi-ai', {
       providers: {
         'acme-gateway': {
@@ -49,7 +46,7 @@ describe.skipIf(MODE === 'record').each([
             { id: 'acme-lite', name: 'Acme Lite' },
           ].map(model => ({
             ...model,
-            reasoningEfforts: { off: null, high: 'high', max: 'ultra' },
+            reasoningEfforts: { low: 'low', high: 'high', max: 'ultra' },
           })),
         },
       },
@@ -77,12 +74,9 @@ describe.skipIf(MODE === 'record').each([
     await trigger.click()
     await page.getByRole('menuitem', { name: /推理等级/ }).click()
 
-    // Declared levels, nothing else: the provider-default entry (the route
-    // configures no `reasoning`), then Off/High/Max — minimal, low, medium,
-    // and xhigh were not declared and must not be offered.
     const levels = page.getByRole('menuitemradio')
     await expect.poll(async () => levels.allTextContents(), { timeout: 10_000 })
-      .toEqual(['Default', 'Off', 'High', 'Max'])
+      .toEqual(['Low', 'High', 'Max'])
     const snapshot = await captureStableAria(page, '[role="menu"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
 
@@ -90,17 +84,12 @@ describe.skipIf(MODE === 'record').each([
     // checked row takes the focus it left behind. ↑↓ walk the rows from there
     // and Tab settles the focused one exactly as Enter would.
     await expect.poll(
-      () => levels.nth(0).evaluate(element => element === document.activeElement),
-      { timeout: 10_000 },
-    ).toBe(true)
-    await page.keyboard.press('ArrowDown')
-    await expect.poll(
       () => levels.nth(1).evaluate(element => element === document.activeElement),
       { timeout: 10_000 },
     ).toBe(true)
-    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowUp')
     await expect.poll(
-      () => levels.nth(2).evaluate(element => element === document.activeElement),
+      () => levels.nth(0).evaluate(element => element === document.activeElement),
       { timeout: 10_000 },
     ).toBe(true)
 
@@ -111,17 +100,17 @@ describe.skipIf(MODE === 'record').each([
     await expect.poll(
       async () => readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8'),
       { timeout: 10_000 },
-    ).toContain('reasoningEffort: high')
+    ).toContain('reasoningEffort: low')
     await expect.poll(() => trigger.getAttribute('aria-label'), { timeout: 10_000 })
-      .toBe('选择模型，当前 Acme Think，推理等级 High')
+      .toBe('选择模型，当前 Acme Think，推理等级 Low')
 
     // Reopening the drilled pane parks the keyboard on the level in use, and
     // Shift+Tab walks back out like Escape: to the drilled cell, then closed.
     await trigger.click()
     await page.getByRole('menuitem', { name: /推理等级/ }).click()
-    const high = page.getByRole('menuitemradio', { name: 'High' })
+    const low = page.getByRole('menuitemradio', { name: 'Low' })
     await expect.poll(
-      () => high.evaluate(element => element === document.activeElement),
+      () => low.evaluate(element => element === document.activeElement),
       { timeout: 10_000 },
     ).toBe(true)
     await page.keyboard.press('Shift+Tab')

@@ -20,7 +20,6 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 // through the owning package's client-safe types subpath).
 import type {} from '@deepseek-ai/dsh-plugin-manager/types'
 import { PluginManagerPage } from './PluginManagerPage.tsx'
-import { createPluginHeaderRef } from './header-scroll.ts'
 import { PluginRefreshToast, type PluginRefreshToastFace } from './PluginRefreshToast.tsx'
 import { PluginsPanelIcon } from './PluginsPanelIcon.tsx'
 import { configLedgerSource } from './config-ledger.ts'
@@ -127,8 +126,9 @@ export function apply(ctx: ClientContext): void {
         label: () => t('panel'),
         locale: NS,
         store,
-        inject: () => ({ ...face, createHeaderRef: createPluginHeaderRef }),
+        inject: () => face,
         children: {
+          'plugins.add.primary': { kind: 'single', scope: 'root' },
           'plugins.add.actions': { kind: 'list', scope: 'root' },
           'plugins.tab': { kind: 'list', scope: 'root' },
           'plugins.item': { kind: 'list', scope: 'root' },
@@ -140,7 +140,7 @@ export function apply(ctx: ClientContext): void {
           'plugins.detail.section': { kind: 'list', scope: 'root' },
         },
       }, PluginManagerPage)
-      yield ctx.on('settings/leave-section', id => {
+      yield ctx.on('settings/leave-section', (id) => {
         if (id === PANEL_ID) instance.actions.setView({ kind: 'list' })
       })
       const disposeNavigation = ctx.reflect.provide('pluginNavigation', {
