@@ -68,12 +68,12 @@ function AddPluginMenu({ t, disabled, openInstall, renderSlot }: {
   return (
     <span className={css.addGroup} role="group" aria-label={t('addPlugin')}>
       {renderSlot('plugins.add.primary', { onDismiss, disabled, buttonClass: css.addPrimary, labelClass: css.toolbarLabel }, { fallback: (
-      <Tooltip label={t('addPlugin')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={disabled}>
-        <Button variant="primary" size="sm" className={css.addPrimary} icon={<IconPlusOutlineRegular size={13} />}
-          aria-label={t('addPlugin')} disabled={disabled} onClick={() => { onDismiss(); openInstall() }}>
-          <span className={css.toolbarLabel}>{t('addPlugin')}</span>
-        </Button>
-      </Tooltip>
+        <Tooltip label={t('addPlugin')} side="bottom" delayMs={500} focusDelayMs={500} portal disabled={disabled}>
+          <Button variant="primary" size="sm" className={css.addPrimary} icon={<IconPlusOutlineRegular size={13} />}
+            aria-label={t('addPlugin')} disabled={disabled} onClick={() => { onDismiss(); openInstall() }}>
+            <span className={css.toolbarLabel}>{t('addPlugin')}</span>
+          </Button>
+        </Tooltip>
       ) })}
       <Menu open={open} onClose={onDismiss} align="end" portal autoFocus listClassName={css.addMenu}
         anchor={(

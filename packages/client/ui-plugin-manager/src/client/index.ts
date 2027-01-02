@@ -140,7 +140,7 @@ export function apply(ctx: ClientContext): void {
           'plugins.detail.section': { kind: 'list', scope: 'root' },
         },
       }, PluginManagerPage)
-      yield ctx.on('settings/leave-section', id => {
+      yield ctx.on('settings/leave-section', (id) => {
         if (id === PANEL_ID) instance.actions.setView({ kind: 'list' })
       })
       const disposeNavigation = ctx.reflect.provide('pluginNavigation', {

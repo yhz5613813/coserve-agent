@@ -285,7 +285,12 @@ async function runCadTurn(script: StreamChunk[][], options: {
   answerText?: string
   rejectPublish?: boolean
   vision?: boolean
-  waiting?: boolean; skipped?: boolean; denied?: boolean; setup?: (fake: FakeCAStudio) => void; budget?: number; commandTimeoutMs?: number
+  waiting?: boolean
+  skipped?: boolean
+  denied?: boolean
+  setup?: (fake: FakeCAStudio) => void
+  budget?: number
+  commandTimeoutMs?: number
 } = {}) {
   const fake = await fakeCAStudio()
   fake.files = [{ path: 'plate.py' }]
@@ -370,7 +375,7 @@ describe('CAD turn continuation with the production loop', () => {
     contexts.push(ctx)
     await mountAgentLoopTestDependencies(ctx)
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-    const fileHostPath = vi.fn(() => '/private/reference.step')
+    const fileHostPath = vi.fn(() => '/private-cad-fixture/reference.step')
     ctx.provide('attachments', {
       fileHostPath, imageLimits: { mediaTypes: ['image/png'], maxImageBytes: 1024, maxMessageImageBytes: 1024, maxImagesPerMessage: 1 },
       async *readFileStream() { yield Buffer.from('CAD') },
@@ -404,7 +409,7 @@ describe('CAD turn continuation with the production loop', () => {
       expect(adapter.requests).toHaveLength(2)
       const first = JSON.stringify(adapter.requests[0]!.messages)
       expect(first).toContain('Use the workspace tool for this attachment.')
-      expect(first).not.toMatch(/private|sha256:bbbbbbbb|read-only copy saved/)
+      expect(first).not.toMatch(/private-cad-fixture|sha256:bbbbbbbb|read-only copy saved/)
       expect(fileHostPath).not.toHaveBeenCalled()
       const tool = adapter.requests[1]!.messages.find(message => message.role === 'tool')
       expect(tool?.content).toMatchObject([
@@ -516,7 +521,7 @@ describe('CAD turn continuation with the production loop', () => {
     })])
   })
 
-  it.each(['approved', 'declined', 'selected', 'wrong-id', 'canonical', 'reused-id'])('keeps z_bracket at its old revision when creating an independent L bracket (%s)', async mode => {
+  it.each(['approved', 'declined', 'selected', 'wrong-id', 'canonical', 'reused-id'])('keeps z_bracket at its old revision when creating an independent L bracket (%s)', async (mode) => {
     const pin = { sessionId: 'plate', projectId: 'p', part: mode === 'canonical' ? 'z-bracket' : 'z_bracket', partId: 'z', revision: 'old' }
     const message = '<cad-reference>' + JSON.stringify(pin) + '</cad-reference>只读参考 z_bracket 旧修订，新建独立 L 支架。'
     const { fake, results } = await runCadTurn([
@@ -560,7 +565,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(fake.requests).toEqual([])
   })
 
-  it.each(['overlap', 'malformed', 'other', 'selection'])('guards live CAD writes by read-only part identity (%s)', async mode => {
+  it.each(['overlap', 'malformed', 'other', 'selection'])('guards live CAD writes by read-only part identity (%s)', async (mode) => {
     const pin = { sessionId: 'plate', projectId: 'p', part: 'plate', partId: 'part1', revision: null }
     const tag = mode === 'selection' ? 'cad-selection' : 'cad-reference'
     const data = mode === 'other' ? { ...pin, part: 'hub', partId: 'hub' } : pin
@@ -594,7 +599,7 @@ describe('CAD turn continuation with the production loop', () => {
     ])
   })
 
-  it.each(['both', 'stale geometry', 'stale image'])('attaches matching evidence without another status read (%s)', async mode => {
+  it.each(['both', 'stale geometry', 'stale image'])('attaches matching evidence without another status read (%s)', async (mode) => {
     const run = 'b1', stepPath = 'plate.step', sha256 = 'a'.repeat(64)
     const other = 'b'.repeat(64)
     const base = '/api/projects/p--plate/'
@@ -672,7 +677,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(fake.requests.filter(r => r.url === base + 'builds/b1/publish')).toHaveLength(1)
   })
 
-  it.each(['missing', 'unique'])('finds the component the user named before changing a published part (%s)', async status => {
+  it.each(['missing', 'unique'])('finds the component the user named before changing a published part (%s)', async (status) => {
     const run = 'b1', stepPath = 'plate.step', sha256 = 'a'.repeat(64), base = '/api/projects/p--plate/'
     const editTarget = { quote: '左上那根接管', part: '接管', facing: '风扇', at: 'top-left' }
     const build = { action: 'build', source: 'plate.py' }
@@ -821,7 +826,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(fake.requests.some(r => r.url.endsWith('/builds'))).toBe(false)
   })
 
-  it.each([true, false])('reviews only the named STEP in a multi-file status and reuses that measurement at publish (%s)', async named => {
+  it.each([true, false])('reviews only the named STEP in a multi-file status and reuses that measurement at publish (%s)', async (named) => {
     const base = '/api/projects/p--plate/', run = 'b1', stepPath = 'assembly.step'
     const sha256 = 'a'.repeat(64), coverage = { candidatePairs: 74, checkedPairs: 74, overlaps: 0, unknown: 0, complete: true }
     const { fake, requests } = await runCadTurn([
@@ -857,7 +862,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['skipped', 'denied'])('resumes after a %s question when work proceeds', async outcome => {
+  it.each(['skipped', 'denied'])('resumes after a %s question when work proceeds', async (outcome) => {
     const { notices, end } = await runCadTurn([
       answer, ...(outcome === 'denied' ? [part('resume', { action: 'task', intent: 'work', endStage: 'build' }), stop] : []),
       part('build', { action: 'build' }), stop, part('poll', { action: 'status', run: 'b1' }), stop,
@@ -867,7 +872,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['skipped', 'denied'])('keeps a %s question paused through a successful status read', async outcome => {
+  it.each(['skipped', 'denied'])('keeps a %s question paused through a successful status read', async (outcome) => {
     const { notices, results, end } = await runCadTurn([
       part('work', { action: 'task', intent: 'work' }), part('build', { action: 'build' }), answer,
       part('status', { action: 'status', run: 'b1' }), stop,
@@ -877,7 +882,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each([false, true])('keeps a rejected publish paused through status unless explicitly resumed (%s)', async resume => {
+  it.each([false, true])('keeps a rejected publish paused through status unless explicitly resumed (%s)', async (resume) => {
     const { notices, results, fake, end } = await runCadTurn([
       part('work', { action: 'task', intent: 'work' }), part('build', { action: 'build' }),
       part('reject-publish', { action: 'publish', run: 'b1' }), part('status', { action: 'status', run: 'b1' }),
@@ -902,7 +907,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['template', 'insert_cell', 'edit_cell'])('keeps full delivery open after %s and run_cells', async action => {
+  it.each(['template', 'insert_cell', 'edit_cell'])('keeps full delivery open after %s and run_cells', async (action) => {
     const { notices, fake, end } = await runCadTurn([
       part('work', { action: 'task', intent: 'work' }),
       ...(action === 'edit_cell' ? [part('read', { action: 'cells' })] : []),
@@ -915,7 +920,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['build', 'inspect', 'no_publish', 'thermal', 'thermal_inspect'])('keeps a failed %s deliverable open without replaying it', async endStage => {
+  it.each(['build', 'inspect', 'no_publish', 'thermal', 'thermal_inspect'])('keeps a failed %s deliverable open without replaying it', async (endStage) => {
     const { notices, fake, end } = await runCadTurn([
       part('scope', { action: 'task', intent: 'work', endStage }), part('build', { action: 'build' }),
       part('poll', { action: 'status', run: 'b1' }), textResponse('构建未通过。'),
@@ -1027,7 +1032,7 @@ describe('CAD turn continuation with the production loop', () => {
     }
   })
 
-  it.each(['build', 'inspection', 'notebook'])('allows an unpublished %s report after one advisory', async boundary => {
+  it.each(['build', 'inspection', 'notebook'])('allows an unpublished %s report after one advisory', async (boundary) => {
     const report = textResponse('本次结果尚未发布。')
     const { notices, results, fake, end } = await runCadTurn([
       part('work', { action: 'task', intent: 'work' }),
@@ -1049,7 +1054,7 @@ describe('CAD turn continuation with the production loop', () => {
   })
 
   it.each([{ status: 'idle', errors: ['failed'] }, { status: 'stale' }, { status: 'idle', blocked: true }])(
-    'keeps an unresolved notebook run mandatory for %j', async cell => {
+    'keeps an unresolved notebook run mandatory for %j', async (cell) => {
       const { notices, end } = await runCadTurn([
         part('work', { action: 'task', intent: 'work' }), part('run', { action: 'run_cells' }), stop, stop, stop,
       ], { setup(service) {
@@ -1225,7 +1230,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['running', 'queued'])('hands off only after the matching run is confirmed %s, even at the reminder limit', async state => {
+  it.each(['running', 'queued'])('hands off only after the matching run is confirmed %s, even at the reminder limit', async (state) => {
     const { notices, results, end } = await runCadTurn([
       part('build', { action: 'build' }), stop, stop,
       ...[1, 2, 3].map(i => part('poll' + i, { action: 'status', run: 'b1' })),
@@ -1251,7 +1256,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toMatchObject({ kind: 'error', error: { message: expect.stringContaining('status（b1）') } })
   })
 
-  it.each(['build', 'inspect', 'no_publish', 'thermal', 'thermal_inspect'])('respects the requested %s end stage', async endStage => {
+  it.each(['build', 'inspect', 'no_publish', 'thermal', 'thermal_inspect'])('respects the requested %s end stage', async (endStage) => {
     const thermal = endStage === 'thermal' || endStage === 'thermal_inspect'
     const inspect = endStage === 'inspect'
     const { notices, end, fake, results } = await runCadTurn([
@@ -1274,7 +1279,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['build', 'no_publish'])('honors a late %s limit without reopening a finished build', async endStage => {
+  it.each(['build', 'no_publish'])('honors a late %s limit without reopening a finished build', async (endStage) => {
     const { notices, fake, end } = await runCadTurn([
       part('build', { action: 'build' }), part('status', { action: 'status', run: 'b1' }),
       part('scope', { action: 'task', intent: 'work', endStage }), stop,
@@ -1284,7 +1289,7 @@ describe('CAD turn continuation with the production loop', () => {
     expect(end).toEqual({ kind: 'completed' })
   })
 
-  it.each(['pass', 'fail', 'unknown'])('keeps a completed inspection with verdict %s closed when the same stop limit is registered again', async status => {
+  it.each(['pass', 'fail', 'unknown'])('keeps a completed inspection with verdict %s closed when the same stop limit is registered again', async (status) => {
     const limit = { action: 'task', intent: 'work', endStage: 'inspect' }
     const { notices, results, fake, end } = await runCadTurn([
       part('scope', limit), part('build', { action: 'build' }), part('status', { action: 'status', run: 'b1' }),
@@ -1648,10 +1653,10 @@ describe('cad_part selected target', () => {
     fake.target.partId = 'other'
     expect((await call(args)).isError).toBe(true)
     fake.target.partId = 'part1'
-    readImage.mockImplementationOnce(async ref => { scope.referenceImages = [photo]; return { ref } })
+    readImage.mockImplementationOnce(async (ref) => { scope.referenceImages = [photo]; return { ref } })
     expect((await call(args)).isError).toBe(true)
     delete scope.referenceImages
-    readImage.mockImplementationOnce(async ref => { cadScopes.set(session, { ...scope }); return { ref } })
+    readImage.mockImplementationOnce(async (ref) => { cadScopes.set(session, { ...scope }); return { ref } })
     expect((await call(args)).isError).toBe(true)
   })
 
@@ -1715,7 +1720,7 @@ describe('cad_part selected target', () => {
     expect(fake.requests).toHaveLength(0)
   })
 
-  it.each(['previous', 'confirmed'])('limits automatic galleries to two distinct successful STEPs with %s images', async mode => {
+  it.each(['previous', 'confirmed'])('limits automatic galleries to two distinct successful STEPs with %s images', async (mode) => {
     const { fake, call, session, ctx } = await scopedPart()
     const scope = cadScopes.get(session)!
     if (mode === 'previous') scope.previousImages = [photo]
@@ -1762,7 +1767,7 @@ describe('cad_part selected target', () => {
   })
 
   it.each(['candidate', 'explicit', 'approve', 'polled', 'changed', 'partial', 'unknown', 'overlap', 'no-area', 'headless'] as const)(
-    'checks measured loss of face contact before replacing the prior revision (%s)', async mode => {
+    'checks measured loss of face contact before replacing the prior revision (%s)', async (mode) => {
       const { fake, call, session, ctx } = await scopedPart()
       const scope = cadScopes.get(session)!
       const revision = 'r1', run = 'b1', stepPath = 'model.step', sha256 = 'd'.repeat(64)
@@ -1773,7 +1778,7 @@ describe('cad_part selected target', () => {
         beforeContactPatch: { kind: 'face', areaMm2: mode === 'no-area' ? 0 : 6 },
         ...(mode === 'overlap' ? { kind: 'newOverlap', status: 'overlap', intersection_mm3: 4 }
           : mode === 'explicit' ? { kind: 'lostContact', status: 'separated', distance_mm: 1.5 }
-          : { kind: 'weakenedContact', status: 'touching', contactPatch: { kind: 'edge' } }) }
+            : { kind: 'weakenedContact', status: 'touching', contactPatch: { kind: 'edge' } }) }
       const artifact = { path: stepPath, hash: sha256 }
       const job = { id: run, state: 'succeeded', baseRevision: revision, artifacts: [artifact],
         engine: 'cadflow', manualEdits: [{ name: 'height', from: 12, to: 9 }] }
@@ -1965,7 +1970,7 @@ describe('cad_part selected target', () => {
     for (const value of [undefined, 'bad', 'null', JSON.stringify(vectors), ...[{ height: 0 }, { height: -1 },
       { viewAngle: 30 }, { up: [0, 1, 0] }, { target: vectors.position }, { target: [1, 2] }, { up: [0, 0, 0] },
       { extra: true }].map(patch => JSON.stringify({ ...camera, ...patch })),
-      ...[0, 151].map(viewAngle => JSON.stringify({ ...vectors, viewAngle }))])
+    ...[0, 151].map(viewAngle => JSON.stringify({ ...vectors, viewAngle }))])
       expect((await call({ ...staged, camera: value })).isError).toBe(true)
     for (const patch of [{ viewSet: 'primary' }, { action: 'files' }, { revision }])
       expect((await call({ ...staged, ...patch })).isError).toBe(true)
@@ -1987,7 +1992,8 @@ describe('cad_part selected target', () => {
       fake.responses.set(endpoint, { ...report, run, camera: bad })
       expect((await call(staged)).isError).toBe(true)
     }
-    const selection = { excludeBodies: Array.from({ length: 64 }, (_, i) => i + 1), labelBodies: Array.from({ length: 12 }, (_, i) => i + 65) }
+    const selection = { excludeBodies: Array.from({ length: 64 }, (_, i) => i + 1),
+      labelBodies: Array.from({ length: 12 }, (_, i) => i + 65) }
     const published = { ...args, ...selection, camera: JSON.stringify({ ...vectors, viewAngle: 150 }) }
     expect((await call(published)).content[0]).toMatchObject({ text: expect.stringContaining('No published STEP') })
     Object.assign(fake.target, { revision })
@@ -2037,7 +2043,7 @@ describe('cad_part selected target', () => {
     expect(fake.requests.filter(req => req.method === 'POST')).toHaveLength(2)
   })
 
-  it.each([false, true])('reports an unverified inspection for zero judged checks (measurement=%s)', async measured => {
+  it.each([false, true])('reports an unverified inspection for zero judged checks (measurement=%s)', async (measured) => {
     const { fake, call } = await scopedPart()
     const checks = measured ? [{ request: { kind: 'radius' }, status: 'unknown', actual: 3 }] : []
     fake.responses.set('/api/projects/p--plate/cad-inspections/' + INSPECTION,
@@ -2126,7 +2132,8 @@ describe('cad_part selected target', () => {
       expect(JSON.stringify(partial.content)).toContain('Native structure truncated')
       expect(JSON.stringify(partial.content)).toContain('bore_candidate_faces')
       expect(saveImage).toHaveBeenCalledTimes(1)
-      Object.assign(report.geometry, { cylinders: Array.from({ length: 200 }, (_, face) => ({ face, radius_mm: 2, axis: [0, 0, 1], depth_mm: 15 })) })
+      Object.assign(report.geometry, {
+        cylinders: Array.from({ length: 200 }, (_, face) => ({ face, radius_mm: 2, axis: [0, 0, 1], depth_mm: 15 })) })
       Object.assign(report.native, {
         bodies: Array.from({ length: 8 }, (_, n) => ({
           name: n === 7 ? '轴承座' : 'Body.' + n,
@@ -2168,25 +2175,50 @@ describe('cad_part selected target', () => {
         },
         candidate: { description: expect.stringContaining('For repeated or mirrored cuts, name the group once at its defining operation and preserve actual tool reuse or transforms.') },
         featureOffset: { description: expect.stringContaining('For missing intermediate steps query viaOffset as featureOffset on the same pin and selector, separately from nextFeatureOffset.') },
-        receiptPath: { description: expect.stringMatching(/native\.samplingTolerance.*boundaryMm and interiorMm.*unreported, never assume defaults.*native\.boundaryVerification.*raw STEP failed.*stock-prism.*fixed imported body/) },
+        receiptPath: { description: expect.stringMatching(new RegExp([
+          String.raw`native\.samplingTolerance.*boundaryMm and interiorMm.*unreported, never assume defaults`,
+          String.raw`native\.boundaryVerification.*raw STEP failed.*stock-prism.*fixed imported body`,
+        ].join('.*'))) },
       },
     })
     expect(ctx.tools.get('cad_part')?.parameters).toMatchObject({
       properties: {
         candidate: {
-          description: expect.stringMatching(/number\(.*Preserve controls and labels.*named inputs and original expressions.*parameterized divisors.*Never guess fractions from rounded user values.*Workplane\(label=.*# ---- feature: purpose ---- immediately before.*equal independent inputs separate.*loops and patterns/),
+          description: expect.stringMatching(new RegExp([
+            String.raw`number\(.*Preserve controls and labels.*named inputs and original expressions.*parameterized divisors`,
+            String.raw`Never guess fractions from rounded user values.*Workplane\(label=`,
+            String.raw`# ---- feature: purpose ---- immediately before.*equal independent inputs separate.*loops and patterns`,
+          ].join('.*'))),
         },
         feature: { description: expect.stringContaining('Only directHeading=true confirms a heading on that operation') },
         featureOffset: { description: expect.stringMatching(/Only nextFeatureOffset means more rows.*stop paging even if truncated/) },
-        parameter: { description: expect.stringMatching(/parameterUsage.*mappedNodes.*dependencyOnlyNodes.*untracedNodes.*downstreamOnlyNodes.*overlap.*native\.sourceWeightUses.*separately from surfaceControls.*unbound.*actual source slot weight after direct or scaled assignment.*parameter value.*normalized weight stored in CATPart.*sourceWeightMapping=source_only.*none maps uniquely to this point.*Query by source parameter name without inferring absence or linkage.*sourceWeightUseCount as filtered uses.*sourceWeightUsesTruncated.*without using controlOffset.*sourceWeightUpdate=source_rebuild_required/) },
-        receiptPath: { description: expect.stringMatching(/feature, treeName and parameter queries.*formulas\[i\].*non-null targets\[i\].*owner, dimension.*at export.*Never guess from relation names.*selected sketch.*independently editable.*drivenBy.*drivenStepCount.*consumerMapping=recorded.*export-time steps.*not_recorded means unknown scope.*native\.parameter separately to holes\[\]\.positionInputs\[\]\.name, diameterDriver\.parameter and depthDriver\.parameter.*Never sum site counts across rows or pages/) },
+        parameter: { description: expect.stringMatching(new RegExp([
+          String.raw`parameterUsage.*mappedNodes.*dependencyOnlyNodes.*untracedNodes.*downstreamOnlyNodes.*overlap`,
+          String.raw`native\.sourceWeightUses.*separately from surfaceControls.*unbound`,
+          String.raw`actual source slot weight after direct or scaled assignment.*parameter value`,
+          String.raw`normalized weight stored in CATPart.*sourceWeightMapping=source_only.*none maps uniquely to this point`,
+          String.raw`Query by source parameter name without inferring absence or linkage`,
+          String.raw`sourceWeightUseCount as filtered uses.*sourceWeightUsesTruncated.*without using controlOffset`,
+          String.raw`sourceWeightUpdate=source_rebuild_required`,
+        ].join('.*'))) },
+        receiptPath: { description: expect.stringMatching(new RegExp([
+          String.raw`feature, treeName and parameter queries.*formulas\[i\].*non-null targets\[i\].*owner, dimension`,
+          String.raw`at export.*Never guess from relation names.*selected sketch.*independently editable.*drivenBy`,
+          String.raw`drivenStepCount.*consumerMapping=recorded.*export-time steps.*not_recorded means unknown scope`,
+          String.raw`native\.parameter separately to holes\[\]\.positionInputs\[\]\.name, diameterDriver\.parameter and depthDriver\.parameter`,
+          String.raw`Never sum site counts across rows or pages`,
+        ].join('.*'))) },
         controlPoint: { type: 'string', description: expect.stringMatching(/receiptPath.*surfaceControls.*direct export-time axes or weight slots.*action=conic-blend with method=surface-native.*pointState and surfaceControls.*section endpoints, tangent intersections and joints.*C0 creases may be driven.*Names cannot establish G1 continuity.*high-order pole IDs, equal weights, net shape or modeling history.*Only a recorded native\.knotPole.*dependent smooth knot within one patch.*conic-blend or a quadratic B-spline with action=surface-native.*method absent or surface-native.*Never guess the method from labels.*reported left\/right order and ratio.*native\.tangentPole.*dependent cross-patch seam point.*Only seam creation.*explicit surface-native or control-net with seamMode=1.*Control nets require plugin rebuild.*rebuild-net preserves the saved choice without a seamMode argument.*either recorded pole.*from left toward right by ratio.*native\.tangentSupports\.left and right separately.*lookupRequired=false.*driven.*direct XYZ controls.*free means no recorded XYZ formula.*lookupRequired=true or missing summary.*exact controlPoint on the same receiptPath.*Neither pole is independently editable.*Never transfer controls or weights.*movement, net gain or cancellation.*native\.seamConflicts.*unlinked at export.*free axis does not imply independent movement.*native-control = native_surface_at_export.*motion-reference = reference only.*rebuild-control = plugin_rebuild_required.*built-in-reference-net.*native\.referenceSlot when present as one-based \[U,V\].*zero targets.*identity only.*sourceSlot.*explicit carrierSlot and point.*same sourceWeightUses row.*reference-only.*Never infer source UV, weights or editability.*source rebuild, never a plugin rebuild.*surfaceTargetCount.*surfacePointCount/) },
         currentExport: { type: 'boolean', description: expect.stringMatching(/current exported CATPart.*no receipt.*native\.receiptPath.*ambiguous_current_export.*verified candidates.*Ask the user to select.*same selector and revision.*source queries/) },
         treeName: { type: 'string', description: expect.stringMatching(/currentExport=true or with receiptPath and optional formulaOffset.*exact visible.*driverScope.*At export, wallCount counts walls crossed by one bore\. sharedBoreCount counts bores sharing its diameter input.*positionInputs\.name to publishedInputs\.name.*Only listed local sketch axes.*each pair once in pairCount.*standaloneCount when positive.*For pairs the input moves both sketches.*ambiguous.*treeMatchCount/) },
         formulaOffset: { type: 'integer', description: expect.stringMatching(/native.nextFormulaOffset first.*native.receiptOffset.*omit for treeName.*counting the row once/) },
         controlOffset: { type: 'integer', description: expect.stringContaining('native.nextControlOffset') },
         receiptOffset: { type: 'integer', description: expect.stringMatching(/solid\/reference.*native.nextReceiptOffset.*revision, receiptPath.*feature, parameter or parameterLabel.*independence/) },
-        run: { description: expect.stringMatching(/designFeedback\.parameterGaps is advisory.*distinct parameters.*up to six examples.*One parameter can have both dependencyOnly.*without a dimension mapping.*untraced.*no reliable path.*requested edit.*check source.*nonlinear geometry.*Never merge matching values.*CATIA links/) },
+        run: { description: expect.stringMatching(new RegExp([
+          String.raw`designFeedback\.parameterGaps is advisory.*distinct parameters.*up to six examples`,
+          String.raw`One parameter can have both dependencyOnly.*without a dimension mapping.*untraced.*no reliable path`,
+          String.raw`requested edit.*check source.*nonlinear geometry.*Never merge matching values.*CATIA links`,
+        ].join('.*'))) },
         parameterEdit: { description: expect.stringContaining('parameterEvidence and related nodes over line counts') },
       },
     })
@@ -2944,7 +2976,7 @@ describe('cad_part selected target', () => {
     expect(cadScopes.get(session)?.paused).toBeFalsy()
   })
 
-  it.each(['thermal', 'structural', 'optimization'])('allows retry of %s cancellation only after confirming the same job is active', async type => {
+  it.each(['thermal', 'structural', 'optimization'])('allows retry of %s cancellation only after confirming the same job is active', async (type) => {
     const { fake, call } = await scopedPart()
     const path = '/api/projects/p--plate/' + (type === 'optimization' ? 'optimizations' : type) + '/j1'
     const cancel = { action: type + '_cancel', run: 'j1' }
@@ -3024,7 +3056,7 @@ describe('cad_part selected target', () => {
     expect(cadScopes.get(session)?.unknownWrites?.size).toBe(0)
   })
 
-  it.each(['draft', 'lookup'])('tracks the next accepted run after a transient %s blocker', async blocker => {
+  it.each(['draft', 'lookup'])('tracks the next accepted run after a transient %s blocker', async (blocker) => {
     const { fake, call, session } = await scopedPart(blocker === 'draft')
     fake.files = [{ path: 'plate.py' }]
     fake.responses.set('/api/projects/p--plate/builds', { id: 'b1', state: 'running' })
@@ -3037,7 +3069,7 @@ describe('cad_part selected target', () => {
     expect(cadScopes.get(session)?.paused).toBeFalsy()
   })
 
-  it.each(['build', 'edit_cell'])('requires an explicit live publication pin after %s', async action => {
+  it.each(['build', 'edit_cell'])('requires an explicit live publication pin after %s', async (action) => {
     const { fake, call, session } = await scopedPart()
     Object.assign(fake.target, { revision: 'r1', primarySource: 'plate.py', formats: ['plate.step'] })
     cadScopes.set(session, { project: 'p', target: { ...fake.target } })
@@ -3087,7 +3119,7 @@ describe('cad_part selected target', () => {
     expect(fake.requests.filter(r => r.method === 'POST')).toHaveLength(1)
   })
 
-  it.each(['\r\n', '\n', ''])('pins design.py bytes including EOF %j after a rejected legacy text echo', async eof => {
+  it.each(['\r\n', '\n', ''])('pins design.py bytes including EOF %j after a rejected legacy text echo', async (eof) => {
     const { fake, call } = await scopedPart()
     fake.files = [{ path: 'design.py' }]
     fake.saved = 'D = 25.5\r\nprint("reimport:", D)' + eof
@@ -3109,7 +3141,7 @@ describe('cad_part selected target', () => {
     expect(writes[1]?.body).toEqual({ partId: 'part1', baseRevision: null, expectedParameters: 'params', source: 'design.py', expectedSourceHash })
   })
 
-  it.each(['template', 'insert_cell', 'edit_cell', 'run_cells'])('rejects stale thermal and structural inputs after %s', async action => {
+  it.each(['template', 'insert_cell', 'edit_cell', 'run_cells'])('rejects stale thermal and structural inputs after %s', async (action) => {
     const { fake, call } = await scopedPart()
     if (action === 'edit_cell') await call({ action: 'cells' })
     expect((await call({ action, template: 'plate', candidate: 'x = 2', cell: 'Ax7k' })).isError).toBe(false)
@@ -3359,7 +3391,7 @@ describe('cad_part selected target', () => {
     expect(fake.requests.at(-1)).toMatchObject({ url: '/api/projects/p--plate/builds/run1/publish', body: { inspectionRun: INSPECTION } })
   })
 
-  it.each(['', '\n'])('pins CRLF bytes when a legacy echo uses LF with EOF %j', async eof => {
+  it.each(['', '\n'])('pins CRLF bytes when a legacy echo uses LF with EOF %j', async (eof) => {
     const { fake, call } = await scopedPart()
     fake.files = [{ path: 'design.py' }]
     fake.saved = '\uFEFFD = 25.5  \r\nprint(D)\r\n'
@@ -3395,7 +3427,7 @@ describe('cad_part selected target', () => {
     expect(fake.requests.every(r => r.method === 'GET')).toBe(true)
   })
 
-  it.each(['\n', '\r\n'])('restores one missing %j from the previously read entry only', async eof => {
+  it.each(['\n', '\r\n'])('restores one missing %j from the previously read entry only', async (eof) => {
     const { fake, call } = await scopedPart()
     fake.files = [{ path: 'design.py' }]
     const expectedSource = 'D = 25.5  \nprint(D)'
@@ -3463,7 +3495,7 @@ describe('cad_part selected target', () => {
     expect(lastCommand(fake)).toMatchObject({ expectedSourceHash })
   })
 
-  it.each(['保留已调尺寸 R=32mm', 'Keep adjusted dimensions R=32mm'])('routes %s to source recovery without reusing the old run', async message => {
+  it.each(['保留已调尺寸 R=32mm', 'Keep adjusted dimensions R=32mm'])('routes %s to source recovery without reusing the old run', async (message) => {
     const { fake, call, session } = await scopedPart()
     Object.assign(fake.target, { revision: 'rev2', primarySource: 'plate.py' })
     cadScopes.set(session, { project: 'p', target: { ...fake.target }, simulationInput: { build: 'old', succeeded: true, published: false } })
@@ -3628,7 +3660,9 @@ describe('cad_part selected target', () => {
     const parameterEdit = { revision: 'rev', name: 'R', from: 25.5, to: 26, line: 5, affectedLines: [5, 8] }
     const denied = await call({ action: 'build', parameterEdit: JSON.stringify(parameterEdit) })
     expect(denied.isError).toBe(true)
-    expect(JSON.stringify(denied.content)).toMatch(/PARAMETER_EDIT_SCOPE.*cad_part source.*expectedSourceHash.*candidate.*用户明确指定.*parameterChanges/)
+    expect(JSON.stringify(denied.content)).toMatch(new RegExp([
+      String.raw`PARAMETER_EDIT_SCOPE.*cad_part source.*expectedSourceHash.*candidate.*用户明确指定.*parameterChanges`,
+    ].join('.*')))
     expect(cadScopes.get(session)?.paused).not.toBe(true)
     fake.buildStatus = 200
     const read = await call({ action: 'source' })
@@ -3905,7 +3939,7 @@ describe('cad_part selected target', () => {
       body: { partId: 'part1', baseRevision: null, primaryModel: 'out/plate.step', inspectionRun: 'review' } })
   })
 
-  it.each(['start', 'parametric'])('does not authorize B edits on restored A through %s', async action => {
+  it.each(['start', 'parametric'])('does not authorize B edits on restored A through %s', async (action) => {
     const { fake, call, session } = await scopedPart()
     Object.assign(fake.target, { revision: 'B' })
     Object.assign(cadScopes.get(session)!.target!, { revision: 'B' })
@@ -4395,7 +4429,9 @@ describe('CAD workspace tool policy', () => {
     for (const name of ['edit', 'write', 'apply_patch', 'patch', 'shell', 'bash', 'pwsh']) {
       const decision = await check(name)
       expect(decision).toMatchObject({ kind: 'deny', reason: expect.stringContaining(name + ' did not run') })
-      expect(decision).toMatchObject({ reason: expect.stringMatching(/action=files.*none exists.*action=build.*candidate only.*action=source.*expectedSourceHash/) })
+      expect(decision).toMatchObject({ reason: expect.stringMatching(new RegExp([
+        String.raw`action=files.*none exists.*action=build.*candidate only.*action=source.*expectedSourceHash`,
+      ].join('.*'))) })
     }
   })
 
@@ -4451,7 +4487,7 @@ describe('CAD workspace tool policy', () => {
 })
 
 describe('cad_part create approval', () => {
-  it.each(['approved', 'declined', 'custom', 'dirty', 'stale', 'conflict', 'replaced'])('requires scoped confirmation after a duplicate name (%s)', async mode => {
+  it.each(['approved', 'declined', 'custom', 'dirty', 'stale', 'conflict', 'replaced'])('requires scoped confirmation after a duplicate name (%s)', async (mode) => {
     const { ctx, fake, session, call } = await scopedPart()
     fake.unbound = true
     const row = { ...fake.target, currentRevision: 'r7', published: true }

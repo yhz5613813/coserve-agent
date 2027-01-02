@@ -265,7 +265,8 @@ describe('castudio-context injection', () => {
     expect(ref.name).toBeUndefined()
     expect(message.content[2]).toEqual(image)
     const provider = { imageHostPath: vi.fn(() => '/cache/private.png') }
-    const access = resolveImageAttachmentAccess(provider as unknown as Parameters<typeof resolveImageAttachmentAccess>[0], path => path, ref)
+    const access = resolveImageAttachmentAccess(
+      provider as unknown as Parameters<typeof resolveImageAttachmentAccess>[0], path => path, ref)
     expect(requestImageHandleText(ref, ref, access)).not.toContain('/cache/')
     expect(provider.imageHostPath).not.toHaveBeenCalled()
     expect(admitted.content.slice(3)).toMatchObject([
@@ -359,8 +360,8 @@ describe('castudio-context injection', () => {
     const session = Session.create(SessionId('repair'))
     const agent = sessionAgent(session)
     const steer = vi.spyOn(agent,'steer')
-    castudioContext.cadScopes.set(session, { project:'p', target:{id:'p',partId:'part',slug:'a',name:'A',revision:'v',dirty:false},repairPrompt:'修正孔径' })
-    const stop = (signal: AbortSignal) => agentEvents(ctx,agent).serial('agent/turn-stopping',{turn:1,signal})
+    castudioContext.cadScopes.set(session, { project:'p', target:{ id:'p',partId:'part',slug:'a',name:'A',revision:'v',dirty:false },repairPrompt:'修正孔径' })
+    const stop = (signal: AbortSignal) => agentEvents(ctx,agent).serial('agent/turn-stopping',{ turn:1,signal })
     await stop(AbortSignal.abort())
     expect(steer).not.toHaveBeenCalled()
     await stop(SIGNAL)
@@ -398,14 +399,16 @@ describe('castudio-context injection', () => {
     const pin = { partId: 'stable', revision: 'r7', sourceHash }
     const boundsMm = [30, 0, 0, 40, 10, 5]
     const body = { method: 'edge-connected', mesh: 0, meshIndex: 1, sourceHash, seedFace: 0, faceCount: 2, localBoundsMm: [0, 0, 0, 10, 10, 5] }
-    const scope = { mixed: false, truncated: false, meshCount: 1, faceCount: 2, boundsMm, meshes: [{ mesh: 0, meshIndex: 1, faceCount: 2, boundsMm }] }
+    const scope = { mixed: false, truncated: false, meshCount: 1, faceCount: 2, boundsMm,
+      meshes: [{ mesh: 0, meshIndex: 1, faceCount: 2, boundsMm }] }
     const faces = [{ mesh: 0, face: 0, boundsMm: [0, 0, 0, 10, 10, 0] }, { mesh: 0, face: 1, boundsMm: [0, 0, 0, 0, 10, 5] }]
     const regionContext = { revision: 'r7', faceCount: 2, groupCount: 1, groups: [{ selected: 2, faces }] }
     const pick = async (turn: number, selection: object) => (await send(turn, '只改这里 <cad-selection>' +
       JSON.stringify({ projectId: 'project-a', selection: { ...pin, regionContext, scope, ...selection } }) + '</cad-selection>'))?.editRegion
     expect(await pick(1, { body })).toEqual({ ...pin, bounds: boundsMm })
     const separate = { ...faces[1], boundsMm: [0, 0, 5, 10, 10, 5] }
-    expect((await pick(2, { regionContext: { ...regionContext, groups: [{ selected: 2, faces: [faces[0], separate] }] } }))?.bounds).toBeUndefined()
+    expect((await pick(2, {
+      regionContext: { ...regionContext, groups: [{ selected: 2, faces: [faces[0], separate] }] } }))?.bounds).toBeUndefined()
     expect((await pick(3, { body, scope: { ...scope, mixed: true, meshCount: 2 } }))?.bounds).toBeUndefined()
     expect((await pick(4, { body, regionContext: { ...regionContext, truncated: true } }))?.bounds).toBeUndefined()
     expect((await pick(5, { body, scope: { ...scope, truncated: true } }))?.bounds).toBeUndefined()
@@ -413,7 +416,8 @@ describe('castudio-context injection', () => {
     expect(await pick(7, { body, revision: 'old' })).toBeUndefined()
     expect((await pick(8, { body, feature: { partial: true } }))?.bounds).toBeUndefined()
     expect((await pick(9, { body, sourceHash: 'b'.repeat(64) }))?.bounds).toBeUndefined()
-    expect((await pick(10, { scope: undefined, regionContext: { faceCount: 1, groups: [{ faces: [faces[0]] }] } }))?.bounds).toEqual(faces[0]!.boundsMm)
+    expect((await pick(10, {
+      scope: undefined, regionContext: { faceCount: 1, groups: [{ faces: [faces[0]] }] } }))?.bounds).toEqual(faces[0]!.boundsMm)
   })
 
   it('keeps the latest CAD facts on each revision and reuses only a surviving copy of the guide', async () => {
@@ -509,7 +513,10 @@ describe('castudio-context injection', () => {
     expect(plain).toContain('source 是入口文件名，代码放在 candidate')
     expect(plain).toContain('parameterChanges')
     expect(plain).toMatch(/静默导出 CATPart.*catpart_export status.*actions.*已发布.*stepPath.*create/)
-    expect(plain).toMatch(/可见 CATIA.*catia_tools.*无需 cad_part create.*全新可见实例.*绝不接管用户窗口.*windowId.*profile.*shaft.*hole.*adjust.*view.*仅用户明确要求保存时用 save.*release.*不关闭或保存/)
+    expect(plain).toMatch(new RegExp([
+      String.raw`可见 CATIA.*catia_tools.*无需 cad_part create.*全新可见实例.*绝不接管用户窗口.*windowId.*profile.*shaft.*hole.*adjust`,
+      String.raw`view.*仅用户明确要求保存时用 save.*release.*不关闭或保存`,
+    ].join('.*')))
     expect(plain).toMatch(/明确要求建模或修改模型已授权正常交付.*满足发布条件后直接 publish.*只读、停止、指定终点或禁止发布.*必要确认仍须完成/)
     expect(plain).not.toMatch(/native\.nextFormulaOffset|native\.pointState|driverScope|seatMateTreeName/)
     expect(plain).not.toContain('单张图只描述可见形态')
@@ -585,10 +592,10 @@ describe('castudio-context injection', () => {
   it('quotes bounded user text without selection metadata and drops it on a part switch', async () => {
     const { session, send, overall, fake } = await photoSession()
     const words = '靠边那几个' + '长'.repeat(200) + '，对侧保持不变。'
-    await send(1, '<cad-selection>{"excerpt":"private"}</cad-selection>\n' + words, overall)
+    await send(1, '<cad-selection>{"excerpt":"private-selection-excerpt"}</cad-selection>\n' + words, overall)
     await send(2, '只对比上一张，不改。')
     expect(contextTexts(session).at(-1)).toContain(JSON.stringify(words))
-    expect(contextTexts(session).at(-1)).not.toContain('private')
+    expect(contextTexts(session).at(-1)).not.toContain('private-selection-excerpt')
     fake.partId = 'other'
     await send(3, '再看一眼。')
     expect(contextTexts(session).at(-1)).not.toContain('靠边那几个')
@@ -819,7 +826,8 @@ describe('castudio-context injection', () => {
     const mixed = await send(3, review, replacement)
     expect(mixed?.reviewImages?.images).toEqual(approved?.confirmedImages)
     expect(mixed?.referenceImages?.map(ref => ref.attachmentId)).toEqual([replacement.attachment.attachmentId])
-    expect(mixed?.reviewProposal?.images.map(ref => ref.attachmentId)).toEqual([replacement.attachment.attachmentId, overall.attachment.attachmentId])
+    expect(mixed?.reviewProposal?.images.map(ref => ref.attachmentId)).toEqual([
+      replacement.attachment.attachmentId, overall.attachment.attachmentId])
     expect(contextTexts(session).at(-1)).toMatch(/current.*1 张.*confirmed.*可用编号 1,2/)
     expect(contextTexts(session).at(-1)).toContain('confirmed 原号→提案号：1→2')
     expect(mixed?.previousImages).toBeUndefined()
@@ -844,7 +852,7 @@ describe('castudio-context injection', () => {
   })
 
   it.each(['published', 'failed', 'different run', 'unverified', 'duplicate', 'external revision', 'other part'] as const)(
-    'carries creation evidence only across the bound confirmation’s reviewed publication (%s)', async outcome => {
+    'carries creation evidence only across the bound confirmation’s reviewed publication (%s)', async (outcome) => {
       const { fake, session, send, review, confirm } = await photoSession()
       fake.revision = null
       const uploads = Array.from('1234567', photo)
@@ -893,7 +901,8 @@ describe('castudio-context injection', () => {
       const fresh = photo('c')
       const mixed = await send(6, review, fresh)
       expect(mixed?.reviewImages?.images).toEqual(approved?.confirmedImages)
-      expect(mixed?.reviewProposal?.images.map(image => image.attachmentId)).toEqual([fresh.attachment.attachmentId, uploads[0]!.attachment.attachmentId])
+      expect(mixed?.reviewProposal?.images.map(image => image.attachmentId)).toEqual([
+        fresh.attachment.attachmentId, uploads[0]!.attachment.attachmentId])
       expect(mixed?.reviewProposal?.rows).toEqual(['【参考】照片2 · 曲面过渡【附图2 左上起 X10% Y20%】'])
       expect(contextTexts(session).at(-1)).toContain('confirmed 原号→提案号：1→2')
       expect(mixed?.intent).toBeUndefined()
@@ -926,7 +935,7 @@ describe('castudio-context injection', () => {
       arguments: notebook ? '{"action":"publish_parametric"}' : '{"action":"publish","run":"job"}' })
     const receipt = notebook
       ? { id: 'job', state: kind === 'notebook running' ? 'running' : 'succeeded', revision: 'r8',
-          constraintReview: { revision: kind === 'notebook mismatch' ? 'other' : 'r8' } }
+        constraintReview: { revision: kind === 'notebook mismatch' ? 'other' : 'r8' } }
       : { path: 'builds/job', revision: 'r8', ...(kind === 'incomplete review' && { constraintReview: { accepted: false } }) }
     const message = createToolResultMessage({ callId, isError: false, content: [{ type: 'text', text: JSON.stringify(receipt) }] })
     session.append('tool/result', { turn, step: 2, message }, { surfaceOp: 'append' })
@@ -941,7 +950,7 @@ describe('castudio-context injection', () => {
     expect(next?.reviewProposal?.rows[0]?.includes('附图2')).toBe(allowed)
   })
 
-  it.each(['verified', 'other run', 'ordinary status'])('recovers images after a repeated follow-up and interrupted publish (%s)', async mode => {
+  it.each(['verified', 'other run', 'ordinary status'])('recovers images after a repeated follow-up and interrupted publish (%s)', async (mode) => {
     const { session, send, overall, detail, review, confirm, fake } = await photoSession()
     await send(1, review, overall, detail)
     const accepted = await send(2, confirm)
@@ -1015,7 +1024,7 @@ describe('castudio-context injection', () => {
     const session = Session.create(id, [], { ...Session.create(id).header, cwd })
     const agent = sessionAgent(session)
     const target = { id: 'project-a--arm', partId: 'stable', slug: 'arm', name: 'PLATE', revision: 'r7', dirty: false }
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname
       if (path === '/api/dsh/projects') return Response.json([{ ...PROJECTS[1], workspacePath: cwd }])
       if (path.endsWith('/target')) return Response.json(target)
@@ -1051,20 +1060,20 @@ describe('castudio-context injection', () => {
     const id = SessionId('bound')
     const session = Session.create(id, [], { ...Session.create(id).header, cwd })
     const agent = sessionAgent(session)
-    session.append('turn/start', {turn:1})
+    session.append('turn/start', { turn:1 })
     const send = async (step:number,text:string) => {
-      const messages = [createUserMessage({content:[{type:'text',text}],source:{kind:'user'}})]
+      const messages = [createUserMessage({ content:[{ type:'text',text }],source:{ kind:'user' } })]
       const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
-        {modelSelection:{provider:'mock',model:'mock'},messages,turn:1,step,signal:SIGNAL},
-        async () => ({kind:'enter' as const,messages}))
+        { modelSelection:{ provider:'mock',model:'mock' },messages,turn:1,step,signal:SIGNAL },
+        async () => ({ kind:'enter' as const,messages }))
       if (decision.kind==='enter') for(const message of decision.messages)
-        session.append('user/message',message,{surfaceOp:'append'})
+        session.append('user/message',message,{ surfaceOp:'append' })
       return castudioContext.cadScopes.get(session)
     }
     const review = '【约束建模 · 先分析】本轮只读。等待用户明确确认。'
     const confirm = '已确认的建模要求（仅以下条目，附图作为参考）：\n• 孔径 12 mm\n缺失、冲突或无法辨读的关键尺寸先询问，不自行增加约束或公差。'
     expect((await send(1,review))?.reviewing).toBe(true)
-    expect(await send(2,confirm)).toMatchObject({reviewing:false,confirmed:['孔径 12 mm']})
+    expect(await send(2,confirm)).toMatchObject({ reviewing:false,confirmed:['孔径 12 mm'] })
     expect(castudioContext.cadScopes.get(session)?.pending?.stage).toBe('建模')
     const confirmedText = contextTexts(session).at(-1)
     expect(confirmedText).toContain('当前唯一有效的确认清单')
@@ -1084,7 +1093,7 @@ describe('castudio-context injection', () => {
     expect((await send(5,confirm))?.reviewing).toBe(true)
     await send(6,review)
     expect(await send(7,'确认清空当前零件的已确认约束。保留模型，取消此前清单的要求。'))
-      .toMatchObject({reviewing:false,confirmed:[],withdrawn:['孔径 12 mm']})
+      .toMatchObject({ reviewing:false,confirmed:[],withdrawn:['孔径 12 mm'] })
     expect(castudioContext.cadScopes.get(session)?.pending).toBeUndefined()
   })
   it('offers independent creation for unpublished references while respecting review and stale pins', async () => {
@@ -1157,7 +1166,7 @@ describe('castudio-context injection', () => {
       }
     }
   })
-  it.each(['ordinary', 'review'])('grounds asymmetric details in the source and current build in %s mode', async mode => {
+  it.each(['ordinary', 'review'])('grounds asymmetric details in the source and current build in %s mode', async (mode) => {
     const { session, send, review, overall } = await photoSession()
     await send(1, mode === 'review' ? review : '按工程图标注的尺寸建模', overall)
     expect(castudioContext.cadScopes.get(session)?.reviewing).toBe(mode === 'review')
@@ -1189,7 +1198,10 @@ describe('castudio-context injection', () => {
     expect(text).toMatch(/从背面看，左右次序反转.*单一侧视.*隐藏方向或对称/)
     expect(text).toMatch(/区分镜像方案的基准.*位置.*形态.*投影相接不证明接触/)
     expect(text).toContain(mode === 'review' ? '判定镜像或设计关键定位所需的基准关系不计入两条上限' : '普通模式按用户明确给出的要求执行，不主动添加确认表')
-    expect(text).toMatch(/发布前.*action="candidate_views".*run 和 stepPath.*primary.*opposite.*sha256.*front \+X\/\+Z.*back −X\/\+Z.*旧视口.*不翻转整个装配/)
+    expect(text).toMatch(new RegExp([
+      String.raw`发布前.*action="candidate_views".*run 和 stepPath.*primary.*opposite.*sha256.*front \+X\/\+Z.*back −X\/\+Z`,
+      String.raw`旧视口.*不翻转整个装配`,
+    ].join('.*')))
     expect(text).toContain('{kind:"side",a:datumFace,b:featureFace,direction:[x,y,z]}')
     expect(text).toMatch(/投影范围中点之差 B−A，负左正右.*不证明意图或可见性.*alignment.*profile.*省略 target、tolerance、annotation/)
     expect(text).toContain('纯测量不填 inspectionRun。unknown 或 pending 不算通过')

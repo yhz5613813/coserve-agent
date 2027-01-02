@@ -9,14 +9,14 @@
   en: 6cc2cd9ced70bb09
   zh: 1c0e6cb4ba2ed637
 /tool-schema-catalog/tool-package-map:
-  en: c28382e2dca050c6
-  zh: 9e7d6810781e22f7
+  en: a56ac4722a2f20a3
+  zh: 20478991e652fac7
 /tool-schema-catalog/deepseek-ai-dsh-plugin-manager:
   en: e0143916bb634762
   zh: e0143916bb634762
 /tool-schema-catalog/deepseek-ai-dsh-plugin-manager/plugin-manager:
-  en: 2fbe2e5b88e81a54
-  zh: a9de46c13bda53d8
+  en: a76e8a37814af098
+  zh: 0afdc20aaeec80a8
 /tool-schema-catalog/deepseek-ai-dsh-plugin-market:
   en: 1ec7b4cbc3d98e28
   zh: 1ec7b4cbc3d98e28
@@ -302,9 +302,18 @@
 /tool-schema-catalog/deepseek-ai-dsh-tool-castudio:
   en: a44a4b91a0b7ea99
   zh: a44a4b91a0b7ea99
+/tool-schema-catalog/deepseek-ai-dsh-tool-castudio/cad-part:
+  en: bb3e300eeaaffa78
+  zh: 5c9a7b1b7624d6a4
 /tool-schema-catalog/deepseek-ai-dsh-tool-castudio/cad-workbench:
-  en: 552460bc038ad8d6
-  zh: 399e9d5f8568802a
+  en: 2f56a22c180baecf
+  zh: 0b170525f95e1cf4
+/tool-schema-catalog/deepseek-ai-dsh-tool-castudio/catia-tools:
+  en: ec89df7e0d3f9aa1
+  zh: b56acb0312217f74
+/tool-schema-catalog/deepseek-ai-dsh-tool-castudio/catpart-export:
+  en: 8cab66dd3b67985d
+  zh: 338af24fe54c5a68
 /tool-schema-catalog/deepseek-ai-dsh-tool-working-directory:
   en: 1bdc4627ca4fff29
   zh: 1bdc4627ca4fff29

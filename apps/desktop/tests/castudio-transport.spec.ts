@@ -46,10 +46,10 @@ describe('CAStudio local transport', () => {
   })
 
   it('forwards frame uploads, preserves event cursors and cancels live streams', async () => {
-    const closed = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<undefined>()
     const server = createServer(async (req, res) => {
       if (req.url === '/api/events') {
-        res.on('close', closed.resolve)
+        res.on('close', () => closed.resolve(undefined))
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write(`data: ${req.headers['last-event-id']}\n\n`)
         return

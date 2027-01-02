@@ -115,11 +115,13 @@ export interface PluginAddActionsProps {
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** A host installer may replace the main button while its chooser is available. */
-    'plugins.add.primary': { kind: 'single'; scope: 'root'; owner: PluginAddActionsProps & {
-      readonly disabled: boolean
-      readonly buttonClass: string | undefined
-      readonly labelClass: string | undefined
-    } }
+    'plugins.add.primary': { kind: 'single'
+      scope: 'root'
+      owner: PluginAddActionsProps & {
+        readonly disabled: boolean
+        readonly buttonClass: string | undefined
+        readonly labelClass: string | undefined
+      } }
     /** Additional MenuItemButton rows after package installation. */
     'plugins.add.actions': { kind: 'list'; scope: 'root'; owner: PluginAddActionsProps }
     /**
