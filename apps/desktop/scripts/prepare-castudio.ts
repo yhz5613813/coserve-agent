@@ -23,7 +23,7 @@ const STAGED_ENTRIES = ['server', 'shared', 'resources', 'dist', 'src/scene/vend
 // The internal build uses the project's pinned files. The CATIA plugin stays external.
 const CATPART_REVISION = '08ee0785dff2818c22aef735969b19c8c355eb3d'
 // Approved internal source ZIP, including REVISION, LICENSE and PROVENANCE.txt.
-const CATPART_SUBSET_SHA256 = '64be40c92b270705e27e56378b87dc2d6d267990a696cfcc1b8e6199e160e33d'
+const CATPART_SUBSET_SHA256 = '0f51a536028a428d0dd963b33280b21ef3c66dc501cb6319e8ad2028799e6cc4'
 const CATPART_SCRIPTS = [
   'experimental-catpart.py',
   'b33_datums.py', 'b33_datums_design.py', 'b33_datums_layout.py', 'b33_datums_part.py', 'b33_datums_reader.py',
